@@ -16,6 +16,7 @@ import type { CampaignsResponse } from "@/lib/campaigns";
 import {
   getPublicCampaigns as getCampaigns,
 } from "@/lib/server/public-campaigns";
+import CampaignSortSelect from "./CampaignSortSelect";
 
 
 
@@ -213,7 +214,7 @@ try {
       per_page: perPage,
       search: search || undefined,
       category_slug: category || undefined,
-      status: "published",
+      status: "launched-and-beyond",
       orderby: selectedSort.orderby,
       order: selectedSort.order,
     });
@@ -355,143 +356,13 @@ const total = campaigns.length;
 
 
 
-<div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">  <form
-
-    action="/campaigns"
-
-    method="get"
-
-   className="flex flex-wrap items-center gap-3"
-
-  >
-
-    {search && (
-
-      <input
-
-        type="hidden"
-
-        name="search"
-
-        value={search}
-
-      />
-
-    )}
-
-
-
-    {category && (
-
-      <input
-
-        type="hidden"
-
-        name="category"
-
-        value={category}
-
-      />
-
-    )}
-
-
-
-    <label
-
-      htmlFor="campaign-sort"
-
-      className="text-sm font-semibold text-[#5a6a85]"
-
-    >
-
-      Sort By
-
-    </label>
-
-
-
-    <select
-
-      id="campaign-sort"
-
-      name="sort"
-
-      defaultValue={sort}
-
-      className="min-h-11 rounded-xl border border-[#dfe5eb] bg-white px-3 text-sm font-semibold text-[#111c2d] outline-none focus:border-[#01A14B]"
-
-    >
-
-      <option value="created_desc">
-
-        Created At — Newest First
-
-      </option>
-
-
-
-      <option value="created_asc">
-
-        Created At — Oldest First
-
-      </option>
-
-
-
-      <option value="start_desc">
-
-        Start Date — DESC
-
-      </option>
-
-
-
-      <option value="start_asc">
-
-        Start Date — ASC
-
-      </option>
-
-
-
-      <option value="end_desc">
-
-        End Date — DESC
-
-      </option>
-
-
-
-      <option value="end_asc">
-
-        End Date — ASC
-
-      </option>
-
-    </select>
-
-
-
-    <button
-
-  type="submit"
-
-  className="inline-flex min-h-11 items-center justify-center rounded-xl border border-[#01A14B] px-5 text-sm font-bold text-[#01A14B] transition hover:bg-[#01A14B] hover:text-white"
-
->
-
-  Apply
-
-</button>
-
-  </form>
-
-
-
-
-
-</div>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
+              <CampaignSortSelect
+                sort={sort}
+                search={search}
+                category={category}
+              />
+            </div>
 
           </div>
 
