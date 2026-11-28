@@ -1,5 +1,6 @@
 import AuthLogin from "@/app/auth/authforms/AuthLogin";
 import LeftSidebarPart from "@/app/auth/auth1/LeftSidebarPart";
+import Link from "next/link";
 
 export default function LoginPage() {
   return (
@@ -14,22 +15,24 @@ export default function LoginPage() {
       <div className="relative z-10 w-full h-full grid grid-cols-12 gap-0 lg:px-12 xl:px-24">
         
         {/* Left Side: Animated Ecosystem + Typography (Desktop Only) */}
-        <div className="hidden lg:block col-span-12 lg:col-span-7 xl:col-span-8 relative h-full">
+        <div className="hidden lg:block col-span-12 lg:col-span-6 xl:col-span-7 relative h-full">
           <LeftSidebarPart />
         </div>
         
         {/* Right Side: Form (Full White on Mobile, Floating Box on Desktop) */}
-        <div className="col-span-12 lg:col-span-5 xl:col-span-4 flex items-center justify-center h-full z-20">
-          <div className="w-full h-full lg:h-auto lg:max-w-[440px] bg-white lg:rounded-3xl p-8 sm:p-12 lg:p-10 lg:shadow-[0_20px_60px_rgba(0,0,0,0.4)] lg:border border-white/10 flex flex-col justify-center overflow-y-auto">
+        <div className="col-span-12 lg:col-span-6 xl:col-span-5 flex items-center justify-center h-full z-20">
+          <div className="w-full h-full lg:h-auto lg:max-w-[550px] bg-white lg:rounded-3xl p-8 sm:p-12 lg:p-10 lg:shadow-[0_20px_60px_rgba(0,0,0,0.4)] lg:border border-white/10 flex flex-col justify-center overflow-y-auto overflow-x-hidden">
             
             {/* Form Header */}
             <div className="mb-8 shrink-0">
               <div className="mb-6 scale-110 origin-left">
-                <img 
-                  src="https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp" 
-                  alt="Hiilbox" 
-                  className="h-8 w-auto object-contain" 
-                />
+                <Link href={"/"}>
+                  <img 
+                    src="https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp" 
+                    alt="Hiilbox" 
+                    className="h-8 w-auto object-contain" 
+                  />
+                </Link>
               </div>
               <h1 className="text-2xl font-extrabold text-gray-900 tracking-tight">
                 Sign in
@@ -48,6 +51,13 @@ export default function LoginPage() {
               <p>New to Hiilbox?</p>
               <a href="/signup" className="font-bold text-[#01A14B] hover:text-[#018b41] transition-colors">
                 Create an account
+              </a>
+            </div>
+
+            <div className="mt-4 flex items-center justify-center gap-2 text-sm text-gray-600 shrink-0">
+              <p>Back to </p>
+              <a href="/" className="font-bold text-[#01A14B] hover:text-[#018b41] transition-colors">
+                Homepage
               </a>
             </div>
             
