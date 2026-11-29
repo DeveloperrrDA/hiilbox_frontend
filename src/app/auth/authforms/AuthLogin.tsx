@@ -65,9 +65,12 @@ export default function AuthLogin() {
           <Label htmlFor="password" className="text-sm font-semibold text-gray-800 dark:text-gray-200">
             Password
           </Label>
-          <Link href="/auth/auth1/forgot-password" className="text-xs font-bold text-[#01A14B] hover:text-[#018b41] transition-colors">
-            Forgot Password?
-          </Link>
+          <Link
+  href="/forgot-password"
+  className="text-xs font-bold text-[#01A14B] hover:text-[#018b41] transition-colors"
+>
+  Forgot Password?
+</Link>
         </div>
         <Input 
           id="password"

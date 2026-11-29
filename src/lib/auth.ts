@@ -88,10 +88,35 @@ export async function login(
 export async function register(
   data: RegisterRequest
 ): Promise<RegisterResponse> {
-  return apiRequest<RegisterResponse>("/auth/register", {
+  const response = await fetch("/api/auth/register", {
     method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
     body: JSON.stringify(data),
+    cache: "no-store",
   });
+
+  let result: RegisterResponse;
+
+  try {
+    result = (await response.json()) as RegisterResponse;
+  } catch {
+    throw new Error(
+      `Registration returned an invalid response (${response.status}).`
+    );
+  }
+
+  if (!response.ok || !result.success) {
+    throw new Error(
+      result.message ||
+      result.code ||
+      `Registration failed (${response.status}).`
+    );
+  }
+
+  return result;
 }
 
 export async function refreshAccessToken(

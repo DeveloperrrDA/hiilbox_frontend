@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { dashboardApi } from "@/lib/dashboard/api";
 import { Icon } from "@iconify/react";
-
+import { Turnstile } from "@marsidev/react-turnstile";
+import { useRef } from "react";
+import type { TurnstileInstance } from "@marsidev/react-turnstile";
 type KycForm = {
   gfcm_kyc_type: "myself" | "someone_else" | "organization";
   gfcm_kyc_contact_name: string;
@@ -73,7 +75,22 @@ async function uploadDocument(file: File) {
   const image = Array.isArray(data?.images) ? data.images[0] : null;
   return image?.url || image?.id || "";
 }
-
+function Field({
+  title,
+  required = true,
+  children,
+}: {
+  title: string;
+  required?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <label className="block text-sm font-semibold text-gray-800">
+      {title} {required && <span className="text-red-500">*</span>}
+      {children}
+    </label>
+  );
+}
 export default function FundraiserKycPage() {
   const router = useRouter();
   const [step, setStep] = useState(1);
@@ -84,10 +101,65 @@ export default function FundraiserKycPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const [kycUid, setKycUid] = useState("");
+const [kycToken, setKycToken] = useState("");
+const [kycNonce, setKycNonce] = useState("");
+const [turnstileToken, setTurnstileToken] = useState("");
+const [isTokenKyc, setIsTokenKyc] = useState(false);
+
+const turnstileRef = useRef<TurnstileInstance>(null);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
+              const params = new URLSearchParams(window.location.search);
+
+const uid = params.get("uid") || "";
+const token = params.get("token") || "";
+
+if (uid || token) {
+  setIsTokenKyc(true);
+
+  if (!uid || !token) {
+    throw new Error("Invalid KYC verification link.");
+  }
+
+  const sessionResponse = await fetch("/api/kyc/session", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    cache: "no-store",
+    body: JSON.stringify({ uid, token }),
+  });
+
+  const session = (await sessionResponse.json()) as {
+    success?: boolean;
+    nonce?: string;
+    message?: string;
+  };
+
+  if (
+    !sessionResponse.ok ||
+    !session.success ||
+    !session.nonce
+  ) {
+    throw new Error(
+      session.message || "Invalid or expired KYC link."
+    );
+  }
+
+  if (cancelled) return;
+
+  setKycUid(uid);
+  setKycToken(token);
+  setKycNonce(session.nonce);
+  setStatus("pending");
+
+  return;
+}
+                  
         const response: any = await dashboardApi("fundraiser/kyc");
         if (cancelled) return;
         setStatus(String(response?.status || "not_started"));
@@ -150,6 +222,71 @@ export default function FundraiserKycPage() {
 
     setSaving(true);
     try {
+           if (isTokenKyc) {
+  if (!kycUid || !kycToken || !kycNonce) {
+    throw new Error("Invalid or expired KYC session.");
+  }
+
+  if (!turnstileToken) {
+    throw new Error("Please complete the security verification.");
+  }
+
+  const body = new FormData();
+
+  body.set("uid", kycUid);
+  body.set("token", kycToken);
+  body.set("nonce", kycNonce);
+  body.set("cf-turnstile-response", turnstileToken);
+
+  for (const [key, value] of Object.entries(form)) {
+    if (!key.startsWith("gfcm_kyc_")) continue;
+
+    body.set(
+      key,
+      typeof value === "boolean"
+        ? value ? "1" : "0"
+        : String(value ?? "")
+    );
+  }
+
+  for (const [key, file] of Object.entries(files)) {
+    if (file) {
+      body.set(key, file);
+    }
+  }
+
+  const response = await fetch("/api/kyc/submit", {
+    method: "POST",
+    body,
+    cache: "no-store",
+  });
+
+  const result = (await response.json()) as {
+    success?: boolean;
+    message?: string;
+    status?: string;
+  };
+
+  if (!response.ok || !result.success) {
+    setTurnstileToken("");
+    turnstileRef.current?.reset();
+
+    throw new Error(
+      result.message || "Unable to submit KYC verification."
+    );
+  }
+
+  setStatus("submitted");
+
+  window.dispatchEvent(
+    new Event("hiilbox-kyc-changed")
+  );
+
+  router.replace("/login/?kyc=success");
+
+  return;
+}
+
       const payload: Record<string, any> = { ...form, gfcm_kyc_consent: true };
       for (const [key, file] of Object.entries(files) as [FileKey, File][]) {
         if (file) payload[key] = await uploadDocument(file);
@@ -158,19 +295,54 @@ export default function FundraiserKycPage() {
       setStatus(String(response?.status || "submitted"));
       window.dispatchEvent(new Event("hiilbox-kyc-changed"));
       router.push("/dashboard/fundraiser-wallet");
-    } catch (e) { setError(e instanceof Error ? e.message : "Unable to submit KYC."); }
-    finally { setSaving(false); }
+    } catch (e) {
+  setError(
+    e instanceof Error
+      ? e.message
+      : "Unable to submit KYC."
+  );
+
+  if (isTokenKyc) {
+    setTurnstileToken("");
+    turnstileRef.current?.reset();
+  }
+} finally {
+  setSaving(false);
+}
   }
 
   const input = "mt-1.5 w-full h-12 rounded-xl border border-gray-300 bg-white px-4 text-sm text-[#16324F] shadow-sm outline-none transition focus:border-[#01A14B] focus:ring-1 focus:ring-[#01A14B]";
-  const label = "block text-sm font-semibold text-gray-800";
-  const Field = ({ title, required = true, children }: { title: string; required?: boolean; children: ReactNode }) => (
-    <label className={label}>
-      {title} {required && <span className="text-red-500">*</span>}
-      {children}
-    </label>
-  );
 
+const label = "block text-sm font-semibold text-gray-800";
+if (!loading && isTokenKyc && !kycNonce) {
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-[#F6FAF7] px-4">
+      <div className="w-full max-w-md rounded-3xl border border-gray-200 bg-white p-8 text-center shadow-lg">
+
+        <Icon
+          icon="solar:shield-warning-bold-duotone"
+          className="mx-auto mb-4 text-6xl text-[#FF6692]"
+        />
+
+        <h1 className="text-2xl font-bold text-[#16324F]">
+          Invalid Verification Link
+        </h1>
+
+        <p className="mt-3 text-sm leading-relaxed text-gray-500">
+          {error || "This verification link is invalid or has expired. Please request a new link."}
+        </p>
+
+        <Link
+          href="/login"
+          className="mt-6 inline-flex rounded-xl bg-[#01A14B] px-8 py-3 font-semibold text-white"
+        >
+          Return to Login
+        </Link>
+
+      </div>
+    </main>
+  );
+}
   if (loading) return (
     <main className="flex min-h-screen items-center justify-center bg-[#F6FAF7] px-4">
       <div className="flex flex-col items-center gap-4 text-[#01A14B]">
@@ -444,7 +616,26 @@ export default function FundraiserKycPage() {
 
               </div>
             )}
+{step === 5 && isTokenKyc && (
+  <div className="mt-5 flex flex-col gap-2">
+    <p className="text-sm font-semibold text-gray-800">
+      Security verification
+    </p>
 
+    <Turnstile
+      ref={turnstileRef}
+      siteKey={
+        process.env.NEXT_PUBLIC_KYC_TURNSTILE_SITE_KEY || ""
+      }
+      onSuccess={setTurnstileToken}
+      onExpire={() => setTurnstileToken("")}
+      onError={() => setTurnstileToken("")}
+      options={{
+        theme: "light",
+      }}
+    />
+  </div>
+)}
             {/* ================= NAVIGATION BUTTONS ================= */}
             <div className="mt-10 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between border-t border-gray-100 pt-8">
               
@@ -461,7 +652,12 @@ export default function FundraiserKycPage() {
                   Continue <Icon icon="solar:arrow-right-line-duotone" className="text-lg" />
                 </button>
               ) : (
-                <button type="submit" disabled={saving || namesMismatch || !form.gfcm_kyc_consent} className="flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#01A14B] px-10 py-3.5 text-[15px] font-bold text-white shadow-sm transition hover:bg-[#018b41] focus:outline-none focus:ring-4 focus:ring-[#01A14B]/20 disabled:opacity-50">
+                <button type="submit" disabled={
+  saving ||
+  namesMismatch ||
+  !form.gfcm_kyc_consent ||
+  (isTokenKyc && (!kycNonce || !turnstileToken))
+}className="flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#01A14B] px-10 py-3.5 text-[15px] font-bold text-white shadow-sm transition hover:bg-[#018b41] focus:outline-none focus:ring-4 focus:ring-[#01A14B]/20 disabled:opacity-50">
                   {saving ? <Icon icon="solar:spinner-broken" className="animate-spin text-xl" /> : <Icon icon="solar:check-circle-bold" className="text-xl" />}
                   {saving ? "Submitting KYC..." : "Submit Verification"}
                 </button>

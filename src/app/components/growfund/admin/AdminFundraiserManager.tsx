@@ -147,9 +147,12 @@ export default function AdminFundraiserManager() {
   const [form, setForm] = useState(blank);
   const [editingId, setEditingId] = useState(0);
 
-  const [rejectFundraiser, setRejectFundraiser] = useState<any | null>(null);
-  const [rejectReason, setRejectReason] = useState("");
-  const [rejecting, setRejecting] = useState(false);
+const [approveFundraiser, setApproveFundraiser] = useState<any | null>(null);
+const [approving, setApproving] = useState(false);
+
+const [rejectFundraiser, setRejectFundraiser] = useState<any | null>(null);
+const [rejectReason, setRejectReason] = useState("");
+const [rejecting, setRejecting] = useState(false);
 
   const [declineDetailsFundraiser, setDeclineDetailsFundraiser] = useState<any | null>(null);
 
@@ -221,54 +224,89 @@ export default function AdminFundraiserManager() {
   const loading = isLoading;
   const displayError = actionError || (swrError instanceof Error ? swrError.message : swrError ? "Unable to load fundraisers." : "");
 
-  async function action(r: any, actionName: string, reason?: string) {
-    const id = idOf(r);
-    setBusy(id);
-    setActionError("");
-    try {
-      const d = await adminApi(`fundraiser/${id}/update-status`, {
-        method: "POST",
-        body: JSON.stringify({ action: actionName, ...(reason ? { reason } : {}) }),
-      });
-      setNotice(d?.message || `Fundraiser ${actionName} action completed.`);
-      await mutate();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Fundraiser action failed.");
-    } finally {
-      setBusy(null);
+
+async function action(r: any, actionName: string, reason?: string) {
+  const id = idOf(r);
+  setBusy(id);
+  setActionError("");
+
+  try {
+    const d = await adminApi(`fundraiser/${id}/update-status`, {
+      method: "POST",
+      body: JSON.stringify({
+        action: actionName,
+        ...(reason ? { reason } : {}),
+      }),
+    });
+
+    setNotice(d?.message || `Fundraiser ${actionName} action completed.`);
+
+    await mutate();
+
+    return true;
+  } catch (e) {
+    setActionError(
+      e instanceof Error ? e.message : "Fundraiser action failed."
+    );
+
+    return false;
+  } finally {
+    setBusy(null);
+  }
+}
+
+function approve(r: any) {
+  setActionError("");
+  setApproveFundraiser(r);
+}
+
+async function submitApprove() {
+  if (!approveFundraiser || approving) return;
+
+  setApproving(true);
+  setActionError("");
+
+  try {
+    const success = await action(approveFundraiser, "approve");
+
+    if (success) {
+      setApproveFundraiser(null);
     }
+  } finally {
+    setApproving(false);
+  }
+}
+
+function decline(r: any) {
+  setRejectFundraiser(r);
+  setRejectReason("");
+  setActionError("");
+}
+
+async function submitReject() {
+  if (!rejectFundraiser || rejecting) return;
+
+  const reason = rejectReason.trim();
+
+  if (!reason) {
+    setActionError("Please enter a reason for rejecting this fundraiser.");
+    return;
   }
 
-  async function approve(r: any) {
-    if (confirm("Approve this fundraiser?")) await action(r, "approve");
-  }
+  setRejecting(true);
+  setActionError("");
 
-  function decline(r: any) {
-    setRejectFundraiser(r);
-    setRejectReason("");
-    setActionError("");
-  }
+  try {
+    const success = await action(rejectFundraiser, "decline", reason);
 
-  async function submitReject() {
-    if (!rejectFundraiser) return;
-    const reason = rejectReason.trim();
-
-    if (!reason) {
-      setActionError("Please enter a reason for rejecting this fundraiser.");
-      return;
-    }
-
-    setRejecting(true);
-    setActionError("");
-
-    try {
-      await action(rejectFundraiser, "decline", reason);
+    if (success) {
       setRejectFundraiser(null);
       setRejectReason("");
-    } finally {
-      setRejecting(false);
     }
+  } finally {
+    setRejecting(false);
   }
+}
 
   async function create(e: FormEvent) {
     e.preventDefault();
@@ -798,64 +836,349 @@ export default function AdminFundraiserManager() {
         onPageChange={setPage}
       />
 
-      <Dialog
-        open={Boolean(rejectFundraiser)}
-        onOpenChange={(isOpen) => {
-          if (!isOpen && !rejecting) {
+{/* Approval confirmation dialog */}
+<Dialog
+  open={Boolean(approveFundraiser)}
+  onOpenChange={(isOpen) => {
+    if (!isOpen && !approving) {
+      setApproveFundraiser(null);
+      setActionError("");
+    }
+  }}
+>
+  <DialogContent
+    className="
+      w-[calc(100%-2rem)] max-w-[460px]
+      max-h-[90dvh] overflow-y-auto
+      rounded-[28px]
+      border border-white/50 dark:border-white/15
+      bg-white/[0.65] dark:bg-neutral-900/[0.65]
+      backdrop-blur-2xl
+      shadow-[0_20px_80px_rgba(0,0,0,0.15)]
+      p-0 gap-0
+    "
+  >
+    {/* Ambient branding glow */}
+    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+      <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-primary/15 blur-[80px]" />
+      <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-primary/5 blur-[70px]" />
+    </div>
+
+    <div className="relative p-6 sm:p-7">
+      {/* Approval icon */}
+      <div
+        className="
+          mb-6 flex h-16 w-16 items-center justify-center
+          rounded-2xl border border-primary/25
+          bg-primary/10 text-primary
+          shadow-[0_0_25px_rgba(1,161,75,0.15)]
+          backdrop-blur-md
+        "
+      >
+        <Icon
+          icon="solar:check-circle-bold-duotone"
+          className="text-[36px]"
+        />
+      </div>
+
+      {/* Section label */}
+      <div className="mb-2 flex items-center gap-2">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+
+        <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">
+          Fundraiser Management
+        </span>
+      </div>
+
+      <DialogHeader className="text-left">
+        <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+          Approve fundraiser?
+        </DialogTitle>
+      </DialogHeader>
+
+      <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+        You are about to approve{" "}
+        <span className="font-semibold text-neutral-900 dark:text-white">
+          {approveFundraiser
+            ? nameOf(approveFundraiser) || "this fundraiser"
+            : "this fundraiser"}
+        </span>
+        . Please confirm to continue.
+      </p>
+
+      {/* Information panel */}
+      <div
+        className="
+          mt-6 flex items-start gap-3 rounded-2xl
+          border border-primary/20
+          bg-primary/[0.06] p-4
+          backdrop-blur-md
+        "
+      >
+        <Icon
+          icon="solar:shield-check-bold-duotone"
+          className="mt-0.5 shrink-0 text-xl text-primary"
+        />
+
+        <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
+          This action will update the fundraiser's
+          approval status.
+        </p>
+      </div>
+
+      {/* Error message */}
+      {actionError && (
+        <div
+          role="alert"
+          className="mt-4 rounded-xl border border-error/20 bg-error/10 p-3 text-sm text-error"
+        >
+          {actionError}
+        </div>
+      )}
+
+      {/* Action buttons */}
+      <div className="mt-7 flex flex-wrap gap-3">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={approving}
+          onClick={() => {
+            setApproveFundraiser(null);
+            setActionError("");
+          }}
+          className="
+            h-12 flex-1 rounded-xl
+            border-neutral-300/50 dark:border-white/15
+            bg-white/30 dark:bg-white/5
+            text-neutral-700 dark:text-neutral-200
+            backdrop-blur-md
+            transition-all duration-300
+            hover:bg-white/70 dark:hover:bg-white/10
+          "
+        >
+          Cancel
+        </Button>
+
+        <Button
+          type="button"
+          disabled={approving}
+          onClick={() => void submitApprove()}
+          className="
+            h-12 flex-[2] rounded-xl border-0
+            bg-primary font-semibold text-white
+            shadow-[0_4px_20px_rgba(1,161,75,0.25)]
+            transition-all duration-300
+            hover:bg-primary/90
+            hover:-translate-y-0.5
+            hover:shadow-[0_6px_30px_rgba(1,161,75,0.4)]
+            active:scale-[0.98]
+          "
+        >
+          <Icon
+            icon={
+              approving
+                ? "svg-spinners:ring-resize"
+                : "solar:check-circle-bold"
+            }
+            className="mr-2 text-lg"
+          />
+
+          {approving ? "Approving..." : "Approve Fundraiser"}
+        </Button>
+      </div>
+    </div>
+  </DialogContent>
+</Dialog>
+
+     
+{/* Decline confirmation dialog */}
+<Dialog
+  open={Boolean(rejectFundraiser)}
+  onOpenChange={(isOpen) => {
+    if (!isOpen && !rejecting) {
+      setRejectFundraiser(null);
+      setRejectReason("");
+      setActionError("");
+    }
+  }}
+>
+  <DialogContent
+    className="
+      w-[calc(100%-2rem)] max-w-[460px]
+      max-h-[90dvh] overflow-y-auto
+      rounded-[28px]
+      border border-white/50 dark:border-white/15
+      bg-white/[0.65] dark:bg-neutral-900/[0.65]
+      backdrop-blur-2xl
+      shadow-[0_20px_80px_rgba(0,0,0,0.15)]
+      p-0 gap-0
+    "
+  >
+    {/* Ambient branding glow */}
+    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+      <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-error/15 blur-[80px]" />
+      <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-error/5 blur-[70px]" />
+    </div>
+
+    <div className="relative p-6 sm:p-7">
+      {/* Decline icon */}
+      <div
+        className="
+          mb-6 flex h-16 w-16 items-center justify-center
+          rounded-2xl border border-error/25
+          bg-error/10 text-error
+          shadow-[0_0_25px_rgba(255,102,146,0.15)]
+          backdrop-blur-md
+        "
+      >
+        <Icon
+          icon="solar:close-circle-bold-duotone"
+          className="text-[36px]"
+        />
+      </div>
+
+      {/* Section label */}
+      <div className="mb-2 flex items-center gap-2">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-error" />
+
+        <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-error">
+          Fundraiser Management
+        </span>
+      </div>
+
+      <DialogHeader className="text-left">
+        <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+          Decline fundraiser?
+        </DialogTitle>
+      </DialogHeader>
+
+      <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+        You are about to decline{" "}
+        <span className="font-semibold text-neutral-900 dark:text-white">
+          {rejectFundraiser
+            ? nameOf(rejectFundraiser) || "this fundraiser"
+            : "this fundraiser"}
+        </span>
+        . Please provide a reason below.
+      </p>
+
+      {/* Decline reason */}
+      <div className="mt-6">
+        <label className="block">
+          <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300">
+            Reason for declining{" "}
+            <span className="text-error">*</span>
+          </span>
+
+          <textarea
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            disabled={rejecting}
+            required
+            rows={3}
+            placeholder="Enter your reason here..."
+            className="
+              mt-3 w-full resize-y rounded-2xl
+              border border-neutral-300/50
+              dark:border-white/15
+              bg-white/30 dark:bg-white/5
+              px-4 py-3 text-sm
+              text-neutral-900 dark:text-white
+              placeholder:text-neutral-400
+              outline-none backdrop-blur-md
+              transition-all duration-300
+              focus:border-error/50
+              focus:ring-4 focus:ring-error/10
+            "
+          />
+        </label>
+      </div>
+
+      {/* Information panel */}
+      <div
+        className="
+          mt-4 flex items-start gap-3 rounded-2xl
+          border border-error/20
+          bg-error/[0.06] p-4
+          backdrop-blur-md
+        "
+      >
+        <Icon
+          icon="solar:danger-triangle-bold-duotone"
+          className="mt-0.5 shrink-0 text-xl text-error"
+        />
+
+        <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
+          Once declined, this fundraiser will not be live
+          and will not be able to participate in fundraising
+          campaigns.
+        </p>
+      </div>
+
+      {/* Error message */}
+      {actionError && (
+        <div
+          role="alert"
+          className="mt-4 rounded-xl border border-error/20 bg-error/10 p-3 text-sm text-error"
+        >
+          {actionError}
+        </div>
+      )}
+
+      {/* Action buttons */}
+      <div className="mt-7 flex flex-wrap gap-3">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={rejecting}
+          onClick={() => {
             setRejectFundraiser(null);
             setRejectReason("");
             setActionError("");
-          }
-        }}
-      >
-        <DialogContent className="max-w-[820px] gap-0 overflow-hidden p-0">
-          <DialogHeader className="border-b border-ld px-6 py-5">
-            <DialogTitle className="text-xl font-medium">Decline fundraiser?</DialogTitle>
-          </DialogHeader>
+          }}
+          className="
+            h-12 flex-1 rounded-xl
+            border-neutral-300/50 dark:border-white/15
+            bg-white/30 dark:bg-white/5
+            text-neutral-700 dark:text-neutral-200
+            backdrop-blur-md
+            transition-all duration-300
+            hover:bg-white/70 dark:hover:bg-white/10
+          "
+        >
+          Cancel
+        </Button>
 
-          <div className="bg-lightgray px-6 py-6 dark:bg-darkgray">
-            <label className="block">
-              <span className="text-lg font-medium">Reason</span>
+        <Button
+          type="button"
+          disabled={rejecting || !rejectReason.trim()}
+          onClick={() => void submitReject()}
+          className="
+            h-12 flex-[2] rounded-xl border-0
+            bg-error font-semibold text-white
+            shadow-[0_4px_20px_rgba(255,102,146,0.25)]
+            transition-all duration-300
+            hover:bg-error/90
+            hover:-translate-y-0.5
+            hover:shadow-[0_6px_30px_rgba(255,102,146,0.4)]
+            active:scale-[0.98]
+          "
+        >
+          <Icon
+            icon={
+              rejecting
+                ? "svg-spinners:ring-resize"
+                : "solar:close-circle-bold"
+            }
+            className="mr-2 text-lg"
+          />
 
-              <textarea
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                rows={3}
-                placeholder="e.g., the fundraiser is not suitable for the campaign."
-                className="mt-3 w-full resize-y rounded-md border border-ld bg-white px-4 py-3 text-base outline-none placeholder:text-darklink focus:border-primary dark:bg-dark"
-              />
-            </label>
-
-            <p className="mt-3 text-base leading-7 text-darklink">
-              When you deny the fundraiser, he will not be live and will not take part in the fundraising campaign.
-            </p>
-          </div>
-
-          <div className="flex justify-end gap-3 border-t border-ld bg-white px-6 py-5 dark:bg-dark">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={rejecting}
-              onClick={() => {
-                setRejectFundraiser(null);
-                setRejectReason("");
-                setActionError("");
-              }}
-            >
-              Cancel
-            </Button>
-
-            <Button
-              type="button"
-              disabled={rejecting || !rejectReason.trim()}
-              onClick={() => void submitReject()}
-              className="bg-error px-6 text-white hover:bg-error/90"
-            >
-              {rejecting ? "Denying..." : "Deny Fundraiser"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+          {rejecting ? "Declining..." : "Decline Fundraiser"}
+        </Button>
+      </div>
+    </div>
+  </DialogContent>
+</Dialog>
 
       <Dialog
         open={Boolean(declineDetailsFundraiser)}

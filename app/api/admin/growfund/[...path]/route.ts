@@ -1,5 +1,6 @@
 console.log("📂 ROUTE.TS MODULE LOADED SUCCESSFULLY");
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { dashboardRole } from "@/lib/dashboard/roles";
 import { NextRequest, NextResponse } from "next/server";
 import { apiBase, growfundJson, requireUser } from "@/app/api/dashboard/campaigns/_server";
 
@@ -23,15 +24,121 @@ async function proxy(
   context: { params: Promise<{ path: string[] }> },
   method: "GET" | "POST" | "DELETE",
 ) {
-  const auth = await requireUser(req);
-  if ("error" in auth) return auth.error;
+const auth = await requireUser(req);
+if ("error" in auth) return auth.error;
+
+if (dashboardRole(auth.user) !== "admin") {
+  return NextResponse.json(
+    {
+      success: false,
+      message: "Forbidden.",
+    },
+    { status: 403 }
+  );
+}
 
   const { path } = await context.params;
   const backendPath = (path || []).join("/");
   if (!backendPath || !ALLOWED.some((pattern) => pattern.test(backendPath))) {
     return NextResponse.json({ success: false, message: "Unsupported admin endpoint." }, { status: 404 });
   }
+  // =========================================================
+  // D1 INTERCEPT: ADMIN DONATION DETAIL
+  // =========================================================
 
+  const donationDetailMatch =
+    backendPath.match(/^donations\/(\d+)$/);
+
+  if (method === "GET" && donationDetailMatch) {
+    try {
+      const { env } = await getCloudflareContext({
+        async: true,
+      });
+
+      const db = (env as any).growfund_db;
+
+      const donationId = Number(donationDetailMatch[1]);
+
+      if (db && Number.isSafeInteger(donationId) && donationId > 0) {
+        const row = await db
+          .prepare(`
+            SELECT
+              d.*,
+              c.title AS joined_campaign_title,
+              c.images AS joined_campaign_images
+            FROM donations d
+            LEFT JOIN campaigns c
+              ON d.campaign_id = c.id
+            WHERE d.id = ?
+            LIMIT 1
+          `)
+          .bind(donationId)
+          .first();
+
+        if (row) {
+          const safeParse = (value: any) => {
+            if (!value || typeof value !== "string") {
+              return value ?? null;
+            }
+
+            try {
+              return JSON.parse(value);
+            } catch {
+              return value;
+            }
+          };
+
+          const parsedCampaign = safeParse(row.campaign);
+          const joinedImages = safeParse(
+            row.joined_campaign_images
+          );
+
+          const campaign =
+            parsedCampaign &&
+            typeof parsedCampaign === "object"
+              ? parsedCampaign
+              : row.campaign_id
+                ? {
+                    id: row.campaign_id,
+                    title: row.joined_campaign_title,
+                    images: Array.isArray(joinedImages)
+                      ? joinedImages
+                      : [],
+                  }
+                : null;
+
+          const donation = {
+            ...row,
+            campaign,
+            donor: safeParse(row.donor),
+            fund: safeParse(row.fund),
+            payment_method: safeParse(row.payment_method),
+            is_anonymous: Boolean(row.is_anonymous),
+            is_manual: Boolean(row.is_manual),
+          };
+
+          return NextResponse.json(
+            {
+              success: true,
+              data: donation,
+            },
+            {
+              status: 200,
+              headers: {
+                "Cache-Control": "private, no-store",
+                "X-Hiilbox-Source": "D1-Edge",
+              },
+            }
+          );
+        }
+      }
+    } catch (error) {
+      console.error(
+        "D1 DONATION DETAIL FAILED, FALLING BACK TO WP:",
+        error
+      );
+    }
+  }
  // ==========================================
   // ⚡ D1 DATABASE INTERCEPT: ADMIN CAMPAIGNS
   // ==========================================
@@ -750,10 +857,20 @@ async function proxy(
   // ⚡ D1 DATABASE INTERCEPT: ADMIN ACTIVITIES (FUNDRAISER & DONOR)
   // ==============================================================
   const personActivitiesMatch = backendPath.match(/^(fundraiser|donor)\/(\d+)\/activities$/);
-  if (
-    method === "GET" &&
-    (backendPath === "activities/paginated" || Boolean(personActivitiesMatch))
-  ) {
+ if (
+  method === "GET" &&
+  (
+    backendPath === "activities/paginated" ||
+    Boolean(personActivitiesMatch) ||
+    (
+      backendPath === "donation/activities" &&
+      /^\d+$/.test(
+        req.nextUrl.searchParams.get("donation_id") || ""
+      ) &&
+      Number(req.nextUrl.searchParams.get("donation_id")) > 0
+    )
+  )
+) {
     try {
       const { env } = await getCloudflareContext({ async: true });
       const db = (env as any).growfund_db;
@@ -775,7 +892,19 @@ async function proxy(
 
         const conditions: string[] = [];
         const bindings: any[] = [];
+const donationId = Number(
+  sp.get("donation_id") || 0
+);
 
+if (
+  Number.isSafeInteger(donationId) &&
+  donationId > 0
+) {
+  conditions.push("a.donation_id = ?");
+  bindings.push(donationId);
+} else if (backendPath === "donation/activities") {
+  conditions.push("1 = 0");
+}
         let campaignIdsRaw = sp.get("campaign_ids")?.trim() || "";
         let donorUserId = Number(sp.get("user_id") || 0);
         const typeFilter = sp.get("type")?.trim();
