@@ -161,7 +161,26 @@ const [activities, setActivities] = useState<any[]>([]);
 
   const status = statusOf(donation);
   const amount = deepValue(donation, ["amount", "donation_amount", "total"]);
-  const currency = String(deepValue(donation, ["currency_symbol", "currency", "currency_code"]) ?? "$");
+const rawCurrency = String(
+  deepValue(donation, ["currency_code", "currency", "currency_symbol"]) ?? "USD"
+).trim().toUpperCase();
+
+const currencySymbolMap: Record<string, string> = {
+  "$": "USD",
+  "US$": "USD",
+  "€": "EUR",
+  "£": "GBP",
+  "KSH": "KES",
+  "KSHS": "KES",
+};
+
+const normalizedCurrency =
+  currencySymbolMap[rawCurrency] ?? rawCurrency;
+
+const currency = /^[A-Z]{3}$/.test(normalizedCurrency)
+  ? normalizedCurrency
+  : "USD";
+
   const campaignTitle = String(
   campaign?.title ??
   donation?.campaign?.title ??
