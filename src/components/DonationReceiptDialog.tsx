@@ -1,9 +1,6 @@
 "use client";
 
-import Link from "next/link";
 import { jsPDF } from "jspdf";
-import { Icon } from "@iconify/react";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -37,6 +34,68 @@ function safe(value: unknown, fallback = "-") {
   return text || fallback;
 }
 
+function formatMoney(value: number, currencyCode: string): string {
+  const formatted = Number(value || 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const code = String(currencyCode || "USD").trim().toUpperCase();
+  if (code === "USD") return `$${formatted}`;
+  return `${code} ${formatted}`;
+}
+
+function formatDateObj(date: Date): string {
+  const datePart = date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "2-digit",
+    year: "numeric",
+  });
+  const timePart = date.toLocaleTimeString("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+  return `${datePart}, ${timePart}`;
+}
+
+function formatPaymentTime(value?: string): string {
+  if (!value || !value.trim()) {
+    return formatDateObj(new Date());
+  }
+
+  const raw = value.trim();
+  let parsed = new Date(raw);
+
+  if (Number.isNaN(parsed.getTime())) {
+    const match = raw.match(
+      /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i
+    );
+    if (match) {
+      const [, d, m, y, hh = "0", mm = "0", ss = "0", ampm] = match;
+      let hour = Number(hh);
+      if (ampm) {
+        const upper = ampm.toUpperCase();
+        if (upper === "PM" && hour < 12) hour += 12;
+        if (upper === "AM" && hour === 12) hour = 0;
+      }
+      parsed = new Date(
+        Number(y),
+        Number(m) - 1,
+        Number(d),
+        hour,
+        Number(mm),
+        Number(ss)
+      );
+    }
+  }
+
+  if (Number.isNaN(parsed.getTime())) {
+    return raw;
+  }
+
+  return formatDateObj(parsed);
+}
+
 export default function DonationReceiptDialog({
   open,
   receipt,
@@ -48,34 +107,104 @@ export default function DonationReceiptDialog({
 }) {
   if (!receipt) return null;
 
-  // Keep a stable non-null reference for nested callbacks such as downloadPdf.
-  // TypeScript does not preserve prop narrowing inside a nested function because
-  // the prop could theoretically change before that callback runs.
   const currentReceipt = receipt;
 
   const status = safe(currentReceipt.paymentStatus, "paid");
-  const paid = ["paid", "processing", "completed"].includes(status.toLowerCase());
+  const paid = ["paid", "processing", "completed"].includes(
+    status.toLowerCase()
+  );
+
   const receiptNumber =
-  currentReceipt.donationUid?.trim() ||
-  (currentReceipt.donationId
-    ? `DON-${currentReceipt.donationId}`
-    : `ORD-${currentReceipt.orderId}`);
+    currentReceipt.donationUid?.trim() ||
+    (currentReceipt.donationId
+      ? `DON-${currentReceipt.donationId}`
+      : `ORD-${currentReceipt.orderId}`);
 
-const originalCurrency =
-  currentReceipt.originalCurrency?.trim().toUpperCase() || "";
+  const refNumber = currentReceipt.donationId
+    ? `#${currentReceipt.donationId}`
+    : currentReceipt.orderId
+      ? `#${currentReceipt.orderId}`
+      : receiptNumber;
 
-const isForeignCurrency =
-  originalCurrency !== "" && originalCurrency !== "USD";
+  const primaryCurrency =
+    currentReceipt.currency?.trim().toUpperCase() || "USD";
+  const origCurrency =
+    currentReceipt.originalCurrency?.trim().toUpperCase() || "";
 
-const hasOriginalAmount =
-  currentReceipt.originalAmount != null &&
-  Number.isFinite(currentReceipt.originalAmount);
+  const displayCurrency =
+    primaryCurrency !== "USD"
+      ? primaryCurrency
+      : origCurrency && origCurrency !== "USD"
+        ? origCurrency
+        : "USD";
 
-const hasExchangeRate =
-  currentReceipt.exchangeRate != null &&
-  Number.isFinite(currentReceipt.exchangeRate) &&
-  currentReceipt.exchangeRate > 0;
+  const isForeignCurrency = displayCurrency !== "USD";
 
+  const rate = Number(currentReceipt.exchangeRate ?? 0);
+  const hasExchangeRate = Number.isFinite(rate) && rate > 0;
+
+  const rawDonation = Number(currentReceipt.amount || 0);
+  const rawTip = Number(currentReceipt.tipAmount || 0);
+  const rawTotal = Number(currentReceipt.total || 0);
+
+  let displayDonation = rawDonation;
+  let displayTip = rawTip;
+  let displayTotal = rawTotal;
+
+  let usdDonation: number | null = null;
+  let usdTip: number | null = null;
+  let usdTotal: number | null = null;
+
+  if (isForeignCurrency) {
+    if (primaryCurrency !== "USD") {
+      // Amounts on receipt are already in the foreign currency (e.g. SOS from checkout)
+      displayDonation = rawDonation;
+      displayTip = rawTip;
+      displayTotal = rawTotal;
+
+      if (hasExchangeRate) {
+        usdDonation = rawDonation / rate;
+        usdTip = rawTip / rate;
+        usdTotal = rawTotal / rate;
+      }
+    } else {
+      // Amounts on receipt are in USD (e.g. loaded from WC order endpoint with originalCurrency)
+      usdDonation = rawDonation;
+      usdTip = rawTip;
+      usdTotal = rawTotal;
+
+      if (hasExchangeRate) {
+        displayDonation = rawDonation * rate;
+        displayTip = rawTip * rate;
+        displayTotal =
+          currentReceipt.originalAmount != null &&
+          Number.isFinite(Number(currentReceipt.originalAmount)) &&
+          Number(currentReceipt.originalAmount) > 0
+            ? Number(currentReceipt.originalAmount)
+            : rawTotal * rate;
+      }
+    }
+  }
+
+  const showUsdEquivalent =
+    isForeignCurrency &&
+    usdDonation !== null &&
+    usdTip !== null &&
+    usdTotal !== null;
+
+  const formattedDonation = formatMoney(displayDonation, displayCurrency);
+  const formattedTip = formatMoney(displayTip, displayCurrency);
+  const formattedTotal = formatMoney(displayTotal, displayCurrency);
+
+  const formattedUsdDonation =
+    usdDonation !== null ? formatMoney(usdDonation, "USD") : "";
+  const formattedUsdTip = usdTip !== null ? formatMoney(usdTip, "USD") : "";
+  const formattedUsdTotal =
+    usdTotal !== null ? formatMoney(usdTotal, "USD") : "";
+
+  const formattedTime = formatPaymentTime(currentReceipt.date);
+  const senderName = safe(currentReceipt.donorName, "Anonymous");
+  const paymentMethodLabel = safe(currentReceipt.paymentMethod, "Payment");
 
   function downloadPdf() {
     const doc = new jsPDF({ unit: "mm", format: "a4" });
@@ -83,255 +212,279 @@ const hasExchangeRate =
     const right = 190;
     let y = 24;
 
-    doc.setFillColor(1, 161, 75);
+    doc.setFillColor(18, 196, 139);
     doc.rect(0, 0, 210, 24, "F");
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(20);
     doc.text("HIILBOX", left, 16);
 
-    doc.setTextColor(17, 28, 45);
+    doc.setTextColor(31, 41, 55);
     doc.setFontSize(18);
     y = 38;
     doc.text("Donation Receipt", left, y);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
-    doc.setTextColor(90, 106, 133);
+    doc.setTextColor(107, 114, 128);
     y += 7;
-    doc.text(`Receipt: ${receiptNumber}`, left, y);
-    doc.text(`Date: ${safe(currentReceipt.date, new Date().toLocaleString())}`, right, y, { align: "right" });
+    doc.text(`Ref Number: ${refNumber}`, left, y);
+    doc.text(`Payment Time: ${formattedTime}`, right, y, { align: "right" });
 
     y += 12;
-    doc.setDrawColor(224, 230, 235);
+    doc.setDrawColor(229, 231, 235);
     doc.line(left, y, right, y);
 
     const rows: Array<[string, string]> = [
       ["Campaign", safe(currentReceipt.campaignTitle)],
+      ["Ref Number", refNumber],
       ["Donation number", receiptNumber],
       ["Order number", `#${currentReceipt.orderId}`],
-      ["Donor", safe(currentReceipt.donorName, "Anonymous")],
-      ["Donation amount", `${currentReceipt.currency} ${Number(currentReceipt.amount || 0).toFixed(2)}`],
-      ["Hiilbox support", `${currentReceipt.currency} ${Number(currentReceipt.tipAmount || 0).toFixed(2)}`],
-      ["Total", `${currentReceipt.currency} ${Number(currentReceipt.total || 0).toFixed(2)}`],
-      ["Payment method", safe(currentReceipt.paymentMethod)],
-      ["Payment status", status],
+      ["Sender Name", senderName],
+      [
+        "Donation amount",
+        showUsdEquivalent
+          ? `${formattedDonation} (${formattedUsdDonation})`
+          : formattedDonation,
+      ],
+      [
+        "Platform Tip",
+        showUsdEquivalent
+          ? `${formattedTip} (${formattedUsdTip})`
+          : formattedTip,
+      ],
+      [
+        "Total Amount",
+        showUsdEquivalent
+          ? `${formattedTotal} (${formattedUsdTotal})`
+          : formattedTotal,
+      ],
+      ["Payment Method", paymentMethodLabel],
+      ["Payment Status", status],
     ];
+
+    if (isForeignCurrency && hasExchangeRate) {
+      rows.push(["Exchange rate", `1 USD = ${rate} ${displayCurrency}`]);
+    }
     if (currentReceipt.donationUid) {
-  rows.push(["Donation UID", currentReceipt.donationUid]);
-}
-
-if (isForeignCurrency) {
-  if (hasOriginalAmount) {
-    rows.push([
-      "Original amount",
-      `${originalCurrency} ${Number(currentReceipt.originalAmount).toFixed(2)}`,
-    ]);
-  }
-
-  rows.push(["Currency code", originalCurrency]);
-
-  if (hasExchangeRate) {
-    rows.push([
-      "Exchange rate",
-      `1 USD = ${currentReceipt.exchangeRate} ${originalCurrency}`,
-    ]);
-  }
-}
-
-if (currentReceipt.transactionId) {
-  rows.push([
-    "Transaction",
-    safe(currentReceipt.transactionId),
-  ]);
-}
-
+      rows.push(["Donation UID", currentReceipt.donationUid]);
+    }
+    if (currentReceipt.transactionId) {
+      rows.push(["Transaction", safe(currentReceipt.transactionId)]);
+    }
 
     y += 10;
     rows.forEach(([label, value]) => {
       doc.setFont("helvetica", "normal");
-      doc.setTextColor(90, 106, 133);
+      doc.setTextColor(107, 114, 128);
       doc.text(label, left, y);
       doc.setFont("helvetica", "bold");
-      doc.setTextColor(17, 28, 45);
+      doc.setTextColor(31, 41, 55);
       const wrapped = doc.splitTextToSize(value, 92);
       doc.text(wrapped, right, y, { align: "right" });
       y += Math.max(9, wrapped.length * 5.5);
     });
 
     y += 2;
-    doc.setDrawColor(224, 230, 235);
+    doc.setDrawColor(229, 231, 235);
     doc.line(left, y, right, y);
 
     y += 12;
-    doc.setFillColor(234, 248, 240);
+    doc.setFillColor(236, 253, 245);
     doc.roundedRect(left, y, 170, 22, 3, 3, "F");
-    doc.setTextColor(1, 122, 57);
+    doc.setTextColor(5, 150, 105);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11);
     doc.text(
-      paid ? "Thank you. Your donation has been confirmed." : "Your payment is being confirmed.",
+      paid
+        ? "Thank you. Your payment has been successfully done."
+        : "Your payment is being confirmed.",
       left + 8,
       y + 13
     );
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
-    doc.setTextColor(90, 106, 133);
+    doc.setTextColor(107, 114, 128);
     doc.text("Generated securely by Hiilbox.", left, 284);
 
-  doc.save(`hiilbox-receipt-${receiptNumber.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`);
+    doc.save(
+      `hiilbox-receipt-${receiptNumber.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`
+    );
   }
+
+  const downloadIcon = (
+    <svg
+      className="h-4 w-4"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 20h14" />
+    </svg>
+  );
+
+  const donationUid = currentReceipt.donationUid?.trim() || "";
+  const pdfReceiptUrl = donationUid
+    ? `https://cms.hiilbox.com/public/#donations/${encodeURIComponent(donationUid)}/receipt`
+    : currentReceipt.receiptPdfUrl?.startsWith("https://")
+      ? currentReceipt.receiptPdfUrl
+      : null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto border border-ld p-0 shadow-2xl">
-        <div className="h-2 bg-primary" />
-        <div className="p-6 sm:p-8">
-          <DialogHeader className="items-center text-center">
-            <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-full bg-lightprimary text-primary">
-              <Icon icon="solar:check-circle-bold-duotone" height={38} />
+      <DialogContent className="max-h-[95vh] w-[calc(100%-2rem)] max-w-[420px] gap-0 overflow-y-auto border-0 bg-transparent p-2 shadow-none sm:rounded-none [&>button]:hidden">
+        <div className="relative mx-auto w-full pt-8 drop-shadow-[0_18px_38px_rgba(0,0,0,0.22)]">
+          {/* Floating Checkmark Badge */}
+          <div className="absolute left-1/2 top-0 z-10 flex h-16 w-16 -translate-x-1/2 items-center justify-center rounded-full bg-white p-1.5 shadow-[0_6px_20px_rgba(18,196,139,0.32)]">
+            <div className="flex h-full w-full items-center justify-center rounded-full bg-[#12C48B] text-white">
+              <svg
+                className="h-7 w-7"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
             </div>
-            <DialogTitle className="text-2xl font-bold text-dark">
-              Donation {paid ? "confirmed" : "received"}
-            </DialogTitle>
-            <DialogDescription className="max-w-md leading-6">
-              Thank you for supporting this campaign. Your receipt details are below.
-            </DialogDescription>
-          </DialogHeader>
+          </div>
 
-          <div className="mt-7 overflow-hidden rounded-2xl border border-ld bg-white">
-            <div className="border-b border-ld bg-lightgray px-5 py-4">
-              <p className="text-xs font-bold uppercase tracking-[0.16em] text-primary">Hiilbox receipt</p>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-lg font-bold text-dark">{receiptNumber}</h3>
-                <span className="rounded-full bg-lightprimary px-3 py-1 text-xs font-bold capitalize text-primary">
-                  {status}
+          {/* Receipt Card Body */}
+          <div className="rounded-t-[20px] bg-white px-6 pb-5 pt-12 sm:px-8">
+            <DialogHeader className="items-center text-center">
+              <DialogTitle className="text-[22px] font-bold tracking-tight text-[#1F2937] sm:text-2xl">
+                Payment Success!
+              </DialogTitle>
+              <DialogDescription className="mt-1 text-[13px] text-[#6B7280] sm:text-sm">
+                Your payment has been successfully done.
+              </DialogDescription>
+            </DialogHeader>
+
+            {/* Amounts Breakdown Box */}
+            <div className="mt-6 rounded-xl bg-[#F8F9FA] px-5 py-4">
+              <div className="space-y-3 text-[13.5px]">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[#6B7280]">Donation amount</span>
+                  <span className="inline-flex items-baseline justify-end gap-1.5 text-right">
+                    <strong className="font-bold text-[#1F2937]">
+                      {formattedDonation}
+                    </strong>
+                    {showUsdEquivalent && (
+                      <span className="text-xs font-normal text-[#7B818A]">
+                        ({formattedUsdDonation})
+                      </span>
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[#6B7280]">Platform Tip</span>
+                  <span className="inline-flex items-baseline justify-end gap-1.5 text-right">
+                    <strong className="font-bold text-[#1F2937]">
+                      {formattedTip}
+                    </strong>
+                    {showUsdEquivalent && (
+                      <span className="text-xs font-normal text-[#7B818A]">
+                        ({formattedUsdTip})
+                      </span>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="my-3.5 border-t border-dashed border-[#D5D9DF]" />
+
+              <div className="flex items-baseline justify-between gap-3 text-sm sm:text-[14.5px]">
+                <span className="font-bold text-[#1F2937]">Total Amount</span>
+                <span className="inline-flex items-baseline justify-end gap-1.5 text-right">
+                  <strong className="font-bold text-[#12C48B]">
+                    {formattedTotal}
+                  </strong>
+                  {showUsdEquivalent && (
+                    <span className="text-xs font-normal text-[#7B818A]">
+                      ({formattedUsdTotal})
+                    </span>
+                  )}
                 </span>
               </div>
             </div>
 
-            <div className="space-y-4 p-5 text-sm">
+            <div className="my-5 border-t border-[#ECEEF2]" />
+
+            {/* 2x2 Metadata Grid */}
+            <div className="grid grid-cols-2 gap-x-6 gap-y-5 text-left">
               <div>
-                <p className="text-xs text-darklink">Campaign</p>
-                <p className="mt-1 font-semibold text-dark">{currentReceipt.campaignTitle}</p>
+                <p className="text-xs text-[#9CA3AF]">Ref Number</p>
+                <p className="mt-1 text-[13.5px] font-bold text-[#1F2937]">
+                  {refNumber}
+                </p>
               </div>
-
-              <div className="grid grid-cols-2 gap-4 border-y border-ld py-4">
-                <div>
-                  <p className="text-xs text-darklink">Donation number</p>
-                  <p className="mt-1 font-semibold text-dark">{receiptNumber}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-darklink">Order</p>
-                  <p className="mt-1 font-semibold text-dark">#{currentReceipt.orderId}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-darklink">Donor</p>
-                  <p className="mt-1 font-semibold text-dark">{safe(currentReceipt.donorName, "Anonymous")}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-darklink">Payment method</p>
-                  <p className="mt-1 font-semibold text-dark">{safe(currentReceipt.paymentMethod)}</p>
-                </div>
+              <div>
+                <p className="text-xs text-[#9CA3AF]">Payment Time</p>
+                <p className="mt-1 text-[13.5px] font-bold text-[#1F2937]">
+                  {formattedTime}
+                </p>
               </div>
-
-              <div className="space-y-2">
-                <div className="flex justify-between gap-4">
-                  <span className="text-darklink">Donation</span>
-                  <strong>{currentReceipt.currency} {Number(currentReceipt.amount || 0).toFixed(2)}</strong>
-                </div>
-                {Number(currentReceipt.tipAmount || 0) > 0 && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-darklink">Hiilbox support</span>
-                    <strong>{currentReceipt.currency} {Number(currentReceipt.tipAmount || 0).toFixed(2)}</strong>
-                  </div>
-                )}
-                <div className="flex justify-between gap-4 border-t border-ld pt-3 text-base">
-                  <span className="font-semibold text-dark">Total</span>
-                  <strong className="text-primary">{currentReceipt.currency} {Number(currentReceipt.total || 0).toFixed(2)}</strong>
-                </div>
+              <div>
+                <p className="text-xs text-[#9CA3AF]">Payment Method</p>
+                <p className="mt-1 text-[13.5px] font-bold text-[#1F2937]">
+                  {paymentMethodLabel}
+                </p>
               </div>
-{isForeignCurrency && (
-  <div className="space-y-3 rounded-xl bg-lightgray p-4">
-    <p className="text-sm font-bold text-dark">
-      Currency conversion details
-    </p>
+              <div>
+                <p className="text-xs text-[#9CA3AF]">Sender Name</p>
+                <p className="mt-1 truncate text-[13.5px] font-bold text-[#1F2937]">
+                  {senderName}
+                </p>
+              </div>
+            </div>
 
-    {hasOriginalAmount && (
-      <div className="flex justify-between gap-4">
-        <span className="text-darklink">Original amount</span>
-        <strong>
-          {originalCurrency}{" "}
-          {Number(currentReceipt.originalAmount).toFixed(2)}
-        </strong>
-      </div>
-    )}
+            <div className="my-5 border-t border-[#ECEEF2]" />
 
-    <div className="flex justify-between gap-4">
-      <span className="text-darklink">Currency code</span>
-      <strong>{originalCurrency}</strong>
-    </div>
-
-    {hasExchangeRate && (
-      <div className="flex justify-between gap-4">
-        <span className="text-darklink">Exchange rate</span>
-        <strong>
-          1 USD = {currentReceipt.exchangeRate} {originalCurrency}
-        </strong>
-      </div>
-    )}
-  </div>
-)}
-
-{currentReceipt.donationUid && (
-  <div className="rounded-xl bg-lightgray p-4">
-    <p className="text-xs text-darklink">Donation UID</p>
-    <p className="mt-1 break-all font-mono text-xs font-semibold text-dark">
-      {currentReceipt.donationUid}
-    </p>
-  </div>
-)}
-
-              {currentReceipt.transactionId && (
-                <div className="rounded-xl bg-lightgray p-4">
-                  <p className="text-xs text-darklink">Transaction ID</p>
-                  <p className="mt-1 break-all font-mono text-xs font-semibold text-dark">
-                    {currentReceipt.transactionId}
-                  </p>
-                </div>
+            {/* PDF Receipt Action */}
+            <div className="flex justify-center pt-1">
+              {pdfReceiptUrl ? (
+                <a
+                  href={pdfReceiptUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex cursor-pointer items-center justify-center gap-2 py-1 text-sm font-semibold text-[#4B5563] transition-colors hover:text-[#111827]"
+                >
+                  {downloadIcon}
+                  Get PDF Receipt
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={downloadPdf}
+                  className="inline-flex cursor-pointer items-center justify-center gap-2 py-1 text-sm font-semibold text-[#4B5563] transition-colors hover:text-[#111827]"
+                >
+                  {downloadIcon}
+                  Get PDF Receipt
+                </button>
               )}
             </div>
           </div>
 
-          <div className="mt-6 grid gap-3 sm:grid-cols-2">
-            {currentReceipt.receiptPdfUrl &&
-currentReceipt.receiptPdfUrl.startsWith("https://") ? (
-  <Button asChild className="w-full">
-    <a
-      href={currentReceipt.receiptPdfUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      <Icon icon="solar:download-minimalistic-bold-duotone" />
-      Download PDF
-    </a>
-  </Button>
-) : (
-  <Button
-    type="button"
-    onClick={downloadPdf}
-    className="w-full"
-  >
-    <Icon icon="solar:download-minimalistic-bold-duotone" />
-    Download PDF
-  </Button>
-)}
-
-            <Button asChild variant="outline" className="w-full">
-              <Link href="/campaigns">Explore campaigns</Link>
-            </Button>
-          </div>
+          {/* Scalloped Ticket Bottom Edge */}
+          <svg
+            viewBox="0 0 416 16"
+            className="-mt-px block h-auto w-full text-white"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M 0 0 L 0 6 A 10 10 0 0 0 10 16 L 18 16 A 10 10 0 0 1 38 16 L 48 16 A 10 10 0 0 1 68 16 L 78 16 A 10 10 0 0 1 98 16 L 108 16 A 10 10 0 0 1 128 16 L 138 16 A 10 10 0 0 1 158 16 L 168 16 A 10 10 0 0 1 188 16 L 198 16 A 10 10 0 0 1 218 16 L 228 16 A 10 10 0 0 1 248 16 L 258 16 A 10 10 0 0 1 278 16 L 288 16 A 10 10 0 0 1 308 16 L 318 16 A 10 10 0 0 1 338 16 L 348 16 A 10 10 0 0 1 368 16 L 378 16 A 10 10 0 0 1 398 16 L 406 16 A 10 10 0 0 0 416 6 L 416 0 Z" />
+          </svg>
         </div>
       </DialogContent>
     </Dialog>
