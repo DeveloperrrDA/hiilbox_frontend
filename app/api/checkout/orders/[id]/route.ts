@@ -32,6 +32,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
           : order.status === "refunded"
             ? "refunded"
             : "pending",
+            
       total: String(meta.get("_gfcm_original_amount") ?? order.total ?? ""),
       currency: String(meta.get("_gfcm_original_currency") ?? order.currency ?? "USD"),
       donation_amount: String(meta.get("_gfcm_original_donation_amount") ?? order.total ?? ""),

@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import CampaignComments from "./CampaignComments";
 import UpdateComments from "./UpdateComments";
+import { htmlToText } from "@/lib/htmlToText";
 
 export default function CampaignTabs({ 
   campaign,
@@ -81,13 +82,15 @@ export default function CampaignTabs({
       <div className="w-full">
         
         {/* STORY TAB */}
-        {activeTab === "story" && !hideStoryTab && (
-          <div className="w-full border-t border-[#e0e6eb] pt-6 dark:border-gray-800 animate-in fade-in duration-300">
-            <p className="whitespace-pre-line break-words text-base leading-8 text-[#5a6a85] dark:text-gray-400">
-              {campaign.story || "No story available."}
-            </p>
-          </div>
-        )}
+{/* STORY TAB */}
+{activeTab === "story" && !hideStoryTab && (
+  <div className="w-full border-t border-[#e0e6eb] pt-6 dark:border-gray-800 animate-in fade-in duration-300">
+    <p className="whitespace-pre-line break-words text-base leading-8 text-[#5a6a85] dark:text-gray-400">
+      {htmlToText(campaign.story) || "No story available."}
+    </p>
+  </div>
+)}
+
         
         {/* UPDATES TAB */}
         {activeTab === "updates" && (

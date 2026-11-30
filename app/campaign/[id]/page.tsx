@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { htmlToText } from "@/lib/htmlToText";
 import { getCampaignRecentDonations } from "@/lib/campaigns";
+
 import {
   getPublicCampaign as getCampaign,
   getPublicCampaigns as getCampaigns,
@@ -64,14 +66,14 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
         (item) => item.id !== campaign.id && item.id > 0 && !item.is_hidden && !item.is_paused && !item.is_ended
       );
 
-      relatedCampaigns = eligible
-        .sort((a, b) => {
-          const aMatch = Boolean(campaign.category) && a.category === campaign.category ? 1 : 0;
-          const bMatch = Boolean(campaign.category) && b.category === campaign.category ? 1 : 0;
-          return bMatch - aMatch;
-        })
-        .slice(0, 4)
-        .map((c) => ({ ...c, number_of_contributions: -1 })); 
+    relatedCampaigns = eligible
+  .sort((a, b) => {
+    const aMatch = Boolean(campaign.category) && a.category === campaign.category ? 1 : 0;
+    const bMatch = Boolean(campaign.category) && b.category === campaign.category ? 1 : 0;
+    return bMatch - aMatch;
+  })
+  .slice(0, 4);
+
     }
   } catch (error) {
     console.error("Unable to load related campaigns:", error);
@@ -168,11 +170,12 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                   </div>
                 </div>
 
-                <div className="mb-8 border-t border-gray-100 dark:border-gray-800 pt-6">
-                  <p className="whitespace-pre-line break-words text-[15px] leading-relaxed text-[#111c2d] dark:text-gray-300">
-                    {campaign.story || "No story available for this campaign."}
-                  </p>
-                </div>
+               <div className="mb-8 border-t border-gray-100 dark:border-gray-800 pt-6">
+  <p className="whitespace-pre-line break-words text-[15px] leading-relaxed text-[#111c2d] dark:text-gray-300">
+    {htmlToText(campaign.story) || "No story available for this campaign."}
+  </p>
+</div>
+
 
                 <div className="mb-8 border-t border-gray-100 dark:border-gray-800 pt-6">
                   <CampaignRecentDonations campaignId={campaignId} initialDonations={recentDonations} totalCount={totalDonations} />
