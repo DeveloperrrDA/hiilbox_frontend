@@ -52,21 +52,36 @@ export async function requireUser(req: NextRequest) {
   }
 );
 
-const data = rawData as {
-  success?: boolean;
+type VerifiedUser = {
   user_id?: number | string;
   id?: number | string;
+
   role?: string;
   roles?: string[];
+  user_role?: string;
+  user_roles?: string[];
   user_type?: string;
-  data?: {
-    user_id?: number | string;
-    id?: number | string;
-    role?: string;
-    roles?: string[];
-    user_type?: string;
-  };
+
+  username?: string;
+  user_login?: string;
+  email?: string;
+  user_email?: string;
+  first_name?: string;
+  last_name?: string;
+  display_name?: string;
+  name?: string;
+  avatar_url?: string;
+  avatar?: string;
+
+  wp_capabilities?: unknown;
+  capabilities?: unknown;
 };
+
+const data = rawData as VerifiedUser & {
+  success?: boolean;
+  data?: VerifiedUser;
+};
+
 
 
     if (!response.ok) {
