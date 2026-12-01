@@ -268,7 +268,7 @@ function scheduleBackgroundAuthRefresh(
   })();
 
   inflightRefreshes.set(cacheKey, task);
-  runInBackground(task);
+  void runInBackground(task);
 }
 
 export async function requireUser(req: NextRequest) {
