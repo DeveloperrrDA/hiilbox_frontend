@@ -1,4 +1,3 @@
-import { waitUntil } from "cloudflare:workers";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -68,12 +67,17 @@ async function getAuthKv(): Promise<KVNamespace | null> {
   }
 }
 
-function runInBackground(task: Promise<void>) {
+async function runInBackground(task: Promise<void>) {
   try {
-    waitUntil(task);
+    const cfWorkers = await import("cloudflare:workers");
+    if (typeof cfWorkers.waitUntil === "function") {
+      cfWorkers.waitUntil(task);
+      return;
+    }
   } catch {
-    void task;
+    // Not in Cloudflare Workers runtime (e.g., local/build evaluation)
   }
+  void task;
 }
 
 function extractVerifiedUser(data: unknown): { userId: number; user: Record<string, unknown> } | null {
