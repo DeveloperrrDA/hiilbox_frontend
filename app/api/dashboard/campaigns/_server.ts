@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 const configuredApiBase = (process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "").replace(/\/$/, "");
 const wordpressBase = (process.env.NEXT_PUBLIC_WORDPRESS_URL || "https://cms.hiilbox.com").replace(/\/$/, "");
@@ -26,6 +27,31 @@ export async function growfundJson(url: string, init: RequestInit) {
   }
 }
 
+const AUTH_CACHE_TTL_SECONDS = 60; // Cloudflare KV minimum expirationTtl is 60s
+const AUTH_CACHE_PREFIX = "auth:v1:";
+
+interface CachedAuthEntry {
+  userId: number;
+  user: Record<string, unknown>;
+  cachedAt: number;
+}
+
+async function hashAuthHeader(authorization: string): Promise<string> {
+  const bytes = new TextEncoder().encode(authorization.trim());
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function getAuthKv(): Promise<KVNamespace | null> {
+  try {
+    const { env } = await getCloudflareContext({ async: true });
+    return ((env as { HIILBOX_CACHE?: KVNamespace }).HIILBOX_CACHE) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export async function requireUser(req: NextRequest) {
   const authorization = bearer(req);
@@ -39,6 +65,34 @@ export async function requireUser(req: NextRequest) {
     } as const;
   }
 
+  let cacheKey: string | null = null;
+  let kv: KVNamespace | null = null;
+
+  try {
+    const tokenHash = await hashAuthHeader(authorization);
+    cacheKey = `${AUTH_CACHE_PREFIX}${tokenHash}`;
+    kv = await getAuthKv();
+
+    if (kv) {
+      const cached = (await kv.get(cacheKey, "json")) as CachedAuthEntry | null;
+      if (
+        cached &&
+        Number.isSafeInteger(cached.userId) &&
+        cached.userId > 0 &&
+        cached.user &&
+        typeof cached.user === "object"
+      ) {
+        return {
+          authorization,
+          userId: cached.userId,
+          user: cached.user,
+        } as const;
+      }
+    }
+  } catch (err) {
+    console.warn("AUTH KV CACHE READ FAILED, FALLING BACK TO ORIGIN:", err);
+  }
+
   try {
     const { response, data } = await growfundJson(
       `${apiBase}/auth/me`,
@@ -50,15 +104,15 @@ export async function requireUser(req: NextRequest) {
         },
       }
     );
-console.log("GROWFUND AUTH DIAGNOSTIC", {
-  status: response.status,
-  success: (data as { success?: boolean })?.success,
-  hasRoles: Array.isArray(
-    (data as { roles?: unknown })?.roles
-  ),
-  roles: (data as { roles?: unknown })?.roles,
-  role: (data as { role?: unknown })?.role,
-});
+    console.log("GROWFUND AUTH DIAGNOSTIC", {
+      status: response.status,
+      success: (data as { success?: boolean })?.success,
+      hasRoles: Array.isArray(
+        (data as { roles?: unknown })?.roles
+      ),
+      roles: (data as { roles?: unknown })?.roles,
+      role: (data as { role?: unknown })?.role,
+    });
 
     if (!response.ok) {
       return {
@@ -96,6 +150,21 @@ console.log("GROWFUND AUTH DIAGNOSTIC", {
           { status: 401 }
         ),
       } as const;
+    }
+
+    if (kv && cacheKey) {
+      try {
+        const entry: CachedAuthEntry = {
+          userId,
+          user: data as Record<string, unknown>,
+          cachedAt: Date.now(),
+        };
+        await kv.put(cacheKey, JSON.stringify(entry), {
+          expirationTtl: AUTH_CACHE_TTL_SECONDS,
+        });
+      } catch (err) {
+        console.warn("AUTH KV CACHE WRITE FAILED:", err);
+      }
     }
 
     return {
