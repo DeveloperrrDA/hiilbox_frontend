@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { waitUntil } from "cloudflare:workers";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { NextRequest, NextResponse } from "next/server";
 
 const configuredApiBase = (process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "").replace(/\/$/, "");
 const wordpressBase = (process.env.NEXT_PUBLIC_WORDPRESS_URL || "https://cms.hiilbox.com").replace(/\/$/, "");
@@ -13,7 +14,7 @@ const apiKey = process.env.GROWFUND_CLIENT_API_KEY;
 
 export function bearer(req: NextRequest) {
   const value = req.headers.get("authorization") || "";
-  return /^Bearer\s+\S+/i.test(value) ? value : null;
+  return /^Bearer\s+\S+/i.test(value) ? value.trim() : null;
 }
 
 export async function growfundJson(url: string, init: RequestInit) {
@@ -28,12 +29,21 @@ export async function growfundJson(url: string, init: RequestInit) {
 }
 
 const AUTH_CACHE_TTL_SECONDS = 60; // Cloudflare KV minimum expirationTtl is 60s
+const AUTH_SOFT_REFRESH_MS = 45_000; // Refresh in background once entry is >= 45s old
 const AUTH_CACHE_PREFIX = "auth:v1:";
 
 interface CachedAuthEntry {
   userId: number;
   user: Record<string, unknown>;
   cachedAt: number;
+}
+
+const inflightRefreshes = new Map<string, Promise<void>>();
+
+function normalizeAuthorization(tokenOrBearer: string): string | null {
+  const trimmed = String(tokenOrBearer || "").trim();
+  if (!trimmed) return null;
+  return /^Bearer\s+\S+/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
 }
 
 async function hashAuthHeader(authorization: string): Promise<string> {
@@ -44,6 +54,11 @@ async function hashAuthHeader(authorization: string): Promise<string> {
     .join("");
 }
 
+async function authCacheKeyFor(authorization: string): Promise<string> {
+  const tokenHash = await hashAuthHeader(authorization);
+  return `${AUTH_CACHE_PREFIX}${tokenHash}`;
+}
+
 async function getAuthKv(): Promise<KVNamespace | null> {
   try {
     const { env } = await getCloudflareContext({ async: true });
@@ -51,6 +66,205 @@ async function getAuthKv(): Promise<KVNamespace | null> {
   } catch {
     return null;
   }
+}
+
+function runInBackground(task: Promise<void>) {
+  try {
+    waitUntil(task);
+  } catch {
+    void task;
+  }
+}
+
+function extractVerifiedUser(data: unknown): { userId: number; user: Record<string, unknown> } | null {
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  const nested = record.data && typeof record.data === "object" ? (record.data as Record<string, unknown>) : null;
+  const candidate = nested && ("user_id" in nested || "id" in nested) ? nested : record;
+
+  const rawId = candidate.user_id ?? candidate.id ?? record.user_id ?? record.id;
+  const userId = Number(rawId ?? 0);
+  const successFlag = record.success === true || nested?.success === true || (!("success" in record) && userId > 0);
+
+  if (!successFlag || !Number.isSafeInteger(userId) || userId <= 0) {
+    return null;
+  }
+
+  return {
+    userId,
+    user: candidate,
+  };
+}
+
+export async function cacheAuthSession(
+  tokenOrBearer: string,
+  payload?: unknown,
+  kvOverride?: KVNamespace | null
+): Promise<boolean> {
+  const authorization = normalizeAuthorization(tokenOrBearer);
+  if (!authorization) return false;
+
+  const kv = kvOverride !== undefined ? kvOverride : await getAuthKv();
+  if (!kv) return false;
+
+  try {
+    let verified = extractVerifiedUser(payload);
+
+    if (!verified) {
+      const { response, data } = await growfundJson(`${apiBase}/auth/me`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: authorization,
+        },
+      });
+      if (!response.ok) return false;
+      verified = extractVerifiedUser(data);
+    }
+
+    if (!verified) return false;
+
+    const cacheKey = await authCacheKeyFor(authorization);
+    const entry: CachedAuthEntry = {
+      userId: verified.userId,
+      user: verified.user,
+      cachedAt: Date.now(),
+    };
+
+    await kv.put(cacheKey, JSON.stringify(entry), {
+      expirationTtl: AUTH_CACHE_TTL_SECONDS,
+    });
+    return true;
+  } catch (err) {
+    console.warn("AUTH KV CACHE SESSION FAILED:", err);
+    return false;
+  }
+}
+
+export async function invalidateAuthSession(
+  tokenOrBearer: string,
+  kvOverride?: KVNamespace | null
+): Promise<boolean> {
+  const authorization = normalizeAuthorization(tokenOrBearer);
+  if (!authorization) return false;
+
+  const kv = kvOverride !== undefined ? kvOverride : await getAuthKv();
+  if (!kv) return false;
+
+  try {
+    const cacheKey = await authCacheKeyFor(authorization);
+    inflightRefreshes.delete(cacheKey);
+    await kv.delete(cacheKey);
+    return true;
+  } catch (err) {
+    console.warn("AUTH KV INVALIDATE SESSION FAILED:", err);
+    return false;
+  }
+}
+
+async function verifyAndCacheAuth(
+  authorization: string,
+  cacheKey: string | null,
+  kv: KVNamespace | null
+): Promise<
+  | { ok: true; userId: number; user: Record<string, unknown> }
+  | { ok: false; status: 401 | 503; message: string }
+> {
+  try {
+    const { response, data } = await growfundJson(`${apiBase}/auth/me`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: authorization,
+      },
+    });
+
+    if (!response.ok) {
+      if (kv && cacheKey && (response.status === 401 || response.status === 403)) {
+        await kv.delete(cacheKey).catch(() => undefined);
+      }
+      return {
+        ok: false,
+        status: response.status === 401 || response.status === 403 ? 401 : 503,
+        message:
+          response.status === 401 || response.status === 403
+            ? "Invalid or expired login session."
+            : "Unable to verify login session.",
+      };
+    }
+
+    const verified = extractVerifiedUser(data);
+    if (!verified) {
+      return {
+        ok: false,
+        status: 401,
+        message: "Invalid user verification response.",
+      };
+    }
+
+    if (kv && cacheKey) {
+      const entry: CachedAuthEntry = {
+        userId: verified.userId,
+        user: verified.user,
+        cachedAt: Date.now(),
+      };
+      await kv.put(cacheKey, JSON.stringify(entry), {
+        expirationTtl: AUTH_CACHE_TTL_SECONDS,
+      });
+    }
+
+    return { ok: true, userId: verified.userId, user: verified.user };
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      message: "Authentication service unavailable.",
+    };
+  }
+}
+
+function scheduleBackgroundAuthRefresh(
+  authorization: string,
+  cacheKey: string,
+  kv: KVNamespace
+) {
+  if (inflightRefreshes.has(cacheKey)) return;
+
+  const task = (async () => {
+    try {
+      const { response, data } = await growfundJson(`${apiBase}/auth/me`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: authorization,
+        },
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        await kv.delete(cacheKey);
+        return;
+      }
+
+      const verified = extractVerifiedUser(data);
+      if (response.ok && verified) {
+        const entry: CachedAuthEntry = {
+          userId: verified.userId,
+          user: verified.user,
+          cachedAt: Date.now(),
+        };
+        await kv.put(cacheKey, JSON.stringify(entry), {
+          expirationTtl: AUTH_CACHE_TTL_SECONDS,
+        });
+      }
+    } catch (err) {
+      console.warn("BACKGROUND AUTH REFRESH FAILED:", err);
+    } finally {
+      inflightRefreshes.delete(cacheKey);
+    }
+  })();
+
+  inflightRefreshes.set(cacheKey, task);
+  runInBackground(task);
 }
 
 export async function requireUser(req: NextRequest) {
@@ -69,8 +283,7 @@ export async function requireUser(req: NextRequest) {
   let kv: KVNamespace | null = null;
 
   try {
-    const tokenHash = await hashAuthHeader(authorization);
-    cacheKey = `${AUTH_CACHE_PREFIX}${tokenHash}`;
+    cacheKey = await authCacheKeyFor(authorization);
     kv = await getAuthKv();
 
     if (kv) {
@@ -82,6 +295,11 @@ export async function requireUser(req: NextRequest) {
         cached.user &&
         typeof cached.user === "object"
       ) {
+        const ageMs = Date.now() - Number(cached.cachedAt || 0);
+        if (ageMs >= AUTH_SOFT_REFRESH_MS) {
+          scheduleBackgroundAuthRefresh(authorization, cacheKey, kv);
+        }
+
         return {
           authorization,
           userId: cached.userId,
@@ -93,105 +311,27 @@ export async function requireUser(req: NextRequest) {
     console.warn("AUTH KV CACHE READ FAILED, FALLING BACK TO ORIGIN:", err);
   }
 
-  try {
-    const { response, data } = await growfundJson(
-      `${apiBase}/auth/me`,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: authorization,
-        },
-      }
-    );
-    console.log("GROWFUND AUTH DIAGNOSTIC", {
-      status: response.status,
-      success: (data as { success?: boolean })?.success,
-      hasRoles: Array.isArray(
-        (data as { roles?: unknown })?.roles
-      ),
-      roles: (data as { roles?: unknown })?.roles,
-      role: (data as { role?: unknown })?.role,
-    });
+  const verified = await verifyAndCacheAuth(authorization, cacheKey, kv);
 
-    if (!response.ok) {
-      return {
-        error: NextResponse.json(
-          {
-            success: false,
-            message:
-              response.status === 401 || response.status === 403
-                ? "Invalid or expired login session."
-                : "Unable to verify login session.",
-          },
-          {
-            status:
-              response.status === 401 || response.status === 403
-                ? 401
-                : 503,
-          }
-        ),
-      } as const;
-    }
-
-    const userId = Number((data as { user_id?: number | string })?.user_id ?? 0);
-
-    if (
-      (data as { success?: boolean })?.success !== true ||
-      !Number.isSafeInteger(userId) ||
-      userId <= 0
-    ) {
-      return {
-        error: NextResponse.json(
-          {
-            success: false,
-            message: "Invalid user verification response.",
-          },
-          { status: 401 }
-        ),
-      } as const;
-    }
-
-    if (kv && cacheKey) {
-      try {
-        const entry: CachedAuthEntry = {
-          userId,
-          user: data as Record<string, unknown>,
-          cachedAt: Date.now(),
-        };
-        await kv.put(cacheKey, JSON.stringify(entry), {
-          expirationTtl: AUTH_CACHE_TTL_SECONDS,
-        });
-      } catch (err) {
-        console.warn("AUTH KV CACHE WRITE FAILED:", err);
-      }
-    }
-
-    return {
-      authorization,
-      userId,
-      user: data,
-    } as const;
-  } catch {
+  if (!verified.ok) {
     return {
       error: NextResponse.json(
-        {
-          success: false,
-          message: "Authentication service unavailable.",
-        },
-        { status: 503 }
+        { success: false, message: verified.message },
+        { status: verified.status }
       ),
     } as const;
   }
-}
 
+  return {
+    authorization,
+    userId: verified.userId,
+    user: verified.user,
+  } as const;
+}
 
 export async function getSystemToken(_origin?: string) {
   if (!apiKey) throw new Error("GROWFUND_CLIENT_API_KEY is not configured.");
 
-  // Call GrowFund directly instead of fetching our own /api/auth/system-token route.
-  // Same-origin self-fetches can return a Cloudflare HTML error page in Workers,
-  // which then surfaces as "System token endpoint returned invalid JSON".
   const response = await fetch(`${apiBase}/auth/system-token`, {
     method: "POST",
     headers: {

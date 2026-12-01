@@ -21,7 +21,24 @@ export function useHiilboxAuth() {
     };
   }, []);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    const rawToken =
+      typeof window !== "undefined" ? localStorage.getItem("access_token") || "" : "";
+
+    if (rawToken) {
+      const authorization = /^Bearer\s+\S+/i.test(rawToken.trim())
+        ? rawToken.trim()
+        : `Bearer ${rawToken.trim()}`;
+
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: {
+          Authorization: authorization,
+        },
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
     localStorage.removeItem("auth_user");

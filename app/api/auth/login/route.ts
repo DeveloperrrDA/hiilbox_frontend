@@ -1,7 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cacheAuthSession } from "../../dashboard/campaigns/_server";
 
 const LOGIN_URL =
   "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1/auth/login";
+
+function extractLoginToken(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  const nested = obj.data && typeof obj.data === "object" ? (obj.data as Record<string, unknown>) : null;
+
+  const rawToken =
+    obj.token ??
+    obj.access_token ??
+    nested?.token ??
+    nested?.access_token;
+
+  return typeof rawToken === "string" && rawToken.trim() ? rawToken.trim() : null;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -29,6 +44,13 @@ export async function POST(request: NextRequest) {
         },
         { status: 502 }
       );
+    }
+
+    if (response.ok) {
+      const token = extractLoginToken(data);
+      if (token) {
+        await cacheAuthSession(token, data);
+      }
     }
 
     return NextResponse.json(data, {
