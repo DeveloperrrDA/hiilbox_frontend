@@ -156,6 +156,8 @@ if (dashboardRole(auth.user) !== "admin") {
         const status = sp.get("status")?.trim().toLowerCase();
         const search = sp.get("search")?.trim();
         const fundraiserId = Number(sp.get("fundraiser_id") || 0);
+        const startDate = sp.get("start_date")?.trim();
+        const endDate = sp.get("end_date")?.trim();
 
         const conditions: string[] = [];
         const bindings: any[] = [];
@@ -183,6 +185,15 @@ if (dashboardRole(auth.user) !== "admin") {
           const like = `%${search}%`;
           conditions.push(`(CAST(id AS TEXT) LIKE ? OR COALESCE(title, '') LIKE ? OR COALESCE(slug, '') LIKE ?)`);
           bindings.push(like, like, like);
+        }
+
+        if (startDate) {
+          conditions.push(`DATE(COALESCE(NULLIF(start_date, ''), created_at)) >= DATE(?)`);
+          bindings.push(startDate);
+        }
+        if (endDate) {
+          conditions.push(`DATE(COALESCE(NULLIF(start_date, ''), created_at)) <= DATE(?)`);
+          bindings.push(endDate);
         }
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -262,10 +273,11 @@ if (dashboardRole(auth.user) !== "admin") {
         const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 10)));
         const offset = (page - 1) * perPage;
 
-        const status = sp.get("status")?.trim().toLowerCase();
+        const statusRaw = sp.get("status")?.trim().toLowerCase() || "";
         const campaignId = sp.get("campaign_id")?.trim();
         const campaignIdsRaw = sp.get("campaign_ids")?.trim();
         const userId = Number(sp.get("user_id") || sp.get("donor_id") || 0);
+        const donorEmailParam = sp.get("donor_email")?.trim().toLowerCase() || "";
         const search = sp.get("search")?.trim();
         const startDate = sp.get("start_date")?.trim();
         const endDate = sp.get("end_date")?.trim();
@@ -273,20 +285,51 @@ if (dashboardRole(auth.user) !== "admin") {
         const conditions: string[] = [];
         const bindings: any[] = [];
 
-        if (status && status !== "all") {
-          if (status === "trash" || status === "trashed") {
+        if (statusRaw && statusRaw !== "all") {
+          const requestedStatuses = statusRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          if (
+            requestedStatuses.length === 1 &&
+            (requestedStatuses[0] === "trash" || requestedStatuses[0] === "trashed")
+          ) {
             conditions.push(`LOWER(COALESCE(d.status, '')) IN ('trash', 'trashed')`);
-          } else if (status === "completed") {
-            conditions.push(`
-              LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
-              AND (
-                LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-                OR LOWER(COALESCE(d.payment_status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-              )
-            `);
           } else {
-            conditions.push(`LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed') AND (LOWER(COALESCE(d.status, '')) = ? OR LOWER(COALESCE(d.payment_status, '')) = ?)`);
-            bindings.push(status, status);
+            // Expand "completed" to all paid/completed equivalents while keeping "pending" or others intact
+            const expanded = new Set<string>();
+            for (const st of requestedStatuses) {
+              if (st === "completed") {
+                for (const c of [
+                  "completed",
+                  "complete",
+                  "paid",
+                  "approved",
+                  "success",
+                  "successful",
+                ]) {
+                  expanded.add(c);
+                }
+              } else if (st !== "trash" && st !== "trashed") {
+                expanded.add(st);
+              }
+            }
+
+            const statusList = Array.from(expanded);
+            if (statusList.length > 0) {
+              const placeholders = statusList.map(() => "?").join(",");
+              conditions.push(`
+                LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
+                AND (
+                  LOWER(COALESCE(d.status, '')) IN (${placeholders})
+                  OR LOWER(COALESCE(d.payment_status, '')) IN (${placeholders})
+                )
+              `);
+              bindings.push(...statusList, ...statusList);
+            } else {
+              conditions.push(`LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`);
+            }
           }
         } else {
           conditions.push(`LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`);
@@ -308,16 +351,32 @@ if (dashboardRole(auth.user) !== "admin") {
           bindings.push(Number(campaignId));
         }
 
-        if (userId > 0) {
-          conditions.push(`(
-            d.donor_id = ?
-            OR CAST(COALESCE(
+        // Match donor by ID OR guest email address
+        if (userId > 0 || donorEmailParam) {
+          const donorOrParts: string[] = [];
+
+          if (userId > 0) {
+          donorOrParts.push(`
+            CAST(COALESCE(
               NULLIF(json_extract(d.donor, '$.id'), ''),
               NULLIF(json_extract(d.donor, '$.ID'), ''),
               NULLIF(json_extract(d.donor, '$.user_id'), '')
             ) AS INTEGER) = ?
-          )`);
-          bindings.push(userId, userId);
+          `);
+          bindings.push(userId); // Only 1 binding needed instead of 2!
+        }
+
+          if (donorEmailParam) {
+            donorOrParts.push(`
+              LOWER(TRIM(COALESCE(
+                NULLIF(json_extract(d.donor, '$.email'), ''),
+                NULLIF(json_extract(d.donor, '$.user_email'), '')
+              ))) = ?
+            `);
+            bindings.push(donorEmailParam);
+          }
+
+          conditions.push(`(${donorOrParts.join(" OR ")})`);
         }
 
         if (search) {
@@ -539,6 +598,8 @@ if (dashboardRole(auth.user) !== "admin") {
 
         const status = sp.get("status")?.trim().toLowerCase();
         const search = sp.get("search")?.trim();
+        const startDate = sp.get("start_date")?.trim();
+        const endDate = sp.get("end_date")?.trim();
 
         const conditions: string[] = [];
         const bindings: any[] = [];
@@ -565,6 +626,15 @@ if (dashboardRole(auth.user) !== "admin") {
             COALESCE(phone, '') LIKE ?
           )`);
           bindings.push(like, like, like, like, like, like);
+        }
+
+        if (startDate) {
+          conditions.push(`DATE(joined_at) >= DATE(?)`);
+          bindings.push(startDate);
+        }
+        if (endDate) {
+          conditions.push(`DATE(joined_at) <= DATE(?)`);
+          bindings.push(endDate);
         }
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -645,6 +715,8 @@ if (dashboardRole(auth.user) !== "admin") {
 
         const status = sp.get("status")?.trim().toLowerCase();
         const search = sp.get("search")?.trim();
+        const startDate = sp.get("start_date")?.trim();
+        const endDate = sp.get("end_date")?.trim();
 
         const conditions: string[] = [];
         const bindings: any[] = [];
@@ -676,6 +748,15 @@ if (dashboardRole(auth.user) !== "admin") {
             COALESCE(phone, '') LIKE ?
           )`);
           bindings.push(like, like, like, like, like, like);
+        }
+
+        if (startDate) {
+          conditions.push(`DATE(joined_at) >= DATE(?)`);
+          bindings.push(startDate);
+        }
+        if (endDate) {
+          conditions.push(`DATE(joined_at) <= DATE(?)`);
+          bindings.push(endDate);
         }
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -907,6 +988,7 @@ if (
 }
         let campaignIdsRaw = sp.get("campaign_ids")?.trim() || "";
         let donorUserId = Number(sp.get("user_id") || 0);
+        let donorEmailParam = sp.get("donor_email")?.trim().toLowerCase() || "";
         const typeFilter = sp.get("type")?.trim();
 
         // If called via fundraiser/:id/activities or donor/:id/activities
@@ -916,6 +998,15 @@ if (
 
           if (kind === "donor") {
             donorUserId = targetId;
+            if (!donorEmailParam) {
+              const donorRow = await db
+                .prepare(`SELECT email FROM donors WHERE id = ? LIMIT 1`)
+                .bind(targetId)
+                .first();
+              if (donorRow?.email) {
+                donorEmailParam = String(donorRow.email).trim().toLowerCase();
+              }
+            }
           } else {
             const { results: ownedCampaigns } = await db
               .prepare(`
@@ -948,9 +1039,30 @@ if (
           }
         }
 
-        if (donorUserId > 0) {
-          conditions.push(`a.user_id = ?`);
-          bindings.push(donorUserId);
+        if (donorUserId > 0 || donorEmailParam) {
+          const donorActParts: string[] = [];
+          if (donorUserId > 0) {
+          donorActParts.push(`a.user_id = ?`);
+          donorActParts.push(`
+            CAST(COALESCE(
+              NULLIF(json_extract(d.donor, '$.id'), ''),
+              NULLIF(json_extract(d.donor, '$.ID'), ''),
+              NULLIF(json_extract(d.donor, '$.user_id'), '')
+            ) AS INTEGER) = ?
+          `);
+          bindings.push(donorUserId, donorUserId);
+        }
+          if (donorEmailParam) {
+            donorActParts.push(`
+              LOWER(TRIM(COALESCE(
+                NULLIF(json_extract(d.donor, '$.email'), ''),
+                NULLIF(json_extract(d.donor, '$.user_email'), '')
+              ))) = ?
+            `);
+            bindings.push(donorEmailParam);
+          }
+
+          conditions.push(`(${donorActParts.join(" OR ")})`);
           conditions.push(`LOWER(COALESCE(a.type, '')) IN (
             'donation-created',
             'donation-completed',
@@ -967,7 +1079,12 @@ if (
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
         const countRow = await db
-          .prepare(`SELECT COUNT(*) as total FROM activities a ${whereClause}`)
+          .prepare(`
+            SELECT COUNT(*) as total
+            FROM activities a
+            LEFT JOIN donations d ON a.donation_id = d.id
+            ${whereClause}
+          `)
           .bind(...bindings)
           .first();
 
@@ -980,6 +1097,7 @@ if (
               c.title AS campaign_title,
               c.slug AS campaign_slug
             FROM activities a
+            LEFT JOIN donations d ON a.donation_id = d.id
             LEFT JOIN campaigns c ON a.campaign_id = c.id
             ${whereClause}
             ORDER BY datetime(a.created_at) DESC, a.id DESC
@@ -1259,15 +1377,19 @@ if (
                 c.images,
                 COUNT(d.id) AS total_no_of_donations,
                 COUNT(DISTINCT COALESCE(
-                  NULLIF(d.donor_id, 0),
-                  NULLIF(json_extract(d.donor, '$.email'), ''),
-                  'anon-' || CAST(d.id AS TEXT)
+                NULLIF(CAST(json_extract(d.donor, '$.id') AS INTEGER), 0),
+                NULLIF(json_extract(d.donor, '$.email'), ''),
+                'anon-' || CAST(d.id AS TEXT)
                 )) AS total_no_of_donors,
                 ROUND(COALESCE(SUM(d.amount), 0), 2) AS total_donation_amount
               FROM donations d
               INNER JOIN campaigns c ON d.campaign_id = c.id
               WHERE LOWER(COALESCE(c.status, '')) IN ('published', 'funded', 'completed')
-                AND LOWER(COALESCE(d.status, '')) = 'completed'
+                AND LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
+                AND (
+                  LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
+                  OR LOWER(COALESCE(d.payment_status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
+                )
                 AND DATE(d.created_at) BETWEEN DATE(?) AND DATE(?)
               GROUP BY c.id
               ORDER BY total_no_of_donations DESC, total_no_of_donors DESC
@@ -1325,6 +1447,10 @@ if (
               FROM donations d
               LEFT JOIN campaigns c ON d.campaign_id = c.id
               WHERE LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
+                AND (
+                  LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
+                  OR LOWER(COALESCE(d.payment_status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
+                )
                 AND DATE(d.created_at) >= DATE(?)
                 AND DATE(d.created_at) <= DATE(?)
               ORDER BY d.created_at DESC
@@ -1390,19 +1516,34 @@ if (
   }
 
   const target = new URL(`${apiBase}/${backendPath}`);
-  req.nextUrl.searchParams.forEach((value, key) => target.searchParams.append(key, value));
+  req.nextUrl.searchParams.forEach((value, key) => {
+    // Strip custom D1-only query parameters so native WordPress endpoints don't choke
+    if (key === "campaign_ids" || key === "donor_email") return;
+
+    // Native WP doesn't accept comma-separated statuses like "completed,pending";
+    // convert to "all" so WP returns all non-trashed rows and client-side filtering handles it
+    if (key === "status" && value.includes(",")) {
+      target.searchParams.append("status", "all");
+      return;
+    }
+
+    target.searchParams.append(key, value);
+  });
 
   // Restored your secure API key fallback
-  const apiKey = process.env.GROWFUND_CLIENT_API_KEY || process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY || "";
+  const apiKey =
+    process.env.GROWFUND_CLIENT_API_KEY ||
+    process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+    "";
   const headers: Record<string, string> = {
     Accept: "application/json",
     Authorization: auth.authorization,
   };
 
-  // Restored your specific System Token logic
+  // Include activities/paginated in System Token routes for WP fallback
   const needsSystemToken =
     method === "GET" &&
-    /^(campaigns(?:\/|$)|users$)/.test(backendPath);
+    /^(campaigns(?:\/|$)|users(?:\/|$)|activities(?:\/|$))/.test(backendPath);
 
   if (needsSystemToken) {
     if (!apiKey) {

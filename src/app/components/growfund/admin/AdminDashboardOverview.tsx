@@ -103,8 +103,8 @@ const getDates = (preset: string) => {
 // SWR Fetcher that mimics the logic from your useEffect
 const fetchDashboardData = async (url: string, dateRange: any) => {
   const getDynamicBuckets = (startDate: string, endDate: string) => {
-      const start = new Date(startDate);
-      const end = new Date(endDate);
+      const start = new Date(`${startDate}T00:00:00`);
+      const end = new Date(`${endDate}T00:00:00`);
       const diffDays = Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
       
       let actualStart = new Date(start);
@@ -190,8 +190,8 @@ const fetchDashboardData = async (url: string, dateRange: any) => {
     const fetchStart = toLocalISOString(new Date(chartBuckets[0].startMs));
     const fetchEnd = toLocalISOString(new Date(chartBuckets[chartBuckets.length - 1].endMs));
     
-    const exactStartMs = new Date(dateRange.start).getTime();
-    const exactEndMs = new Date(dateRange.end).setHours(23,59,59,999);
+    const exactStartMs = new Date(`${dateRange.start}T00:00:00`).getTime();
+    const exactEndMs = new Date(`${dateRange.end}T23:59:59.999`).getTime();
 
     const getBucketLabel = (dateStr: string) => {
       if (!dateStr) return null;
@@ -227,31 +227,39 @@ const fetchDashboardData = async (url: string, dateRange: any) => {
 
     const [cRes, dRes, doaRes, fRes, analyticsRes, recentRes] = await Promise.allSettled([
       fetchAllPages("campaigns?status=all"),
-      fetchAllPages("donations/paginated"),
+      fetchAllPages("donations/paginated?status=completed"),
       fetchAllPages("donors/paginated"),
       fetchAllPages("fundraisers/paginated"),
       fetchAnalytics,
       fetchRecentDonations,
     ]);
 
-    const processData = (res: PromiseSettledResult<any>, dateKey: string) => {
+    const processData = (
+      res: PromiseSettledResult<any>,
+      dateKey: string,
+      fallbackKey?: string
+    ) => {
       if (res.status !== "fulfilled") return { total: 0, chartData: [] };
       const { rows } = res.value;
 
       const groupedByBucket = rows.reduce((acc: Record<string, number>, item: any) => {
-        const lbl = getBucketLabel(item[dateKey]);
+        const rawDate = item?.[dateKey] || (fallbackKey ? item?.[fallbackKey] : null);
+        if (!rawDate) return acc;
+        const lbl = getBucketLabel(rawDate);
         if (lbl) acc[lbl] = (acc[lbl] || 0) + 1;
         return acc;
       }, {});
 
-      const chartData = chartBuckets.map(b => ({
+      const chartData = chartBuckets.map((b) => ({
         x: b.label,
-        y: groupedByBucket[b.label] || 0
+        y: groupedByBucket[b.label] || 0,
       }));
 
       const exactTotal = rows.filter((item: any) => {
-        const t = new Date(item[dateKey]).getTime();
-        return t >= exactStartMs && t <= exactEndMs;
+        const rawDate = item?.[dateKey] || (fallbackKey ? item?.[fallbackKey] : null);
+        if (!rawDate) return false;
+        const t = new Date(rawDate).getTime();
+        return !Number.isNaN(t) && t >= exactStartMs && t <= exactEndMs;
       }).length;
 
       return { total: exactTotal, chartData };
@@ -259,10 +267,10 @@ const fetchDashboardData = async (url: string, dateRange: any) => {
 
     let processedData = {
         stats: {
-            campaigns: processData(cRes, "start_date"),
+            campaigns: processData(cRes, "start_date", "created_at"),
             donations: processData(dRes, "created_at"),
-            donors: processData(doaRes, "joined_at"),
-            fundraisers: processData(fRes, "joined_at"),
+            donors: processData(doaRes, "joined_at", "created_at"),
+            fundraisers: processData(fRes, "joined_at", "created_at"),
         },
         topCampaigns: [] as any[],
         topCampaignsTotals: { count: 0, totalRaised: 0 },
@@ -278,23 +286,37 @@ const fetchDashboardData = async (url: string, dateRange: any) => {
         }
     };
 
-    if (analyticsRes.status === "fulfilled" && analyticsRes.value?.data) {
-      const cData = analyticsRes.value.data;
+    if (analyticsRes.status === "fulfilled") {
+      const cData = rowsFrom(analyticsRes.value);
       processedData.topCampaigns = cData;
-      processedData.topCampaignsTotals.totalRaised = cData.reduce((acc: number, curr: any) => acc + (Number(curr.fund_raised) || 0), 0);
+      processedData.topCampaignsTotals.totalRaised = cData.reduce(
+        (acc: number, curr: any) => acc + (Number(curr.fund_raised) || 0),
+        0
+      );
       processedData.topCampaignsTotals.count = cData.length;
     }
 
-    if (recentRes.status === "fulfilled" && recentRes.value?.data) {
-      processedData.recentDonations = recentRes.value.data.slice(0, 5);
+    if (recentRes.status === "fulfilled") {
+      processedData.recentDonations = rowsFrom(recentRes.value).slice(0, 5);
     }
 
     if (dRes.status === "fulfilled") {
+      const PAID_STATUSES = [
+        "completed",
+        "complete",
+        "paid",
+        "approved",
+        "success",
+        "successful",
+      ];
       const donationRows = dRes.value.rows;
       const completedDonations = donationRows.filter((item: any) => {
-        const status = String(item.status || "").toLowerCase();
-        const paymentStatus = String(item.payment_status || "").toLowerCase();
-        return status === "completed" || paymentStatus === "completed";
+        const rawStatus = String(item.status || "").trim().toLowerCase();
+        if (rawStatus === "trash" || rawStatus === "trashed") return false;
+        const eff = String(item.payment_status || item.status || "")
+          .trim()
+          .toLowerCase();
+        return PAID_STATUSES.includes(eff);
       });
 
       const revenueByBucket: Record<string, number> = {};
@@ -311,11 +333,14 @@ const fetchDashboardData = async (url: string, dateRange: any) => {
 
       completedDonations.forEach((item: any) => {
         const amount = parseFloat(item.amount) || 0;
-        const gatewayFee = Math.abs(parseFloat(item.gateway_fee) || parseFloat(item.processing_fee) || 0);
-        const platformFee = Math.abs(parseFloat(item.platform_fee) || 0);
-        const tipAmount = Math.abs(parseFloat(item.tip_amount) || parseFloat(item.tip) || 0);
+        // Fees & tips in GrowFund / D1 are stored in cents (divide by 100 to match USD amount)
+        const gatewayFee =
+          Math.abs(parseFloat(item.gateway_fee) || parseFloat(item.processing_fee) || 0) / 100;
+        const platformFee = Math.abs(parseFloat(item.platform_fee) || 0) / 100;
+        const tipAmount =
+          Math.abs(parseFloat(item.tip_amount) || parseFloat(item.tip) || 0) / 100;
 
-        const netDonation = amount - (gatewayFee + platformFee);
+        const netDonation = Math.max(0, amount - (gatewayFee + platformFee));
         const revenue = platformFee + tipAmount;
 
         const t = new Date(item.created_at).getTime();
@@ -328,7 +353,12 @@ const fetchDashboardData = async (url: string, dateRange: any) => {
           netDonationsByBucket[lbl] = (netDonationsByBucket[lbl] || 0) + netDonation;
           revUpdatesByBucket[lbl] = (revUpdatesByBucket[lbl] || 0) + revenue;
 
-          const rawName = item.payment_method?.name || "other";
+          const rawName =
+          (typeof item.payment_method === "object" && item.payment_method !== null
+            ? item.payment_method.name || item.payment_method.id || item.payment_method.type
+            : item.payment_method) ||
+          item.gateway_id ||
+          "other";
           const gInfo = GATEWAY_MAP[rawName] || { name: rawName, color: "primary", hex: "#6c757d", icon: "solar:dollar-minimalistic-line-duotone" };
           const gName = gInfo.name;
 
@@ -904,7 +934,11 @@ export default function AdminDashboardOverview() {
                         
                         const statusColor = item.status === "published" ? "lightSuccess" : item.status === "draft" ? "lightSecondary" : "lightWarning";
                         const progressColor = isFunded ? "success" : "primary";
-                        const imgUrl = item.images?.[0]?.sizes?.thumbnail?.url || "";
+                        const firstImg = item.images?.[0];
+                        const imgUrl =
+                          typeof firstImg === "string"
+                            ? firstImg
+                            : firstImg?.sizes?.thumbnail?.url || firstImg?.url || "";
 
                         return (
                           <TableRow key={item.id || index} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/20 transition-colors border-0">
@@ -977,7 +1011,13 @@ export default function AdminDashboardOverview() {
                   const initial = donorName.charAt(0).toUpperCase();
                   const amount = parseFloat(item.amount) || 0;
                   const campaignTitle = item.campaign?.title || "Unknown Campaign";
-                  const avatarUrl = item.donor?.image;
+                  const rawAvatar = item.donor?.image ?? item.donor?.avatar_url ?? item.donor?.avatar;
+                  const avatarUrl =
+                    typeof rawAvatar === "string"
+                      ? rawAvatar
+                      : typeof rawAvatar?.url === "string"
+                        ? rawAvatar.url
+                        : "";
                   const bgClassColor = AVATAR_COLORS[index % AVATAR_COLORS.length];
 
                   return (

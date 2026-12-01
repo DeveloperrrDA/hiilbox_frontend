@@ -507,6 +507,30 @@ function completed(d: any) {
   ].includes(s);
 }
 
+function completedOrPending(d: any) {
+  if (completed(d)) return true;
+
+  const rawStatus = String(d?.status ?? "").trim().toLowerCase();
+  if (rawStatus === "trash" || rawStatus === "trashed") return false;
+
+  const s = String(
+    d?.payment_status ?? d?.status ?? d?.donation_status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+
+  return ["pending", "processing", "on-hold"].includes(s);
+}
+
+function matchesDonorIdOrEmail(d: any, targetDonorId: number, targetEmail: string) {
+  const rowDonorId = donorId(d);
+  const rowEmail = donorEmail(d);
+
+  if (targetDonorId > 0 && rowDonorId === targetDonorId) return true;
+  if (targetEmail && rowEmail && rowEmail === targetEmail) return true;
+  return false;
+}
+
 function donationAmount(d: any) {
   return Number(d?.amount ?? d?.donation_amount ?? d?.total ?? 0);
 }
@@ -646,21 +670,21 @@ export default function PersonDetail({
             person?.id ?? person?.user_id ?? person?.donor_id ?? targetId
           );
           const selectedEmail = personEmail(person);
+
+          // Match by donor ID OR email (guest donations), and include completed + pending
           const matchedDonations = all.filter(
             (x: any) =>
-              completed(x) &&
-              ((selectedId > 0 && donorId(x) === selectedId) ||
-                (!donorId(x) &&
-                  selectedEmail &&
-                  donorEmail(x) === selectedEmail))
+              completedOrPending(x) &&
+              matchesDonorIdOrEmail(x, selectedId, selectedEmail)
           );
           setDon(matchedDonations);
 
-          // Synthesize donor activity items for fundraiser-scoped donor view
           setActivities(
             matchedDonations.map((d: any) => ({
               id: d.id ?? d.donation_id,
-              type: ACTIVITY_TYPES.DONATION_CREATION,
+              type: completed(d)
+                ? ACTIVITY_TYPES.DONATION_COMPLETED
+                : ACTIVITY_TYPES.DONATION_CREATION,
               campaign_id: d.campaign?.id ?? d.campaign_id,
               campaign_title: d.campaign?.title ?? d.campaign_title,
               donation_id: d.id ?? d.donation_id,
@@ -673,7 +697,9 @@ export default function PersonDetail({
           const overviewData = dataFrom(
             await adminApi(`${kind}/${targetId}/overview`)
           );
-          setP(overviewData?.[kind] || overviewData);
+          const resolvedPerson = overviewData?.[kind] || overviewData;
+          setP(resolvedPerson);
+
           if (
             overviewData?.meta &&
             typeof overviewData.meta === "object" &&
@@ -685,20 +711,126 @@ export default function PersonDetail({
 
           try {
             if (kind === "donor") {
-              const [donorRows, donorActivityRows] = await Promise.all([
-                fetchAllPages(
-                  `donations/paginated?user_id=${targetId}&status=completed&orderby=id&order=desc`,
-                  200
-                ),
-                adminApi(
-                  `activities/paginated?page=1&per_page=50&user_id=${targetId}`
-                )
+              const uObj =
+                resolvedPerson?.user ??
+                resolvedPerson?.donor ??
+                resolvedPerson?.profile ??
+                resolvedPerson;
+              const resolvedEmail = personEmail(uObj);
+
+              const donorQuery = new URLSearchParams({
+                user_id: String(targetId),
+                status: "completed,pending",
+                orderby: "id",
+                order: "desc",
+              });
+              if (resolvedEmail) {
+                donorQuery.set("donor_email", resolvedEmail);
+              }
+
+              const actQuery = new URLSearchParams({
+                page: "1",
+                per_page: "100",
+                user_id: String(targetId),
+              });
+              if (resolvedEmail) {
+                actQuery.set("donor_email", resolvedEmail);
+              }
+
+              const [donorRowsByIdOrD1, donorActivityRowsRaw] = await Promise.all([
+                fetchAllPages(`donations/paginated?${donorQuery.toString()}`, 200),
+                adminApi(`activities/paginated?${actQuery.toString()}`)
                   .then(rowsFrom)
                   .catch(() => []),
               ]);
 
-              setDon(donorRows.filter(completed));
-              setActivities(donorActivityRows);
+              let combinedDonorRows = [...donorRowsByIdOrD1];
+
+              // WP Fallback for Guest Donations:
+              // If resolvedEmail exists, check whether WP fallback dropped guest donations
+              // (or if we also need to search by email on WP when user_id only matched registered rows).
+              // Querying search=email when metaStats is null (meaning WP answered overview, not D1)
+              // guarantees guest donations are captured on pure WP fallback too!
+              if (resolvedEmail && !overviewData?.meta) {
+                const guestSearchQuery = new URLSearchParams({
+                  search: resolvedEmail,
+                  status: "all",
+                  orderby: "id",
+                  order: "desc",
+                });
+                const guestRows = await fetchAllPages(
+                  `donations/paginated?${guestSearchQuery.toString()}`,
+                  200
+                ).catch(() => []);
+                combinedDonorRows.push(...guestRows);
+              }
+
+              const seenDonorDonations = new Set<number>();
+              const validDonorDonations = combinedDonorRows.filter((d: any) => {
+                const did = Number(d?.id ?? d?.donation_id ?? 0);
+                if (did && seenDonorDonations.has(did)) return false;
+                if (did) seenDonorDonations.add(did);
+
+                return (
+                  completedOrPending(d) &&
+                  matchesDonorIdOrEmail(d, targetId, resolvedEmail)
+                );
+              });
+
+              setDon(validDonorDonations);
+
+              // Filter activities client-side as well in case WP fallback ignored user_id / donor_email
+              const validDonationIds = new Set<number>(
+                validDonorDonations
+                  .map((d: any) => Number(d?.id ?? d?.donation_id ?? 0))
+                  .filter((n: number) => n > 0)
+              );
+
+              const donorDonationTypes = new Set<string>([
+                ACTIVITY_TYPES.DONATION_CREATION,
+                ACTIVITY_TYPES.DONATION_COMPLETED,
+                ACTIVITY_TYPES.DONATION_CANCELLED,
+                ACTIVITY_TYPES.DONATION_FAILED,
+              ]);
+
+              const filteredDonorActivities = donorActivityRowsRaw.filter(
+                (a: any) => {
+                  const t = String(a?.type ?? "").trim().toLowerCase();
+                  if (!donorDonationTypes.has(t)) return false;
+                  const aUserId = Number(a?.user_id ?? 0);
+                  const aDonId = Number(a?.donation_id ?? 0);
+                  return (
+                    (targetId > 0 && aUserId === targetId) ||
+                    (aDonId > 0 && validDonationIds.has(aDonId))
+                  );
+                }
+              );
+
+              // If WP fallback returned no matching activity rows for guest donations,
+              // synthesize timeline items from validDonorDonations so the timeline is never blank
+              if (
+                filteredDonorActivities.length === 0 &&
+                validDonorDonations.length > 0
+              ) {
+                setActivities(
+                  validDonorDonations.map((d: any) => ({
+                    id: d.id ?? d.donation_id,
+                    type: completed(d)
+                      ? ACTIVITY_TYPES.DONATION_COMPLETED
+                      : ACTIVITY_TYPES.DONATION_CREATION,
+                    campaign_id: d.campaign?.id ?? d.campaign_id,
+                    campaign_title: d.campaign?.title ?? d.campaign_title,
+                    donation_id: d.id ?? d.donation_id,
+                    data: {
+                      donation_amount: Math.round(donationAmount(d) * 100),
+                    },
+                    user_id: targetId,
+                    created_at: d.created_at ?? d.date_created ?? d.date,
+                  }))
+                );
+              } else {
+                setActivities(filteredDonorActivities);
+              }
             } else {
               // 1. Fetch all owned campaigns for this fundraiser
               const campaignRows = await fetchAllPages(
@@ -723,31 +855,40 @@ export default function PersonDetail({
                 setActivities([]);
               } else {
                 const idsParam = campaignIds.join(",");
+                const campaignIdSet = new Set<number>(campaignIds);
 
-                // 2. Fetch completed donations AND D1 activities for owned campaign IDs in parallel
-                const [rawDonationsInit, fundraiserActivities] =
+                // 2. Fetch completed donations AND activities in parallel
+                const [rawDonationsInit, fundraiserActivitiesRaw] =
                   await Promise.all([
                     fetchAllPages(
                       `donations/paginated?status=completed&campaign_ids=${idsParam}&orderby=id&order=desc`,
                       500
                     ),
-                    adminApi(
-                      `activities/paginated?page=1&per_page=50&campaign_ids=${idsParam}`
-                    )
-                      .then(rowsFrom)
-                      .catch(() => []),
+                    fetchAllPages(
+                      `activities/paginated?campaign_ids=${idsParam}`,
+                      100
+                    ).catch(() => []),
                   ]);
 
-                setActivities(fundraiserActivities);
+                // Strictly filter activities by campaignIdSet in case WP fallback ignored campaign_ids
+                setActivities(
+                  fundraiserActivitiesRaw.filter((a: any) =>
+                    campaignIdSet.has(Number(a?.campaign_id ?? 0))
+                  )
+                );
 
                 let rawDonations = rawDonationsInit;
-                const campaignIdSet = new Set<number>(campaignIds);
-                const hasUnrelatedRows = rawDonations.some((d: any) => {
+
+                // Detect WP fallback: if D1 was bypassed/down, WP ignores campaign_ids
+                // (returning either unrelated campaigns OR 0 rows if first page had none of ours)
+                const isWpFallback =
+                (rawDonations.length === 0 && !overviewData?.meta) ||
+                rawDonations.some((d: any) => {
                   const cid = Number(d?.campaign?.id ?? d?.campaign_id ?? 0);
                   return cid > 0 && !campaignIdSet.has(cid);
                 });
 
-                if (hasUnrelatedRows) {
+                if (isWpFallback) {
                   const batches = await Promise.all(
                     campaignIds.map((cid: number) =>
                       fetchAllPages(
@@ -804,16 +945,26 @@ export default function PersonDetail({
     return map;
   }, [campaigns, don]);
 
+  // Completed donations strictly drive the 4 KPI summary cards
   const completedDonations = useMemo(() => don.filter(completed), [don]);
+
+  // For donors, include both completed & pending donations in the Donations table;
+  // for fundraisers, keep completed donations. Sort newest-first (with ID tie-breaker).
+  const tableSourceDonations = useMemo(
+    () => (kind === "donor" ? don.filter(completedOrPending) : completedDonations),
+    [don, kind, completedDonations]
+  );
 
   const sorted = useMemo(
     () =>
-      [...completedDonations].sort(
+      [...tableSourceDonations].sort(
         (a, b) =>
           (donationDate(b)?.getTime() || 0) -
-          (donationDate(a)?.getTime() || 0)
+            (donationDate(a)?.getTime() || 0) ||
+          Number(b?.id ?? b?.donation_id ?? 0) -
+            Number(a?.id ?? a?.donation_id ?? 0)
       ),
-    [completedDonations]
+    [tableSourceDonations]
   );
 
   const timelineItems = useMemo(() => {
@@ -1361,7 +1512,7 @@ export default function PersonDetail({
                 <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-ld py-12 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full bg-lightgray text-darklink dark:bg-white/5">
                     <Icon
-                      icon="solar:Ghost-smile-bold-duotone"
+                      icon="solar:ghost-smile-bold-duotone"
                       className="text-2xl"
                     />
                   </div>
@@ -1496,10 +1647,11 @@ export default function PersonDetail({
                   <TableHead>Donation</TableHead>
                   <TableHead>Campaign</TableHead>
                   <TableHead>Amount</TableHead>
+                  <TableHead>Status</TableHead>
 
                   {isAdminViewer && (
                     <>
-                      <TableHead>Status</TableHead>
+                      
                       <TableHead>Gateway Fee</TableHead>
                       <TableHead>Platform Fee</TableHead>
                       <TableHead>Tip</TableHead>
@@ -1524,10 +1676,7 @@ export default function PersonDetail({
                       </TableCell>
 
                       <TableCell>${donationAmount(d).toFixed(2)}</TableCell>
-
-                      {isAdminViewer && (
-                        <>
-                          <TableCell className="capitalize">
+                      <TableCell className="capitalize">
                             {String(
                               d.payment_status ??
                                 d.status ??
@@ -1535,6 +1684,10 @@ export default function PersonDetail({
                                 "—"
                             )}
                           </TableCell>
+
+                      {isAdminViewer && (
+                        <>
+                          
 
                           <TableCell>
                             $
@@ -1596,7 +1749,7 @@ export default function PersonDetail({
                 ) : (
                   <TableRow>
                     <TableCell
-                      colSpan={isAdminViewer ? 9 : 4}
+                      colSpan={isAdminViewer ? 9 : 5}
                       className="py-10 text-center text-darklink"
                     >
                       No donations found.
