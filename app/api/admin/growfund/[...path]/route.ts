@@ -188,11 +188,11 @@ if (dashboardRole(auth.user) !== "admin") {
         }
 
         if (startDate) {
-          conditions.push(`DATE(COALESCE(NULLIF(start_date, ''), created_at)) >= DATE(?)`);
+          conditions.push(`start_date IS NOT NULL AND TRIM(start_date) != '' AND DATE(start_date) >= DATE(?)`);
           bindings.push(startDate);
         }
         if (endDate) {
-          conditions.push(`DATE(COALESCE(NULLIF(start_date, ''), created_at)) <= DATE(?)`);
+          conditions.push(`start_date IS NOT NULL AND TRIM(start_date) != '' AND DATE(start_date) <= DATE(?)`);
           bindings.push(endDate);
         }
 
