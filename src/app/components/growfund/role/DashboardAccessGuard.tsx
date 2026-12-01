@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
@@ -8,6 +7,63 @@ import {
   type DashboardRole,
 } from "@/lib/dashboard/roles";
 import FundraiserKycNotice from "./FundraiserKycNotice";
+
+const ADMIN_ONLY = [
+  "/dashboard/fundraisers",
+  "/dashboard/withdrawals",
+];
+
+const FUNDRAISER_ONLY = [
+  "/dashboard/fundraiser-wallet",
+  "/dashboard/campaigns",
+  "/dashboard/donations",
+  "/dashboard/donors",
+  "/dashboard/analytics",
+  "/dashboard/my-giving",
+];
+
+const DONOR_ONLY = [
+  "/dashboard/my-donations",
+];
+
+function isRouteAllowed(pathname: string, role: DashboardRole): boolean {
+  if (role === "guest") return false;
+
+  const matchesRoute = (route: string) =>
+    pathname === route || pathname.startsWith(`${route}/`);
+
+  if (ADMIN_ONLY.some(matchesRoute) && role !== "admin") {
+    return false;
+  }
+
+  if (
+    FUNDRAISER_ONLY.some(matchesRoute) &&
+    !["fundraiser", "admin"].includes(role)
+  ) {
+    return false;
+  }
+
+  if (
+    DONOR_ONLY.some(matchesRoute) &&
+    !["donor", "admin"].includes(role)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+function readCachedUser(): any | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem("auth_user");
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function DashboardAccessGuard({
   children,
@@ -20,21 +76,41 @@ export default function DashboardAccessGuard({
   const [access, setAccess] = useState<{
     pathname: string;
     role: DashboardRole;
-  } | null>(null);
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    const token = localStorage.getItem("access_token");
+    if (!token) return null;
+    const cachedUser = readCachedUser();
+    const role = dashboardRole(cachedUser);
+    if (!isRouteAllowed(pathname, role)) return null;
+    return { pathname, role };
+  });
 
   useEffect(() => {
     let cancelled = false;
 
     async function resolveUser() {
-      setAccess(null);
-
       const loginUrl = `/login?next=${encodeURIComponent(pathname)}`;
-
       const token = localStorage.getItem("access_token");
 
       if (!token) {
+        setAccess(null);
         router.replace(loginUrl);
         return;
+      }
+
+      const cachedUser = readCachedUser();
+      const cachedRole = dashboardRole(cachedUser);
+      const hasValidOptimisticAccess = isRouteAllowed(pathname, cachedRole);
+
+      if (hasValidOptimisticAccess) {
+        setAccess((prev) =>
+          prev && prev.pathname === pathname && prev.role === cachedRole
+            ? prev
+            : { pathname, role: cachedRole }
+        );
+      } else {
+        setAccess(null);
       }
 
       try {
@@ -49,6 +125,8 @@ export default function DashboardAccessGuard({
           if (!cancelled) {
             localStorage.removeItem("access_token");
             localStorage.removeItem("auth_user");
+            window.dispatchEvent(new Event("hiilbox-auth-changed"));
+            setAccess(null);
             router.replace(loginUrl);
           }
           return;
@@ -72,65 +150,34 @@ export default function DashboardAccessGuard({
         const resolvedRole = dashboardRole(user);
 
         if (resolvedRole === "guest") {
+          localStorage.removeItem("access_token");
+          localStorage.removeItem("auth_user");
+          window.dispatchEvent(new Event("hiilbox-auth-changed"));
+          setAccess(null);
           router.replace(loginUrl);
           return;
         }
 
-        const adminOnly = [
-          "/dashboard/fundraisers",
-          "/dashboard/withdrawals",
-        ];
-
-        const fundraiserOnly = [
-          "/dashboard/fundraiser-wallet",
-          "/dashboard/campaigns",
-          "/dashboard/donations",
-          "/dashboard/donors",
-          "/dashboard/analytics",
-          "/dashboard/my-giving",
-        ];
-
-        const donorOnly = [
-          "/dashboard/my-donations",
-        ];
-
-        const matchesRoute = (route: string) =>
-          pathname === route || pathname.startsWith(`${route}/`);
-
-        if (
-          adminOnly.some(matchesRoute) &&
-          resolvedRole !== "admin"
-        ) {
+        if (!isRouteAllowed(pathname, resolvedRole)) {
+          setAccess(null);
           router.replace("/dashboard");
           return;
         }
 
-        if (
-          fundraiserOnly.some(matchesRoute) &&
-          !["fundraiser", "admin"].includes(resolvedRole)
-        ) {
-          router.replace("/dashboard");
-          return;
+        const serializedUser = JSON.stringify(user);
+        if (localStorage.getItem("auth_user") !== serializedUser) {
+          localStorage.setItem("auth_user", serializedUser);
+          window.dispatchEvent(new Event("hiilbox-auth-changed"));
         }
 
-        if (
-          donorOnly.some(matchesRoute) &&
-          !["donor", "admin"].includes(resolvedRole)
-        ) {
-          router.replace("/dashboard");
-          return;
-        }
-
-        localStorage.setItem("auth_user", JSON.stringify(user));
-
-        window.dispatchEvent(new Event("hiilbox-auth-changed"));
-
-        setAccess({
-          pathname,
-          role: resolvedRole,
-        });
+        setAccess((prev) =>
+          prev && prev.pathname === pathname && prev.role === resolvedRole
+            ? prev
+            : { pathname, role: resolvedRole }
+        );
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !hasValidOptimisticAccess) {
+          setAccess(null);
           router.replace(loginUrl);
         }
       }
