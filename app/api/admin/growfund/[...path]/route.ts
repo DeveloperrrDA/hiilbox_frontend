@@ -297,36 +297,17 @@ if (dashboardRole(auth.user) !== "admin") {
           ) {
             conditions.push(`LOWER(COALESCE(d.status, '')) IN ('trash', 'trashed')`);
           } else {
-            // Expand "completed" to all paid/completed equivalents while keeping "pending" or others intact
-            const expanded = new Set<string>();
-            for (const st of requestedStatuses) {
-              if (st === "completed") {
-                for (const c of [
-                  "completed",
-                  "complete",
-                  "paid",
-                  "approved",
-                  "success",
-                  "successful",
-                ]) {
-                  expanded.add(c);
-                }
-              } else if (st !== "trash" && st !== "trashed") {
-                expanded.add(st);
-              }
-            }
+            const statusList = requestedStatuses.filter(
+              (st) => st !== "trash" && st !== "trashed"
+            );
 
-            const statusList = Array.from(expanded);
             if (statusList.length > 0) {
               const placeholders = statusList.map(() => "?").join(",");
               conditions.push(`
                 LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
-                AND (
-                  LOWER(COALESCE(d.status, '')) IN (${placeholders})
-                  OR LOWER(COALESCE(d.payment_status, '')) IN (${placeholders})
-                )
+                AND LOWER(COALESCE(d.status, '')) IN (${placeholders})
               `);
-              bindings.push(...statusList, ...statusList);
+              bindings.push(...statusList);
             } else {
               conditions.push(`LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`);
             }

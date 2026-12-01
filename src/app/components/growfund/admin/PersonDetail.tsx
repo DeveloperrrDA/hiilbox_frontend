@@ -487,39 +487,28 @@ function campaignFundraiserId(c: any) {
   );
 }
 
+const DONATION_STATUSES = {
+  PENDING: "pending",
+  COMPLETED: "completed",
+  FAILED: "failed",
+  CANCELLED: "cancelled",
+  REFUNDED: "refunded",
+  TRASHED: "trashed",
+} as const;
+
+function donationStatus(d: any) {
+  return String(d?.status ?? "").trim().toLowerCase();
+}
+
 function completed(d: any) {
-  const rawStatus = String(d?.status ?? "").trim().toLowerCase();
-  if (rawStatus === "trash" || rawStatus === "trashed") return false;
-
-  const s = String(
-    d?.payment_status ?? d?.status ?? d?.donation_status ?? ""
-  )
-    .trim()
-    .toLowerCase();
-
-  return [
-    "completed",
-    "complete",
-    "paid",
-    "approved",
-    "success",
-    "successful",
-  ].includes(s);
+  const s = donationStatus(d);
+  if (!s || s === DONATION_STATUSES.TRASHED || s === "trash") return false;
+  return s === DONATION_STATUSES.COMPLETED;
 }
 
 function completedOrPending(d: any) {
-  if (completed(d)) return true;
-
-  const rawStatus = String(d?.status ?? "").trim().toLowerCase();
-  if (rawStatus === "trash" || rawStatus === "trashed") return false;
-
-  const s = String(
-    d?.payment_status ?? d?.status ?? d?.donation_status ?? ""
-  )
-    .trim()
-    .toLowerCase();
-
-  return ["pending", "processing", "on-hold"].includes(s);
+  const s = donationStatus(d);
+  return s === DONATION_STATUSES.COMPLETED || s === DONATION_STATUSES.PENDING;
 }
 
 function matchesDonorIdOrEmail(d: any, targetDonorId: number, targetEmail: string) {
@@ -1677,13 +1666,8 @@ export default function PersonDetail({
 
                       <TableCell>${donationAmount(d).toFixed(2)}</TableCell>
                       <TableCell className="capitalize">
-                            {String(
-                              d.payment_status ??
-                                d.status ??
-                                d.donation_status ??
-                                "—"
-                            )}
-                          </TableCell>
+                        {String(d?.status ?? "—").replace(/-/g, " ").replace(/_/g, " ")}
+                      </TableCell>
 
                       {isAdminViewer && (
                         <>
