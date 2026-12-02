@@ -88,12 +88,15 @@ export default function DashboardAccessGuard({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
 
     async function resolveUser() {
       const loginUrl = `/login?next=${encodeURIComponent(pathname)}`;
       const token = localStorage.getItem("access_token");
 
       if (!token) {
+        window.clearTimeout(timeoutId);
         setAccess(null);
         router.replace(loginUrl);
         return;
@@ -109,8 +112,6 @@ export default function DashboardAccessGuard({
             ? prev
             : { pathname, role: cachedRole }
         );
-      } else {
-        setAccess(null);
       }
 
       try {
@@ -119,9 +120,12 @@ export default function DashboardAccessGuard({
             Authorization: `Bearer ${token}`,
           },
           cache: "no-store",
+          signal: controller.signal,
         });
 
-        if (!response.ok) {
+        window.clearTimeout(timeoutId);
+
+        if (response.status === 401 || response.status === 403) {
           if (!cancelled) {
             localStorage.removeItem("access_token");
             localStorage.removeItem("auth_user");
@@ -132,21 +136,33 @@ export default function DashboardAccessGuard({
           return;
         }
 
-        const json: unknown = await response.json();
+        if (!response.ok) {
+          if (!cancelled && !hasValidOptimisticAccess) {
+            setAccess(null);
+            router.replace(loginUrl);
+          }
+          return;
+        }
 
-        if (
-          !json ||
-          typeof json !== "object" ||
-          !("data" in json) ||
-          !json.data ||
-          typeof json.data !== "object"
-        ) {
-          throw new Error("Invalid authentication response");
+        const json: unknown = await response.json().catch(() => null);
+        const user =
+          json && typeof json === "object" && "data" in json && json.data && typeof json.data === "object"
+            ? json.data
+            : null;
+
+        if (!user) {
+          if (!cancelled && !hasValidOptimisticAccess) {
+            localStorage.removeItem("access_token");
+            localStorage.removeItem("auth_user");
+            window.dispatchEvent(new Event("hiilbox-auth-changed"));
+            setAccess(null);
+            router.replace(loginUrl);
+          }
+          return;
         }
 
         if (cancelled) return;
 
-        const user = json.data;
         const resolvedRole = dashboardRole(user);
 
         if (resolvedRole === "guest") {
@@ -176,6 +192,7 @@ export default function DashboardAccessGuard({
             : { pathname, role: resolvedRole }
         );
       } catch {
+        window.clearTimeout(timeoutId);
         if (!cancelled && !hasValidOptimisticAccess) {
           setAccess(null);
           router.replace(loginUrl);
@@ -187,6 +204,8 @@ export default function DashboardAccessGuard({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [pathname, router]);
 
