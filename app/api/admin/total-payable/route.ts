@@ -1,91 +1,44 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
+import { dashboardRole } from "@/lib/dashboard/roles";
 import {
   apiBase,
   growfundJson,
   requireUser,
-} from "@/app/api/dashboard/campaigns/_server";
-import { isAdminUser } from "@/app/api/dashboard/_owned";
+} from "../../dashboard/campaigns/_server";
 
-async function hashToken(token: string): Promise<string> {
-  const data = new TextEncoder().encode(token);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+const AUTH_ME_FALLBACK_TIMEOUT_MS = 4_000;
 
 export async function GET(req: NextRequest) {
   const auth = await requireUser(req);
   if ("error" in auth) return auth.error;
 
+  if (dashboardRole(auth.user) !== "admin") {
+    return NextResponse.json(
+      { message: "Administrator access required." },
+      { status: 403 }
+    );
+  }
+
   try {
     const { env } = await getCloudflareContext({ async: true });
     const db = (env as any).growfund_db;
-    const cache = (env as any).HIILBOX_CACHE as
-      | {
-          get(key: string): Promise<string | null>;
-          put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
-        }
-      | undefined;
 
-    // 1. Check KV cache for verified admin status to skip the 5s WordPress /auth/me round-trip
-    const tokenHash = await hashToken(auth.authorization);
-    const authCacheKey = `admin:auth:${tokenHash}`;
-    let isAdministrator = false;
-
-    if (cache) {
-      const cachedAuth = await cache.get(authCacheKey).catch(() => null);
-      if (cachedAuth === "1") {
-        isAdministrator = true;
-      }
-    }
-
-    if (!isAdministrator) {
-      const me: any = await growfundJson(`${apiBase}/auth/me`, {
-        headers: { Authorization: auth.authorization },
-      });
-
-      if (!me.response.ok) {
-        return NextResponse.json(me.data, { status: me.response.status });
-      }
-
-      const capabilities = me.data?.data?.wpbt_capabilities;
-      isAdministrator =
-        isAdminUser(me.data) ||
-        (Array.isArray(capabilities) &&
-          capabilities.some(
-            (value: unknown) =>
-              typeof value === "string" &&
-              /(?:^|[;{])s:13:"administrator";b:1;/.test(value)
-          ));
-
-      if (!isAdministrator) {
-        return NextResponse.json(
-          { message: "Administrator access required." },
-          { status: 403 }
-        );
-      }
-
-      if (cache) {
-        await cache.put(authCacheKey, "1", { expirationTtl: 300 }).catch(() => {});
-      }
-    }
-
-    // 2. D1 EDGE INTERCEPT: Read pre-calculated total_payable from metadata table
+    // 1. D1 EDGE INTERCEPT: Read pre-calculated total_payable from metadata table
     if (db) {
       try {
-        const metaRow = await db
-          .prepare(`SELECT value, last_synced_at FROM metadata WHERE key = 'total_payable' LIMIT 1`)
-          .first();
+        const [metaRow, countRow] = await Promise.all([
+          db
+            .prepare(`SELECT value, last_synced_at FROM metadata WHERE key = 'total_payable' LIMIT 1`)
+            .first(),
+          db
+            .prepare(`SELECT COUNT(*) as total FROM fundraisers`)
+            .first(),
+        ]);
 
         if (metaRow && metaRow.value !== null && metaRow.value !== undefined) {
           const parsedTotal = Number(metaRow.value);
           if (Number.isFinite(parsedTotal)) {
-            const countRow = await db
-              .prepare(`SELECT COUNT(*) as total FROM fundraisers`)
-              .first();
-
             return NextResponse.json(
               {
                 success: true,
@@ -108,14 +61,16 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 3. WORDPRESS FALLBACK (Only if D1 metadata is empty)
+    // 2. WORDPRESS FALLBACK (Only if D1 metadata is empty)
     const ids = new Set<number>();
 
     for (let page = 1; page <= 100; page++) {
       const q = new URLSearchParams({ page: String(page), per_page: "100" });
-      const result = await growfundJson(`${apiBase}/fundraisers/paginated?${q}`, {
-        headers: { Authorization: auth.authorization },
-      });
+      const result = await growfundJson(
+        `${apiBase}/fundraisers/paginated?${q}`,
+        { headers: { Authorization: auth.authorization } },
+        AUTH_ME_FALLBACK_TIMEOUT_MS
+      );
 
       if (!result.response.ok) {
         return NextResponse.json(result.data, { status: result.response.status });
@@ -148,7 +103,8 @@ export async function GET(req: NextRequest) {
         batch.map(async (id) => {
           const result: any = await growfundJson(
             `${apiBase}/fundraiser/wallet/info?fundraiser_id=${id}`,
-            { headers: { Authorization: auth.authorization } }
+            { headers: { Authorization: auth.authorization } },
+            AUTH_ME_FALLBACK_TIMEOUT_MS
           );
           if (!result.response.ok) {
             throw new Error(`Wallet lookup failed for fundraiser ${id}.`);

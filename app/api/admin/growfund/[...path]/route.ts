@@ -2,7 +2,7 @@ console.log("📂 ROUTE.TS MODULE LOADED SUCCESSFULLY");
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { dashboardRole } from "@/lib/dashboard/roles";
 import { NextRequest, NextResponse } from "next/server";
-import { apiBase, growfundJson, requireUser } from "@/app/api/dashboard/campaigns/_server";
+import { apiBase, growfundJson, requireUser } from "../../../dashboard/campaigns/_server";
 
 const ALLOWED = [
   /^campaigns(?:\/|$)/,
@@ -19,13 +19,27 @@ const ALLOWED = [
   /^media(?:\/|$)/,
 ];
 
+
 async function proxy(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
   method: "GET" | "POST" | "DELETE",
 ) {
-const auth = await requireUser(req);
-if ("error" in auth) return auth.error;
+
+  const proxyStart = Date.now();
+  const reqUrl = `${req.nextUrl.pathname}${req.nextUrl.search}`;
+  console.log("[admin/route] proxy start", { method, reqUrl });
+
+  const authT0 = Date.now();
+  const auth = await requireUser(req);
+  console.log("[admin/route] requireUser done", {
+    method,
+    reqUrl,
+    ms: Date.now() - authT0,
+    totalMs: Date.now() - proxyStart,
+    ok: !("error" in auth),
+  });
+  if ("error" in auth) return auth.error;
 
 if (dashboardRole(auth.user) !== "admin") {
   return NextResponse.json(
@@ -1367,10 +1381,7 @@ if (
               INNER JOIN campaigns c ON d.campaign_id = c.id
               WHERE LOWER(COALESCE(c.status, '')) IN ('published', 'funded', 'completed')
                 AND LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
-                AND (
-                  LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-                  OR LOWER(COALESCE(d.payment_status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-                )
+                AND LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
                 AND DATE(d.created_at) BETWEEN DATE(?) AND DATE(?)
               GROUP BY c.id
               ORDER BY total_no_of_donations DESC, total_no_of_donors DESC
@@ -1428,10 +1439,7 @@ if (
               FROM donations d
               LEFT JOIN campaigns c ON d.campaign_id = c.id
               WHERE LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
-                AND (
-                  LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-                  OR LOWER(COALESCE(d.payment_status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-                )
+                AND LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
                 AND DATE(d.created_at) >= DATE(?)
                 AND DATE(d.created_at) <= DATE(?)
               ORDER BY d.created_at DESC

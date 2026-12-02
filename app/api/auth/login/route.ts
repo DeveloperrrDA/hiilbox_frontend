@@ -48,8 +48,18 @@ export async function POST(request: NextRequest) {
 
     if (response.ok) {
       const token = extractLoginToken(data);
+      console.log("[auth/login] token extracted", {
+        hasToken: Boolean(token),
+        topKeys: data && typeof data === "object" ? Object.keys(data) : [],
+      });
+
       if (token) {
-        await cacheAuthSession(token, data);
+        const cacheT0 = Date.now();
+        const cached = await cacheAuthSession(token, data);
+        console.log("[auth/login] cacheAuthSession done", {
+          cached,
+          ms: Date.now() - cacheT0,
+        });
       }
     }
 
