@@ -1,23 +1,65 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useMemo, useState, useEffect } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CardBox from "@/app/components/shared/CardBox";
 import ColumnVisibilityControl from "@/app/components/growfund/shared/ColumnVisibilityControl";
 import ListPagination from "@/app/components/growfund/shared/ListPagination";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Icon } from "@iconify/react";
 import useSWR from "swr";
 import { adminApi, dataFrom, fmtDate, idOf, nameOf, rowsFrom } from "./adminApi";
 import DatePresetSelect from "@/app/components/growfund/shared/DatePresetSelect";
-import { isDateInRange, type DateRangeKey } from "@/lib/dashboard/dateRanges";
+import {
+  formatDateParam,
+  getDateRange,
+  type DateRangeKey,
+} from "@/lib/dashboard/dateRanges";
 
-const blank = { first_name: "", last_name: "", email: "", username: "", password: "", phone: "", image: "" };
+const blank = {
+  first_name: "",
+  last_name: "",
+  email: "",
+  username: "",
+  password: "",
+  phone: "",
+  image: "",
+};
+
+const WP_STATUS_GROUPS: Record<string, string[]> = {
+  pending: ["pending", "review", "submitted", "inactive"],
+  approved: ["approved", "active"],
+  declined: ["inactive", "declined", "rejected", "denied"],
+  trash: ["trash", "trashed"],
+};
+
+function isTrashedStatus(status: string) {
+  return status === "trash" || status === "trashed";
+}
 
 function declineReasonOf(r: any) {
   const sources = [
@@ -31,30 +73,26 @@ function declineReasonOf(r: any) {
   ];
 
   for (const source of sources) {
-    if (!source || typeof source !== "object") {
-      continue;
-    }
+    if (!source || typeof source !== "object") continue;
 
-    const reason =
-      source?.decline_reason ??
-      source?.declineReason;
-
-    if (!reason) {
-      continue;
-    }
+    let reason = source?.decline_reason ?? source?.declineReason;
+    if (!reason) continue;
 
     if (typeof reason === "string") {
-      return {
-        message: reason,
-        created_at: "",
-        user_id: null,
-      };
+      const trimmed = reason.trim();
+      if (!trimmed || trimmed === "null" || trimmed === "{}") continue;
+      if (trimmed.startsWith("{")) {
+        try {
+          reason = JSON.parse(trimmed);
+        } catch {
+          return { message: trimmed, created_at: "", user_id: null };
+        }
+      } else {
+        return { message: trimmed, created_at: "", user_id: null };
+      }
     }
 
-    if (
-      typeof reason === "object" &&
-      String(reason?.message ?? "").trim()
-    ) {
+    if (typeof reason === "object" && String(reason?.message ?? "").trim()) {
       return reason;
     }
   }
@@ -75,10 +113,7 @@ function statusOf(r: any) {
     .trim()
     .toLowerCase();
 
-  if (
-    rawStatus === "inactive" &&
-    declineReasonOf(r)
-  ) {
+  if (rawStatus === "inactive" && declineReasonOf(r)) {
     return "declined";
   }
 
@@ -88,7 +123,9 @@ function statusOf(r: any) {
 function statusMatches(r: any, wanted: string) {
   const actual = statusOf(r);
 
-  if (wanted === "all") return true;
+  if (wanted === "all") {
+    return !isTrashedStatus(actual);
+  }
 
   const groups: Record<string, string[]> = {
     pending: ["pending", "review", "submitted", "inactive"],
@@ -100,35 +137,208 @@ function statusMatches(r: any, wanted: string) {
   return (groups[wanted] ?? [wanted]).includes(actual);
 }
 
-function isTrashedStatus(status: string) { return status === "trash" || status === "trashed"; }
-
 function deepValue(input: any, keys: string[]): any {
   if (!input || typeof input !== "object") return undefined;
-  for (const key of keys) if (input[key] !== undefined && input[key] !== null && input[key] !== "") return input[key];
-  for (const value of Object.values(input)) if (value && typeof value === "object") { const found = deepValue(value, keys); if (found !== undefined) return found; }
+  for (const key of keys) {
+    if (input[key] !== undefined && input[key] !== null && input[key] !== "") {
+      return input[key];
+    }
+  }
+  for (const value of Object.values(input)) {
+    if (value && typeof value === "object") {
+      const found = deepValue(value, keys);
+      if (found !== undefined) return found;
+    }
+  }
   return undefined;
 }
 
 function createdCampaigns(r: any) {
-  const value = r?.total_campaign_created ??
+  const value =
+    r?.total_campaign_created ??
+    r?.live_campaign_count ??
     r?.__campaign_count ??
-    deepValue(r?.__overview, ["created_campaigns", "campaign_count", "campaigns_count", "total_campaigns", "campaigns"]) ??
-    deepValue(r, ["created_campaigns", "campaign_count", "campaigns_count", "total_campaigns", "campaigns"]);
+    deepValue(r?.__overview, [
+      "created_campaigns",
+      "campaign_count",
+      "campaigns_count",
+      "total_campaigns",
+      "campaigns",
+    ]) ??
+    deepValue(r, [
+      "created_campaigns",
+      "campaign_count",
+      "campaigns_count",
+      "total_campaigns",
+      "campaigns",
+    ]);
 
   return Number(Array.isArray(value) ? value.length : value ?? 0);
 }
 
 function joinedDate(r: any) {
-  const sources = [r, r?.user, r?.fundraiser, r?.data, r?.__overview?.fundraiser, r?.__overview?.user, r?.__overview];
-  const keys = ["user_registered", "registered_at", "registration_date", "registered_date", "joined_at", "joined_date", "date_created", "created_at"];
+  const sources = [
+    r,
+    r?.user,
+    r?.fundraiser,
+    r?.data,
+    r?.__overview?.fundraiser,
+    r?.__overview?.user,
+    r?.__overview,
+  ];
+  const keys = [
+    "joined_at",
+    "user_registered",
+    "registered_at",
+    "registration_date",
+    "registered_date",
+    "joined_date",
+    "date_created",
+    "created_at",
+  ];
   for (const source of sources) {
     if (!source || typeof source !== "object") continue;
     for (const key of keys) {
       const value = source[key];
-      if (value !== undefined && value !== null && String(value).trim()) return value;
+      if (value !== undefined && value !== null && String(value).trim()) {
+        return value;
+      }
     }
   }
   return undefined;
+}
+
+function parseLocalTimestamp(raw: unknown): number {
+  if (!raw) return Number.NaN;
+  const str = String(raw).trim();
+  if (!str) return Number.NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return new Date(`${str}T00:00:00`).getTime();
+  }
+  const normalized =
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
+  return new Date(normalized).getTime();
+}
+
+function normalizeIdSearch(raw: string): string {
+  const trimmed = raw.trim();
+  return /^#\d+$/.test(trimmed) ? trimmed.slice(1) : trimmed;
+}
+
+function extractAvatarMediaId(source: any, fallback?: any): string {
+  const candidates = [
+    source?.image?.id,
+    source?.image?.ID,
+    source?.image_id,
+    typeof source?.image === "number" ||
+    (typeof source?.image === "string" && /^\d+$/.test(source.image.trim()))
+      ? source.image
+      : undefined,
+    fallback?.image?.id,
+    fallback?.image?.ID,
+    fallback?.image_id,
+  ];
+
+  for (const c of candidates) {
+    if (c !== undefined && c !== null && String(c).trim() !== "") {
+      return String(c).trim();
+    }
+  }
+  return "";
+}
+
+function isD1FundraiserResponse(res: any): boolean {
+  return Boolean(
+    res &&
+      typeof res === "object" &&
+      res.pagination &&
+      res.paginated &&
+      Array.isArray(res.data)
+  );
+}
+
+function dedupeById(list: any[]): any[] {
+  const byId = new Map<number, any>();
+  const withoutId: any[] = [];
+  for (const row of list) {
+    const id = idOf(row);
+    if (id > 0) {
+      if (!byId.has(id)) byId.set(id, row);
+    } else {
+      withoutId.push(row);
+    }
+  }
+  return [...Array.from(byId.values()), ...withoutId];
+}
+
+async function fetchAllFundraiserPages(
+  statusParam: string | undefined,
+  searchQuery: string,
+  startDate: string,
+  endDate: string
+): Promise<{ rows: any[]; isD1: boolean }> {
+  const allRows: any[] = [];
+  let currentPage = 1;
+  let expectedTotal: number | null = null;
+  let detectedD1 = false;
+  const perPage = 200;
+
+  while (true) {
+    const q = new URLSearchParams({
+      page: String(currentPage),
+      per_page: String(perPage),
+    });
+
+    if (statusParam && statusParam !== "all") {
+      q.set("status", statusParam);
+    }
+    if (searchQuery) {
+      q.set("search", searchQuery);
+    }
+    if (startDate) {
+      q.set("start_date", startDate);
+    }
+    if (endDate) {
+      q.set("end_date", endDate);
+    }
+
+    const res: any = await adminApi(`fundraisers/paginated?${q.toString()}`);
+    const batch = rowsFrom(res);
+
+    if (currentPage === 1) {
+      detectedD1 = isD1FundraiserResponse(res);
+    }
+
+    if (expectedTotal === null) {
+      const totalCandidates = [
+        res?.total,
+        res?.paginated?.total,
+        res?.pagination?.total,
+        res?.data?.total,
+      ];
+      const found = totalCandidates
+        .map(Number)
+        .find((n) => Number.isFinite(n) && n >= 0);
+      expectedTotal = found ?? batch.length;
+    }
+
+    allRows.push(...batch);
+
+    if (
+      batch.length === 0 ||
+      (expectedTotal !== null &&
+        expectedTotal > 0 &&
+        allRows.length >= expectedTotal) ||
+      batch.length < perPage
+    ) {
+      break;
+    }
+
+    currentPage += 1;
+    if (currentPage > 100) break;
+  }
+
+  return { rows: dedupeById(allRows), isD1: detectedD1 };
 }
 
 export default function AdminFundraiserManager() {
@@ -136,82 +346,139 @@ export default function AdminFundraiserManager() {
   const [selected, setSelected] = useState<number[]>([]);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
+
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [status, setStatus] = useState("all");
+
+  // DatePresetSelect state (`startDate` and `endDate` are exclusively for custom calendar range)
   const [dateRange, setDateRange] = useState<DateRangeKey>("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const lastCommittedDatesRef = useRef<{ start: string; end: string }>({
+    start: "",
+    end: "",
+  });
+
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [form, setForm] = useState(blank);
   const [editingId, setEditingId] = useState(0);
 
-const [approveFundraiser, setApproveFundraiser] = useState<any | null>(null);
-const [approving, setApproving] = useState(false);
+  const [approveFundraiser, setApproveFundraiser] = useState<any | null>(null);
+  const [approving, setApproving] = useState(false);
 
-const [rejectFundraiser, setRejectFundraiser] = useState<any | null>(null);
-const [rejectReason, setRejectReason] = useState("");
-const [rejecting, setRejecting] = useState(false);
+  const [rejectFundraiser, setRejectFundraiser] = useState<any | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejecting, setRejecting] = useState(false);
 
   const [declineDetailsFundraiser, setDeclineDetailsFundraiser] = useState<any | null>(null);
 
-  // SWR Key based on status and search query
-  const swrKey = useMemo(() => ["admin_fundraisers", status, search], [status, search]);
+  // Debounce search input by 250ms (instant clear)
+  useEffect(() => {
+    const cleaned = normalizeIdSearch(search);
+    if (!cleaned) {
+      setDebouncedSearch("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(cleaned), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const { data: fetchedRows, error: swrError, isLoading, isValidating, mutate } = useSWR(
-    swrKey,
-    async ([_, currentStatus, currentSearch]) => {
-      const makeQ = (fundraiserStatus?: string) => {
-        const q = new URLSearchParams({
-          page: "1",
-          per_page: "100",
-        });
+  // Wait until BOTH custom dates are selected on the calendar before committing
+  const queryDates = useMemo(() => {
+    if (dateRange === "all") {
+      const next = { start: "", end: "" };
+      lastCommittedDatesRef.current = next;
+      return next;
+    }
 
-        if (fundraiserStatus) {
-          q.set("status", String(fundraiserStatus));
+    if (dateRange === "custom") {
+      if (startDate && endDate) {
+        const next =
+          startDate <= endDate
+            ? { start: startDate, end: endDate }
+            : { start: endDate, end: startDate };
+        lastCommittedDatesRef.current = next;
+        return next;
+      }
+      return lastCommittedDatesRef.current;
+    }
+
+    const range = getDateRange(dateRange);
+    const next = {
+      start: range.start ? formatDateParam(range.start) : "",
+      end: range.end ? formatDateParam(range.end) : "",
+    };
+    lastCommittedDatesRef.current = next;
+    return next;
+  }, [dateRange, startDate, endDate]);
+
+  // Group non-trash statuses into one D1 cache scope so switching All / Pending / Approved / Declined is 0ms
+  const statusScope = status === "trash" ? "trash" : "all";
+  const baseSwrKey = useMemo(
+    () =>
+      [
+        "admin_fundraisers_base",
+        statusScope,
+        debouncedSearch,
+        queryDates.start,
+        queryDates.end,
+      ] as const,
+    [statusScope, debouncedSearch, queryDates.start, queryDates.end]
+  );
+
+  const {
+    data: baseDataset,
+    error: baseSwrError,
+    isLoading: baseLoading,
+    isValidating: baseValidating,
+    mutate: mutateBase,
+  } = useSWR(
+    baseSwrKey,
+    async ([, scope, currentSearch, currentStart, currentEnd]) => {
+      if (scope === "trash") {
+        const primaryTrash = await fetchAllFundraiserPages(
+          "trash",
+          currentSearch,
+          currentStart,
+          currentEnd
+        );
+        if (primaryTrash.isD1) {
+          return {
+            rows: primaryTrash.rows.filter((r: any) => statusMatches(r, "trash")),
+            isD1: true,
+          };
         }
 
-        if (currentSearch && String(currentSearch).trim()) {
-          q.set("search", String(currentSearch).trim());
-        }
+        // WordPress fallback: check both "trash" and "trashed"
+        const secondaryTrash = await fetchAllFundraiserPages(
+          "trashed",
+          currentSearch,
+          currentStart,
+          currentEnd
+        ).catch(() => ({ rows: [] as any[], isD1: false }));
 
-        return q;
-      };
-
-      const statusGroups: Record<string, string[]> = {
-        pending: ["pending", "review", "submitted", "inactive"],
-        approved: ["approved", "active"],
-        declined: ["inactive", "declined", "rejected", "denied"],
-        trash: ["trash", "trashed"],
-      };
-
-      if (currentStatus === "all") {
-        return rowsFrom(await adminApi(`fundraisers/paginated?${makeQ().toString()}`));
+        return {
+          rows: dedupeById([...primaryTrash.rows, ...secondaryTrash.rows]).filter(
+            (r: any) => statusMatches(r, "trash")
+          ),
+          isD1: false,
+        };
       }
 
-      const statuses = statusGroups[String(currentStatus)] ?? [String(currentStatus)];
-      const results = await Promise.all(
-        statuses.map(async (backendStatus) => {
-          try {
-            return rowsFrom(await adminApi(`fundraisers/paginated?${makeQ(backendStatus).toString()}`));
-          } catch {
-            return [];
-          }
-        })
+      const primaryAll = await fetchAllFundraiserPages(
+        undefined,
+        currentSearch,
+        currentStart,
+        currentEnd
       );
 
-      const merged = results.flat();
-      const byId = new Map<number, any>();
-
-      for (const row of merged) {
-        const id = idOf(row);
-        if (id && !byId.has(id)) {
-          byId.set(id, row);
-        }
-      }
-
-      return Array.from(byId.values()).filter((row) => statusMatches(row, String(currentStatus)));
+      return {
+        rows: primaryAll.rows,
+        isD1: primaryAll.isD1,
+      };
     },
     {
       revalidateOnFocus: false,
@@ -220,132 +487,274 @@ const [rejecting, setRejecting] = useState(false);
     }
   );
 
-  const rows = fetchedRows || [];
-  const loading = isLoading;
-  const displayError = actionError || (swrError instanceof Error ? swrError.message : swrError ? "Unable to load fundraisers." : "");
+  // WordPress-only multi-status fallback (runs ONLY if D1 was bypassed AND a specific non-all/non-trash status is chosen)
+  const needsWpStatusFanout = Boolean(
+    baseDataset &&
+      !baseDataset.isD1 &&
+      status !== "all" &&
+      status !== "trash"
+  );
 
+  const wpStatusSwrKey = useMemo(
+    () =>
+      needsWpStatusFanout
+        ? ([
+            "admin_fundraisers_wp_status",
+            status,
+            debouncedSearch,
+            queryDates.start,
+            queryDates.end,
+          ] as const)
+        : null,
+    [needsWpStatusFanout, status, debouncedSearch, queryDates.start, queryDates.end]
+  );
 
-async function action(r: any, actionName: string, reason?: string) {
-  const id = idOf(r);
-  setBusy(id);
-  setActionError("");
+  const {
+    data: wpStatusRows,
+    error: wpSwrError,
+    isLoading: wpStatusLoading,
+    isValidating: wpStatusValidating,
+    mutate: mutateWpStatus,
+  } = useSWR(
+    wpStatusSwrKey,
+    async ([, wantedStatus, currentSearch, currentStart, currentEnd]) => {
+      const statuses = WP_STATUS_GROUPS[wantedStatus] ?? [wantedStatus];
+      const results = await Promise.all(
+        statuses.map(async (backendStatus) => {
+          try {
+            const res = await fetchAllFundraiserPages(
+              backendStatus,
+              currentSearch,
+              currentStart,
+              currentEnd
+            );
+            return res.rows;
+          } catch {
+            return [] as any[];
+          }
+        })
+      );
 
-  try {
-    const d = await adminApi(`fundraiser/${id}/update-status`, {
-      method: "POST",
-      body: JSON.stringify({
-        action: actionName,
-        ...(reason ? { reason } : {}),
-      }),
+      return dedupeById(results.flat()).filter((row: any) =>
+        statusMatches(row, wantedStatus)
+      );
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 30000,
+      keepPreviousData: true,
+    }
+  );
+
+  const refreshFundraisers = useCallback(async () => {
+    await mutateBase();
+    if (needsWpStatusFanout) {
+      await mutateWpStatus();
+    }
+  }, [mutateBase, mutateWpStatus, needsWpStatusFanout]);
+
+  const rows: any[] = useMemo(() => {
+    if (needsWpStatusFanout && wpStatusRows) {
+      return wpStatusRows;
+    }
+    return baseDataset?.rows || [];
+  }, [baseDataset, needsWpStatusFanout, wpStatusRows]);
+
+  const isD1Source = Boolean(baseDataset?.isD1);
+  const loading = baseLoading || (needsWpStatusFanout && wpStatusLoading);
+  const isValidating = baseValidating || wpStatusValidating;
+  const swrError = baseSwrError || wpSwrError;
+
+  const displayError =
+    actionError ||
+    (swrError instanceof Error
+      ? swrError.message
+      : swrError
+        ? "Unable to load fundraisers."
+        : "");
+
+  const visibleRows: any[] = useMemo(() => {
+    const startMs =
+      !isD1Source && queryDates.start
+        ? new Date(`${queryDates.start}T00:00:00`).getTime()
+        : null;
+    const endMs =
+      !isD1Source && queryDates.end
+        ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
+        : null;
+
+    return rows.filter((r: any) => {
+      if (!statusMatches(r, status)) {
+        return false;
+      }
+
+      // Client-side date safety net when WordPress fallback handled the request
+      if (startMs !== null || endMs !== null) {
+        const ts = parseLocalTimestamp(joinedDate(r));
+        if (Number.isNaN(ts)) return false;
+        if (startMs !== null && ts < startMs) return false;
+        if (endMs !== null && ts > endMs) return false;
+      }
+
+      return true;
     });
+  }, [rows, status, isD1Source, queryDates.start, queryDates.end]);
 
-    setNotice(d?.message || `Fundraiser ${actionName} action completed.`);
+  const totalPages = Math.max(1, Math.ceil(visibleRows.length / 10));
+  const totalFundraisers = visibleRows.length;
+  const pageRows = useMemo(
+    () => visibleRows.slice((page - 1) * 10, page * 10),
+    [visibleRows, page]
+  );
 
-    await mutate();
+  useEffect(() => {
+    setPage(1);
+    setSelected([]);
+  }, [status, debouncedSearch, queryDates.start, queryDates.end]);
 
-    return true;
-  } catch (e) {
-    setActionError(
-      e instanceof Error ? e.message : "Fundraiser action failed."
-    );
+  async function action(r: any, actionName: string, reason?: string) {
+    const id = idOf(r);
+    setBusy(id);
+    setActionError("");
 
-    return false;
-  } finally {
-    setBusy(null);
-  }
-}
+    try {
+      const d: any = await adminApi(`fundraiser/${id}/update-status`, {
+        method: "POST",
+        body: JSON.stringify({
+          action: actionName,
+          ...(reason ? { reason } : {}),
+        }),
+      });
 
-function approve(r: any) {
-  setActionError("");
-  setApproveFundraiser(r);
-}
-
-async function submitApprove() {
-  if (!approveFundraiser || approving) return;
-
-  setApproving(true);
-  setActionError("");
-
-  try {
-    const success = await action(approveFundraiser, "approve");
-
-    if (success) {
-      setApproveFundraiser(null);
+      setNotice(d?.message || `Fundraiser ${actionName} action completed.`);
+      await refreshFundraisers();
+      return true;
+    } catch (e) {
+      setActionError(
+        e instanceof Error ? e.message : "Fundraiser action failed."
+      );
+      return false;
+    } finally {
+      setBusy(null);
     }
-  } finally {
-    setApproving(false);
-  }
-}
-
-function decline(r: any) {
-  setRejectFundraiser(r);
-  setRejectReason("");
-  setActionError("");
-}
-
-async function submitReject() {
-  if (!rejectFundraiser || rejecting) return;
-
-  const reason = rejectReason.trim();
-
-  if (!reason) {
-    setActionError("Please enter a reason for rejecting this fundraiser.");
-    return;
   }
 
-  setRejecting(true);
-  setActionError("");
+  function approve(r: any) {
+    setActionError("");
+    setApproveFundraiser(r);
+  }
 
-  try {
-    const success = await action(rejectFundraiser, "decline", reason);
+  async function submitApprove() {
+    if (!approveFundraiser || approving) return;
 
-    if (success) {
-      setRejectFundraiser(null);
-      setRejectReason("");
+    setApproving(true);
+    setActionError("");
+
+    try {
+      const success = await action(approveFundraiser, "approve");
+      if (success) {
+        setApproveFundraiser(null);
+      }
+    } finally {
+      setApproving(false);
     }
-  } finally {
-    setRejecting(false);
   }
-}
+
+  function decline(r: any) {
+    setRejectFundraiser(r);
+    setRejectReason("");
+    setActionError("");
+  }
+
+  async function submitReject() {
+    if (!rejectFundraiser || rejecting) return;
+
+    const reason = rejectReason.trim();
+    if (!reason) {
+      setActionError("Please enter a reason for rejecting this fundraiser.");
+      return;
+    }
+
+    setRejecting(true);
+    setActionError("");
+
+    try {
+      const success = await action(rejectFundraiser, "decline", reason);
+      if (success) {
+        setRejectFundraiser(null);
+        setRejectReason("");
+      }
+    } finally {
+      setRejecting(false);
+    }
+  }
 
   async function create(e: FormEvent) {
     e.preventDefault();
     setActionError("");
     try {
-      const d = await adminApi("fundraiser/create", { method: "POST", body: JSON.stringify(form) });
+      const payload: any = { ...form };
+      if (payload.image && /^\d+$/.test(String(payload.image).trim())) {
+        payload.image = Number(String(payload.image).trim());
+      } else {
+        delete payload.image;
+      }
+
+      const d: any = await adminApi("fundraiser/create", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
       setNotice(d?.message || "Fundraiser created successfully.");
       setOpen(false);
       setForm(blank);
-      await mutate();
+      await refreshFundraisers();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to create fundraiser.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to create fundraiser."
+      );
     }
   }
 
   async function beginEdit(r: any) {
     const id = idOf(r);
-    setBusy(id);
     setActionError("");
-    try {
-      let source = r;
+
+    const hasCompleteRow = Boolean(
+      (r?.email || r?.user_email) && (r?.username || r?.user_login)
+    );
+
+    let source: any = r;
+    if (!hasCompleteRow) {
+      setBusy(id);
       try {
-        source = dataFrom(await adminApi(`fundraiser/${id}/overview`));
-      } catch {}
-      source = source?.fundraiser ?? source;
-      setEditingId(id);
-      setForm({
-        first_name: source?.first_name ?? r?.first_name ?? "",
-        last_name: source?.last_name ?? r?.last_name ?? "",
-        email: source?.email ?? source?.user_email ?? r?.email ?? r?.user_email ?? "",
-        username: source?.username ?? source?.user_login ?? r?.username ?? r?.user_login ?? "",
-        password: "",
-        phone: source?.phone ?? r?.phone ?? "",
-        image: String(source?.image?.id ?? source?.image_id ?? source?.image ?? r?.image_id ?? ""),
-      });
-      setEditOpen(true);
-    } finally {
-      setBusy(null);
+        const overview = dataFrom(await adminApi(`fundraiser/${id}/overview`));
+        source = overview?.fundraiser ?? overview ?? r;
+      } catch {
+        source = r;
+      } finally {
+        setBusy(null);
+      }
     }
+
+    setEditingId(id);
+    setForm({
+      first_name: String(source?.first_name ?? r?.first_name ?? ""),
+      last_name: String(source?.last_name ?? r?.last_name ?? ""),
+      email: String(
+        source?.email ?? source?.user_email ?? r?.email ?? r?.user_email ?? ""
+      ),
+      username: String(
+        source?.username ??
+          source?.user_login ??
+          r?.username ??
+          r?.user_login ??
+          ""
+      ),
+      password: "",
+      phone: String(source?.phone ?? r?.phone ?? ""),
+      image: extractAvatarMediaId(source, r),
+    });
+    setEditOpen(true);
   }
 
   async function saveEdit(e: FormEvent) {
@@ -354,29 +763,53 @@ async function submitReject() {
     try {
       const payload: any = { ...form };
       if (!payload.password) delete payload.password;
-      if (payload.image) payload.image = Number(payload.image);
-      else delete payload.image;
-      const d = await adminApi(`fundraiser/${editingId}/update`, { method: "POST", body: JSON.stringify(payload) });
+      if (payload.image && /^\d+$/.test(String(payload.image).trim())) {
+        payload.image = Number(String(payload.image).trim());
+      } else {
+        delete payload.image;
+      }
+
+      const d: any = await adminApi(`fundraiser/${editingId}/update`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
       setNotice(d?.message || "Fundraiser updated successfully.");
       setEditOpen(false);
       setForm(blank);
-      await mutate();
+      await refreshFundraisers();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to update fundraiser.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to update fundraiser."
+      );
     }
   }
 
   async function remove(r: any, permanent = false) {
     const id = idOf(r);
-    if (!confirm(permanent ? "Permanently delete this fundraiser?" : "Move this fundraiser to trash?")) return;
+    if (
+      !confirm(
+        permanent
+          ? "Permanently delete this fundraiser?"
+          : "Move this fundraiser to trash?"
+      )
+    ) {
+      return;
+    }
     setBusy(id);
     try {
-      const d = await adminApi(`fundraiser/${id}/delete`, {
+      const d: any = await adminApi(`fundraiser/${id}/delete`, {
         method: "DELETE",
-        body: JSON.stringify({ delete_type: permanent ? "permanent" : "trash" }),
+        body: JSON.stringify({
+          delete_type: permanent ? "permanent" : "trash",
+        }),
       });
-      setNotice(d?.message || (permanent ? "Fundraiser permanently deleted." : "Fundraiser moved to trash."));
-      await mutate();
+      setNotice(
+        d?.message ||
+          (permanent
+            ? "Fundraiser permanently deleted."
+            : "Fundraiser moved to trash.")
+      );
+      await refreshFundraisers();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Delete failed.");
     } finally {
@@ -388,12 +821,16 @@ async function submitReject() {
     const id = idOf(r);
     setBusy(id);
     try {
-      const d = await adminApi("fundraisers/bulk-action", {
+      const d: any = await adminApi("fundraisers/bulk-action", {
         method: "POST",
-        body: JSON.stringify({ ids: [id], action: "restore", is_permanent_delete: false }),
+        body: JSON.stringify({
+          ids: [id],
+          action: "restore",
+          is_permanent_delete: false,
+        }),
       });
       setNotice(d?.message || "Fundraiser restored.");
-      await mutate();
+      await refreshFundraisers();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Restore failed.");
     } finally {
@@ -401,52 +838,55 @@ async function submitReject() {
     }
   }
 
+  async function bulkAction(actionType: "trash" | "restore") {
+    if (!selected.length) return;
+    if (
+      actionType === "trash" &&
+      !confirm(
+        `Move ${selected.length} selected fundraiser${
+          selected.length === 1 ? "" : "s"
+        } to trash?`
+      )
+    ) {
+      return;
+    }
+
+    setActionError("");
+    try {
+      const d: any = await adminApi("fundraisers/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({
+          ids: selected,
+          action: actionType,
+          is_permanent_delete: false,
+        }),
+      });
+      setNotice(
+        d?.message ||
+          (actionType === "restore"
+            ? "Selected fundraisers restored."
+            : "Selected fundraisers moved to trash.")
+      );
+      setSelected([]);
+      await refreshFundraisers();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Bulk action failed.");
+    }
+  }
+
   async function emptyTrash() {
     if (!confirm("Permanently delete all trashed fundraisers?")) return;
     try {
-      const d = await adminApi("fundraisers/empty-trash", {
+      const d: any = await adminApi("fundraisers/empty-trash", {
         method: "POST",
         body: JSON.stringify({ is_permanent_delete: true }),
       });
       setNotice(d?.message || "Fundraiser trash emptied.");
-      await mutate();
+      await refreshFundraisers();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Unable to empty trash.");
     }
   }
-
-  const visibleRows = useMemo(() => {
-    return rows.filter((r) => {
-      if (!statusMatches(r, status)) {
-        return false;
-      }
-
-      const raw = joinedDate(r);
-      const d = raw ? new Date(raw) : null;
-
-      if (startDate && (!d || d < new Date(`${startDate}T00:00:00`))) {
-        return false;
-      }
-
-      if (endDate && (!d || d > new Date(`${endDate}T23:59:59`))) {
-        return false;
-      }
-
-      if (raw && !isDateInRange(raw, dateRange)) {
-        return false;
-      }
-
-      return true;
-    });
-  }, [rows, dateRange, status, startDate, endDate]);
-
-  const totalPages = Math.max(1, Math.ceil(visibleRows.length / 10));
-  const totalFundraisers = visibleRows.length;
-  const pageRows = visibleRows.slice((page - 1) * 10, page * 10);
-
-  useEffect(() => {
-    setPage(1);
-  }, [status, search, dateRange, startDate, endDate]);
 
   const formFields = [
     ["first_name", "First name", true],
@@ -465,7 +905,9 @@ async function submitReject() {
           {l}
           <input
             required={req}
-            type={k === "password" ? "password" : k === "email" ? "email" : "text"}
+            type={
+              k === "password" ? "password" : k === "email" ? "email" : "text"
+            }
             value={form[k as keyof typeof form]}
             onChange={(e) => setForm({ ...form, [k]: e.target.value })}
             className="mt-1 w-full rounded-md border border-ld bg-transparent px-3 py-2"
@@ -478,9 +920,13 @@ async function submitReject() {
     </form>
   );
 
-  const pageIds = pageRows
-    .map((r: any) => idOf(r))
-    .filter((id: number) => id > 0);
+  const pageIds = useMemo(
+    () =>
+      pageRows
+        .map((r: any) => idOf(r))
+        .filter((id: number) => id > 0),
+    [pageRows]
+  );
 
   const allSelected =
     pageIds.length > 0 &&
@@ -499,10 +945,11 @@ async function submitReject() {
       if (allSelected) {
         return current.filter((id) => !pageIds.includes(id));
       }
-
       return Array.from(new Set([...current, ...pageIds]));
     });
   }
+
+  const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
 
   return (
     <CardBox className="w-full !max-w-none">
@@ -510,18 +957,49 @@ async function submitReject() {
         <div>
           <div className="flex items-center gap-3">
             <h5 className="card-title">Fundraisers</h5>
-            {isValidating && <span className="text-xs text-primary animate-pulse">Syncing...</span>}
+            {isValidating && (
+              <span className="text-xs text-primary animate-pulse">
+                Syncing...
+              </span>
+            )}
           </div>
-          <p className="mt-1 text-sm text-darklink">Fundraiser details, created campaigns, approval status and joined date.</p>
+          <p className="mt-1 text-sm text-darklink">
+            Fundraiser details, created campaigns, approval status and joined
+            date.
+          </p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={emptyTrash}>
+
+        <div className="flex flex-wrap gap-2">
+          {selected.length > 0 && (
+            <>
+              <Button
+                variant="outline"
+                onClick={() => void bulkAction("restore")}
+              >
+                <Icon icon="solar:restart-line-duotone" /> Restore selected
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => void bulkAction("trash")}
+              >
+                Trash selected
+              </Button>
+            </>
+          )}
+          <Button variant="outline" onClick={() => void emptyTrash()}>
             <Icon icon="solar:trash-bin-trash-line-duotone" /> Empty trash
           </Button>
-          <Dialog open={open} onOpenChange={setOpen}>
+          <Dialog
+            open={open}
+            onOpenChange={(nextOpen) => {
+              setOpen(nextOpen);
+              if (nextOpen) setForm(blank);
+            }}
+          >
             <DialogTrigger asChild>
               <Button>
-                <Icon icon="solar:user-plus-rounded-line-duotone" /> Create Fundraiser
+                <Icon icon="solar:user-plus-rounded-line-duotone" /> Create
+                Fundraiser
               </Button>
             </DialogTrigger>
             <DialogContent>
@@ -534,17 +1012,18 @@ async function submitReject() {
         </div>
       </div>
 
-      <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_180px_200px]">
+      <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_180px_240px]">
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search fundraisers"
           className="rounded-md border border-ld bg-transparent px-3 py-2.5"
         />
+
         <select
           value={status}
           onChange={(e) => setStatus(e.target.value)}
-          className="rounded-md border border-ld bg-transparent px-3"
+          className="rounded-md border border-ld bg-transparent px-3 py-2.5"
         >
           <option value="all">All statuses</option>
           <option value="pending">Pending</option>
@@ -552,17 +1031,29 @@ async function submitReject() {
           <option value="declined">Declined</option>
           <option value="trash">Trash</option>
         </select>
+
         <DatePresetSelect
           value={dateRange}
-          onChange={setDateRange}
+          onChange={(nextValue) => {
+            setDateRange(nextValue);
+            if (nextValue !== "custom") {
+              setPage(1);
+            }
+          }}
           startDate={startDate}
           endDate={endDate}
           onStartDateChange={setStartDate}
-          onEndDateChange={setEndDate}
+          onEndDateChange={(nextEnd) => {
+            setEndDate(nextEnd);
+            if (nextEnd) {
+              setPage(1);
+            }
+          }}
+          className="w-full"
         />
       </div>
 
-      {(status !== "all" || search.trim() || dateRange !== "all" || startDate || endDate) && (
+      {(status !== "all" || search.trim() || hasDateFilter) && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium">Active filters:</span>
 
@@ -579,37 +1070,31 @@ async function submitReject() {
           {search.trim() && (
             <button
               type="button"
-              onClick={() => setSearch("")}
+              onClick={() => {
+                setSearch("");
+                setDebouncedSearch("");
+              }}
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
             >
               Search: {search.trim()} ×
             </button>
           )}
 
-          {dateRange !== "all" && (
+          {hasDateFilter && (
             <button
               type="button"
               onClick={() => {
                 setDateRange("all");
                 setStartDate("");
                 setEndDate("");
+                setPage(1);
               }}
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
             >
-              Date: {dateRange.replaceAll("_", " ")} ×
-            </button>
-          )}
-
-          {(startDate || endDate) && dateRange === "all" && (
-            <button
-              type="button"
-              onClick={() => {
-                setStartDate("");
-                setEndDate("");
-              }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
-            >
-              Date range: {startDate || "…"} – {endDate || "…"} ×
+              {dateRange === "custom"
+                ? `Date: ${startDate || "…"} – ${endDate || "Select end"}`
+                : `Date: ${dateRange.replaceAll("_", " ")}`}{" "}
+              ×
             </button>
           )}
 
@@ -618,6 +1103,7 @@ async function submitReject() {
             onClick={() => {
               setStatus("all");
               setSearch("");
+              setDebouncedSearch("");
               setDateRange("all");
               setStartDate("");
               setEndDate("");
@@ -630,8 +1116,16 @@ async function submitReject() {
         </div>
       )}
 
-      {notice && <div className="mt-4 rounded-md bg-lightsuccess px-4 py-3 text-sm text-success">{notice}</div>}
-      {displayError && <div className="mt-4 rounded-md bg-lighterror px-4 py-3 text-sm text-error">{displayError}</div>}
+      {notice && (
+        <div className="mt-4 rounded-md bg-lightsuccess px-4 py-3 text-sm text-success">
+          {notice}
+        </div>
+      )}
+      {displayError && (
+        <div className="mt-4 rounded-md bg-lighterror px-4 py-3 text-sm text-error">
+          {displayError}
+        </div>
+      )}
 
       <div className="mt-4 flex justify-end">
         <ColumnVisibilityControl
@@ -676,12 +1170,15 @@ async function submitReject() {
               </TableRow>
             ) : visibleRows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="py-10 text-center text-darklink">
-                  No fundraisers found. If this account has fundraisers, verify the logged-in admin JWT is valid.
+                <TableCell
+                  colSpan={6}
+                  className="py-10 text-center text-darklink"
+                >
+                  No fundraisers found.
                 </TableCell>
               </TableRow>
             ) : (
-              pageRows.map((r) => {
+              pageRows.map((r: any) => {
                 const id = idOf(r);
                 const st = statusOf(r);
 
@@ -705,11 +1202,15 @@ async function submitReject() {
                     </TableCell>
 
                     <TableCell>
-                      <Link href={`/dashboard/fundraisers/${id}`} className="font-medium hover:text-primary">
+                      <Link
+                        href={`/dashboard/fundraisers/${id}`}
+                        className="font-medium hover:text-primary"
+                      >
                         {nameOf(r) || `Fundraiser #${id}`}
                       </Link>
                       <div className="text-xs text-darklink">
-                        {r.email || r.user_email || "—"}{r.phone ? ` · ${r.phone}` : ""}
+                        {r.email || r.user_email || "—"}
+                        {r.phone ? ` · ${r.phone}` : ""}
                       </div>
                     </TableCell>
 
@@ -754,7 +1255,10 @@ async function submitReject() {
                               title="View decline reason"
                               aria-label="View decline reason"
                             >
-                              <Icon icon="solar:info-circle-line-duotone" className="text-lg" />
+                              <Icon
+                                icon="solar:info-circle-line-duotone"
+                                className="text-lg"
+                              />
                             </button>
                           )}
                         </div>
@@ -778,13 +1282,18 @@ async function submitReject() {
                     <TableCell className="text-right">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="outline" size="sm" disabled={busy === id}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={busy === id}
+                          >
                             <Icon icon="solar:menu-dots-bold" />
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-52">
-                          <DropdownMenuItem onClick={() => beginEdit(r)}>
-                            <Icon icon="solar:pen-2-line-duotone" /> Edit / Update
+                          <DropdownMenuItem onClick={() => void beginEdit(r)}>
+                            <Icon icon="solar:pen-2-line-duotone" /> Edit /
+                            Update
                           </DropdownMenuItem>
 
                           {pending && (
@@ -804,15 +1313,24 @@ async function submitReject() {
                           <DropdownMenuSeparator />
                           {isTrashedStatus(st) ? (
                             <>
-                              <DropdownMenuItem onClick={() => restore(r)}>
-                                <Icon icon="solar:restart-line-duotone" /> Restore
+                              <DropdownMenuItem
+                                onClick={() => void restore(r)}
+                              >
+                                <Icon icon="solar:restart-line-duotone" />{" "}
+                                Restore
                               </DropdownMenuItem>
-                              <DropdownMenuItem className="text-error" onClick={() => remove(r, true)}>
+                              <DropdownMenuItem
+                                className="text-error"
+                                onClick={() => void remove(r, true)}
+                              >
                                 Delete permanently
                               </DropdownMenuItem>
                             </>
                           ) : (
-                            <DropdownMenuItem className="text-error" onClick={() => remove(r, false)}>
+                            <DropdownMenuItem
+                              className="text-error"
+                              onClick={() => void remove(r, false)}
+                            >
                               Move to trash
                             </DropdownMenuItem>
                           )}
@@ -836,350 +1354,338 @@ async function submitReject() {
         onPageChange={setPage}
       />
 
-{/* Approval confirmation dialog */}
-<Dialog
-  open={Boolean(approveFundraiser)}
-  onOpenChange={(isOpen) => {
-    if (!isOpen && !approving) {
-      setApproveFundraiser(null);
-      setActionError("");
-    }
-  }}
->
-  <DialogContent
-    className="
-      w-[calc(100%-2rem)] max-w-[460px]
-      max-h-[90dvh] overflow-y-auto
-      rounded-[28px]
-      border border-white/50 dark:border-white/15
-      bg-white/[0.65] dark:bg-neutral-900/[0.65]
-      backdrop-blur-2xl
-      shadow-[0_20px_80px_rgba(0,0,0,0.15)]
-      p-0 gap-0
-    "
-  >
-    {/* Ambient branding glow */}
-    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
-      <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-primary/15 blur-[80px]" />
-      <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-primary/5 blur-[70px]" />
-    </div>
+      {/* Edit Fundraiser Dialog */}
+      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit Fundraiser</DialogTitle>
+          </DialogHeader>
+          {formMarkup("Save changes", saveEdit)}
+        </DialogContent>
+      </Dialog>
 
-    <div className="relative p-6 sm:p-7">
-      {/* Approval icon */}
-      <div
-        className="
-          mb-6 flex h-16 w-16 items-center justify-center
-          rounded-2xl border border-primary/25
-          bg-primary/10 text-primary
-          shadow-[0_0_25px_rgba(1,161,75,0.15)]
-          backdrop-blur-md
-        "
-      >
-        <Icon
-          icon="solar:check-circle-bold-duotone"
-          className="text-[36px]"
-        />
-      </div>
-
-      {/* Section label */}
-      <div className="mb-2 flex items-center gap-2">
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
-
-        <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">
-          Fundraiser Management
-        </span>
-      </div>
-
-      <DialogHeader className="text-left">
-        <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
-          Approve fundraiser?
-        </DialogTitle>
-      </DialogHeader>
-
-      <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
-        You are about to approve{" "}
-        <span className="font-semibold text-neutral-900 dark:text-white">
-          {approveFundraiser
-            ? nameOf(approveFundraiser) || "this fundraiser"
-            : "this fundraiser"}
-        </span>
-        . Please confirm to continue.
-      </p>
-
-      {/* Information panel */}
-      <div
-        className="
-          mt-6 flex items-start gap-3 rounded-2xl
-          border border-primary/20
-          bg-primary/[0.06] p-4
-          backdrop-blur-md
-        "
-      >
-        <Icon
-          icon="solar:shield-check-bold-duotone"
-          className="mt-0.5 shrink-0 text-xl text-primary"
-        />
-
-        <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-          This action will update the fundraiser's
-          approval status.
-        </p>
-      </div>
-
-      {/* Error message */}
-      {actionError && (
-        <div
-          role="alert"
-          className="mt-4 rounded-xl border border-error/20 bg-error/10 p-3 text-sm text-error"
-        >
-          {actionError}
-        </div>
-      )}
-
-      {/* Action buttons */}
-      <div className="mt-7 flex flex-wrap gap-3">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={approving}
-          onClick={() => {
+      {/* Approval confirmation dialog */}
+      <Dialog
+        open={Boolean(approveFundraiser)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !approving) {
             setApproveFundraiser(null);
             setActionError("");
-          }}
+          }
+        }}
+      >
+        <DialogContent
           className="
-            h-12 flex-1 rounded-xl
-            border-neutral-300/50 dark:border-white/15
-            bg-white/30 dark:bg-white/5
-            text-neutral-700 dark:text-neutral-200
-            backdrop-blur-md
-            transition-all duration-300
-            hover:bg-white/70 dark:hover:bg-white/10
+            w-[calc(100%-2rem)] max-w-[460px]
+            max-h-[90dvh] overflow-y-auto
+            rounded-[28px]
+            border border-white/50 dark:border-white/15
+            bg-white/[0.65] dark:bg-neutral-900/[0.65]
+            backdrop-blur-2xl
+            shadow-[0_20px_80px_rgba(0,0,0,0.15)]
+            p-0 gap-0
           "
         >
-          Cancel
-        </Button>
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+            <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-primary/15 blur-[80px]" />
+            <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-primary/5 blur-[70px]" />
+          </div>
 
-        <Button
-          type="button"
-          disabled={approving}
-          onClick={() => void submitApprove()}
-          className="
-            h-12 flex-[2] rounded-xl border-0
-            bg-primary font-semibold text-white
-            shadow-[0_4px_20px_rgba(1,161,75,0.25)]
-            transition-all duration-300
-            hover:bg-primary/90
-            hover:-translate-y-0.5
-            hover:shadow-[0_6px_30px_rgba(1,161,75,0.4)]
-            active:scale-[0.98]
-          "
-        >
-          <Icon
-            icon={
-              approving
-                ? "svg-spinners:ring-resize"
-                : "solar:check-circle-bold"
-            }
-            className="mr-2 text-lg"
-          />
+          <div className="relative p-6 sm:p-7">
+            <div
+              className="
+                mb-6 flex h-16 w-16 items-center justify-center
+                rounded-2xl border border-primary/25
+                bg-primary/10 text-primary
+                shadow-[0_0_25px_rgba(1,161,75,0.15)]
+                backdrop-blur-md
+              "
+            >
+              <Icon
+                icon="solar:check-circle-bold-duotone"
+                className="text-[36px]"
+              />
+            </div>
 
-          {approving ? "Approving..." : "Approve Fundraiser"}
-        </Button>
-      </div>
-    </div>
-  </DialogContent>
-</Dialog>
+            <div className="mb-2 flex items-center gap-2">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+              <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">
+                Fundraiser Management
+              </span>
+            </div>
 
-     
-{/* Decline confirmation dialog */}
-<Dialog
-  open={Boolean(rejectFundraiser)}
-  onOpenChange={(isOpen) => {
-    if (!isOpen && !rejecting) {
-      setRejectFundraiser(null);
-      setRejectReason("");
-      setActionError("");
-    }
-  }}
->
-  <DialogContent
-    className="
-      w-[calc(100%-2rem)] max-w-[460px]
-      max-h-[90dvh] overflow-y-auto
-      rounded-[28px]
-      border border-white/50 dark:border-white/15
-      bg-white/[0.65] dark:bg-neutral-900/[0.65]
-      backdrop-blur-2xl
-      shadow-[0_20px_80px_rgba(0,0,0,0.15)]
-      p-0 gap-0
-    "
-  >
-    {/* Ambient branding glow */}
-    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
-      <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-error/15 blur-[80px]" />
-      <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-error/5 blur-[70px]" />
-    </div>
+            <DialogHeader className="text-left">
+              <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+                Approve fundraiser?
+              </DialogTitle>
+            </DialogHeader>
 
-    <div className="relative p-6 sm:p-7">
-      {/* Decline icon */}
-      <div
-        className="
-          mb-6 flex h-16 w-16 items-center justify-center
-          rounded-2xl border border-error/25
-          bg-error/10 text-error
-          shadow-[0_0_25px_rgba(255,102,146,0.15)]
-          backdrop-blur-md
-        "
-      >
-        <Icon
-          icon="solar:close-circle-bold-duotone"
-          className="text-[36px]"
-        />
-      </div>
+            <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+              You are about to approve{" "}
+              <span className="font-semibold text-neutral-900 dark:text-white">
+                {approveFundraiser
+                  ? nameOf(approveFundraiser) || "this fundraiser"
+                  : "this fundraiser"}
+              </span>
+              . Please confirm to continue.
+            </p>
 
-      {/* Section label */}
-      <div className="mb-2 flex items-center gap-2">
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-error" />
+            <div
+              className="
+                mt-6 flex items-start gap-3 rounded-2xl
+                border border-primary/20
+                bg-primary/[0.06] p-4
+                backdrop-blur-md
+              "
+            >
+              <Icon
+                icon="solar:shield-check-bold-duotone"
+                className="mt-0.5 shrink-0 text-xl text-primary"
+              />
+              <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
+                This action will update the fundraiser&apos;s approval status.
+              </p>
+            </div>
 
-        <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-error">
-          Fundraiser Management
-        </span>
-      </div>
+            {actionError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-error/20 bg-error/10 p-3 text-sm text-error"
+              >
+                {actionError}
+              </div>
+            )}
 
-      <DialogHeader className="text-left">
-        <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
-          Decline fundraiser?
-        </DialogTitle>
-      </DialogHeader>
+            <div className="mt-7 flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={approving}
+                onClick={() => {
+                  setApproveFundraiser(null);
+                  setActionError("");
+                }}
+                className="
+                  h-12 flex-1 rounded-xl
+                  border-neutral-300/50 dark:border-white/15
+                  bg-white/30 dark:bg-white/5
+                  text-neutral-700 dark:text-neutral-200
+                  backdrop-blur-md
+                  transition-all duration-300
+                  hover:bg-white/70 dark:hover:bg-white/10
+                "
+              >
+                Cancel
+              </Button>
 
-      <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
-        You are about to decline{" "}
-        <span className="font-semibold text-neutral-900 dark:text-white">
-          {rejectFundraiser
-            ? nameOf(rejectFundraiser) || "this fundraiser"
-            : "this fundraiser"}
-        </span>
-        . Please provide a reason below.
-      </p>
+              <Button
+                type="button"
+                disabled={approving}
+                onClick={() => void submitApprove()}
+                className="
+                  h-12 flex-[2] rounded-xl border-0
+                  bg-primary font-semibold text-white
+                  shadow-[0_4px_20px_rgba(1,161,75,0.25)]
+                  transition-all duration-300
+                  hover:bg-primary/90
+                  hover:-translate-y-0.5
+                  hover:shadow-[0_6px_30px_rgba(1,161,75,0.4)]
+                  active:scale-[0.98]
+                "
+              >
+                <Icon
+                  icon={
+                    approving
+                      ? "svg-spinners:ring-resize"
+                      : "solar:check-circle-bold"
+                  }
+                  className="mr-2 text-lg"
+                />
+                {approving ? "Approving..." : "Approve Fundraiser"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
-      {/* Decline reason */}
-      <div className="mt-6">
-        <label className="block">
-          <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300">
-            Reason for declining{" "}
-            <span className="text-error">*</span>
-          </span>
-
-          <textarea
-            value={rejectReason}
-            onChange={(e) => setRejectReason(e.target.value)}
-            disabled={rejecting}
-            required
-            rows={3}
-            placeholder="Enter your reason here..."
-            className="
-              mt-3 w-full resize-y rounded-2xl
-              border border-neutral-300/50
-              dark:border-white/15
-              bg-white/30 dark:bg-white/5
-              px-4 py-3 text-sm
-              text-neutral-900 dark:text-white
-              placeholder:text-neutral-400
-              outline-none backdrop-blur-md
-              transition-all duration-300
-              focus:border-error/50
-              focus:ring-4 focus:ring-error/10
-            "
-          />
-        </label>
-      </div>
-
-      {/* Information panel */}
-      <div
-        className="
-          mt-4 flex items-start gap-3 rounded-2xl
-          border border-error/20
-          bg-error/[0.06] p-4
-          backdrop-blur-md
-        "
-      >
-        <Icon
-          icon="solar:danger-triangle-bold-duotone"
-          className="mt-0.5 shrink-0 text-xl text-error"
-        />
-
-        <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-          Once declined, this fundraiser will not be live
-          and will not be able to participate in fundraising
-          campaigns.
-        </p>
-      </div>
-
-      {/* Error message */}
-      {actionError && (
-        <div
-          role="alert"
-          className="mt-4 rounded-xl border border-error/20 bg-error/10 p-3 text-sm text-error"
-        >
-          {actionError}
-        </div>
-      )}
-
-      {/* Action buttons */}
-      <div className="mt-7 flex flex-wrap gap-3">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={rejecting}
-          onClick={() => {
+      {/* Decline confirmation dialog */}
+      <Dialog
+        open={Boolean(rejectFundraiser)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !rejecting) {
             setRejectFundraiser(null);
             setRejectReason("");
             setActionError("");
-          }}
+          }
+        }}
+      >
+        <DialogContent
           className="
-            h-12 flex-1 rounded-xl
-            border-neutral-300/50 dark:border-white/15
-            bg-white/30 dark:bg-white/5
-            text-neutral-700 dark:text-neutral-200
-            backdrop-blur-md
-            transition-all duration-300
-            hover:bg-white/70 dark:hover:bg-white/10
+            w-[calc(100%-2rem)] max-w-[460px]
+            max-h-[90dvh] overflow-y-auto
+            rounded-[28px]
+            border border-white/50 dark:border-white/15
+            bg-white/[0.65] dark:bg-neutral-900/[0.65]
+            backdrop-blur-2xl
+            shadow-[0_20px_80px_rgba(0,0,0,0.15)]
+            p-0 gap-0
           "
         >
-          Cancel
-        </Button>
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+            <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-error/15 blur-[80px]" />
+            <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-error/5 blur-[70px]" />
+          </div>
 
-        <Button
-          type="button"
-          disabled={rejecting || !rejectReason.trim()}
-          onClick={() => void submitReject()}
-          className="
-            h-12 flex-[2] rounded-xl border-0
-            bg-error font-semibold text-white
-            shadow-[0_4px_20px_rgba(255,102,146,0.25)]
-            transition-all duration-300
-            hover:bg-error/90
-            hover:-translate-y-0.5
-            hover:shadow-[0_6px_30px_rgba(255,102,146,0.4)]
-            active:scale-[0.98]
-          "
-        >
-          <Icon
-            icon={
-              rejecting
-                ? "svg-spinners:ring-resize"
-                : "solar:close-circle-bold"
-            }
-            className="mr-2 text-lg"
-          />
+          <div className="relative p-6 sm:p-7">
+            <div
+              className="
+                mb-6 flex h-16 w-16 items-center justify-center
+                rounded-2xl border border-error/25
+                bg-error/10 text-error
+                shadow-[0_0_25px_rgba(255,102,146,0.15)]
+                backdrop-blur-md
+              "
+            >
+              <Icon
+                icon="solar:close-circle-bold-duotone"
+                className="text-[36px]"
+              />
+            </div>
 
-          {rejecting ? "Declining..." : "Decline Fundraiser"}
-        </Button>
-      </div>
-    </div>
-  </DialogContent>
-</Dialog>
+            <div className="mb-2 flex items-center gap-2">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-error" />
+              <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-error">
+                Fundraiser Management
+              </span>
+            </div>
 
+            <DialogHeader className="text-left">
+              <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+                Decline fundraiser?
+              </DialogTitle>
+            </DialogHeader>
+
+            <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+              You are about to decline{" "}
+              <span className="font-semibold text-neutral-900 dark:text-white">
+                {rejectFundraiser
+                  ? nameOf(rejectFundraiser) || "this fundraiser"
+                  : "this fundraiser"}
+              </span>
+              . Please provide a reason below.
+            </p>
+
+            <div className="mt-6">
+              <label className="block">
+                <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300">
+                  Reason for declining <span className="text-error">*</span>
+                </span>
+
+                <textarea
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  disabled={rejecting}
+                  required
+                  rows={3}
+                  placeholder="Enter your reason here..."
+                  className="
+                    mt-3 w-full resize-y rounded-2xl
+                    border border-neutral-300/50
+                    dark:border-white/15
+                    bg-white/30 dark:bg-white/5
+                    px-4 py-3 text-sm
+                    text-neutral-900 dark:text-white
+                    placeholder:text-neutral-400
+                    outline-none backdrop-blur-md
+                    transition-all duration-300
+                    focus:border-error/50
+                    focus:ring-4 focus:ring-error/10
+                  "
+                />
+              </label>
+            </div>
+
+            <div
+              className="
+                mt-4 flex items-start gap-3 rounded-2xl
+                border border-error/20
+                bg-error/[0.06] p-4
+                backdrop-blur-md
+              "
+            >
+              <Icon
+                icon="solar:danger-triangle-bold-duotone"
+                className="mt-0.5 shrink-0 text-xl text-error"
+              />
+              <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
+                Once declined, this fundraiser will not be live and will not be
+                able to participate in fundraising campaigns.
+              </p>
+            </div>
+
+            {actionError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-error/20 bg-error/10 p-3 text-sm text-error"
+              >
+                {actionError}
+              </div>
+            )}
+
+            <div className="mt-7 flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={rejecting}
+                onClick={() => {
+                  setRejectFundraiser(null);
+                  setRejectReason("");
+                  setActionError("");
+                }}
+                className="
+                  h-12 flex-1 rounded-xl
+                  border-neutral-300/50 dark:border-white/15
+                  bg-white/30 dark:bg-white/5
+                  text-neutral-700 dark:text-neutral-200
+                  backdrop-blur-md
+                  transition-all duration-300
+                  hover:bg-white/70 dark:hover:bg-white/10
+                "
+              >
+                Cancel
+              </Button>
+
+              <Button
+                type="button"
+                disabled={rejecting || !rejectReason.trim()}
+                onClick={() => void submitReject()}
+                className="
+                  h-12 flex-[2] rounded-xl border-0
+                  bg-error font-semibold text-white
+                  shadow-[0_4px_20px_rgba(255,102,146,0.25)]
+                  transition-all duration-300
+                  hover:bg-error/90
+                  hover:-translate-y-0.5
+                  hover:shadow-[0_6px_30px_rgba(255,102,146,0.4)]
+                  active:scale-[0.98]
+                "
+              >
+                <Icon
+                  icon={
+                    rejecting
+                      ? "svg-spinners:ring-resize"
+                      : "solar:close-circle-bold"
+                  }
+                  className="mr-2 text-lg"
+                />
+                {rejecting ? "Declining..." : "Decline Fundraiser"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* View Decline Reason Dialog */}
       <Dialog
         open={Boolean(declineDetailsFundraiser)}
         onOpenChange={(isOpen) => {
@@ -1190,7 +1696,9 @@ async function submitReject() {
       >
         <DialogContent className="max-w-[820px] gap-0 overflow-hidden p-0">
           <DialogHeader className="border-b border-ld px-6 py-5">
-            <DialogTitle className="text-xl font-medium">Declined fundraiser</DialogTitle>
+            <DialogTitle className="text-xl font-medium">
+              Declined fundraiser
+            </DialogTitle>
           </DialogHeader>
 
           <div className="bg-lightgray px-6 py-6 dark:bg-darkgray">
@@ -1198,15 +1706,18 @@ async function submitReject() {
 
             <div className="mt-3 min-h-[90px] rounded-md border border-ld bg-white px-4 py-3 text-base leading-7 dark:bg-dark">
               {declineDetailsFundraiser
-                ? declineReasonOf(declineDetailsFundraiser)?.message || "No reason provided."
+                ? declineReasonOf(declineDetailsFundraiser)?.message ||
+                  "No reason provided."
                 : "No reason provided."}
             </div>
 
-            {declineDetailsFundraiser && declineReasonOf(declineDetailsFundraiser)?.created_at && (
-              <p className="mt-3 text-sm text-darklink">
-                Declined on {String(declineReasonOf(declineDetailsFundraiser)?.created_at)}
-              </p>
-            )}
+            {declineDetailsFundraiser &&
+              declineReasonOf(declineDetailsFundraiser)?.created_at && (
+                <p className="mt-3 text-sm text-darklink">
+                  Declined on{" "}
+                  {String(declineReasonOf(declineDetailsFundraiser)?.created_at)}
+                </p>
+              )}
           </div>
 
           <div className="flex justify-end border-t border-ld bg-white px-6 py-5 dark:bg-dark">
