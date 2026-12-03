@@ -18,6 +18,20 @@ import { dashboardRole, savedDashboardUser } from "@/lib/dashboard/roles";
 
 type AnyRecord = Record<string, any>;
 
+interface ChartBucket {
+  label: string;
+  startMs: number;
+  endMs: number;
+}
+
+interface BreakdownRow {
+  date: string;
+  donors: number;
+  totalDonation: number;
+  processingFeesMicro5: number;
+  netDonationMicro5: number;
+}
+
 const Chart = dynamic(() => import("react-apexcharts"), { ssr: false });
 
 const PAID_STATUSES = new Set([
@@ -28,6 +42,187 @@ const PAID_STATUSES = new Set([
   "success",
   "approved",
 ]);
+
+/**
+ * Shared dynamic interval builder for both the Revenue for Period chart and
+ * the Revenue Breakdown table:
+ * - 0–12 days: Daily buckets (chart pads short ranges to 12–13 points; table stays exact)
+ * - 13–35 days (~1 month): ~12 multi-day chunks ("Nov 4 - 6" / "Oct 30 - Nov 1")
+ * - 36–95 days (~90 days): ~12 ~8-day chunks ("Sep 5 - Sep 12")
+ * - 96–366 days (1 year): Monthly buckets ("Jan 2026", "Feb 2026", ...)
+ * - > 366 days (> 1 year): Quarterly buckets ("Q1 2025", "Q2 2025", ...)
+ */
+function buildIntervalBuckets(
+  startDate: string,
+  endDate: string,
+  options?: { padShortRanges?: boolean }
+): ChartBucket[] {
+  const padShortRanges = options?.padShortRanges ?? true;
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime()) ||
+    start > end
+  ) {
+    return [];
+  }
+
+  const diffDays = Math.round(
+    (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)
+  );
+
+  const actualStart = new Date(start);
+  const actualEnd = new Date(end);
+
+  if (padShortRanges) {
+    if (diffDays === 0) {
+      actualStart.setDate(start.getDate() - 5);
+      actualEnd.setDate(start.getDate() + 6);
+    } else if (diffDays > 0 && diffDays <= 12) {
+      const pad = 12 - diffDays;
+      const padStart = Math.floor(pad / 2);
+      const padEnd = pad - padStart;
+      actualStart.setDate(start.getDate() - padStart);
+      actualEnd.setDate(end.getDate() + padEnd);
+    }
+  }
+
+  const adjustedDiff = Math.round(
+    (actualEnd.getTime() - actualStart.getTime()) / (1000 * 60 * 60 * 24)
+  );
+  const floorMs = new Date(actualStart).setHours(0, 0, 0, 0);
+  const ceilMs = new Date(actualEnd).setHours(23, 59, 59, 999);
+  const sameYear = actualStart.getFullYear() === actualEnd.getFullYear();
+  const buckets: ChartBucket[] = [];
+
+  if (adjustedDiff <= 12) {
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setDate(d.getDate() + 1)
+    ) {
+      const lbl = d.toLocaleDateString(
+        "en-US",
+        !padShortRanges && adjustedDiff === 0
+          ? { month: "short", day: "numeric", year: "numeric" }
+          : sameYear
+            ? { month: "short", day: "numeric" }
+            : { month: "short", day: "numeric", year: "2-digit" }
+      );
+      buckets.push({
+        label: lbl,
+        startMs: new Date(d).setHours(0, 0, 0, 0),
+        endMs: new Date(d).setHours(23, 59, 59, 999),
+      });
+    }
+  } else if (adjustedDiff <= 35) {
+    const chunkSize = Math.ceil(adjustedDiff / 12);
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setDate(d.getDate() + chunkSize)
+    ) {
+      const chunkEnd = new Date(d);
+      chunkEnd.setDate(chunkEnd.getDate() + chunkSize - 1);
+      if (chunkEnd > actualEnd) chunkEnd.setTime(actualEnd.getTime());
+
+      const l1 = d.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      const l2 = chunkEnd.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+
+      let lbl = l1;
+      if (l1 !== l2) {
+        const m1 = l1.split(" ")[0];
+        const m2 = l2.split(" ")[0];
+        lbl = m1 === m2 ? `${l1} - ${l2.split(" ")[1]}` : `${l1} - ${l2}`;
+      }
+
+      buckets.push({
+        label: lbl,
+        startMs: new Date(d).setHours(0, 0, 0, 0),
+        endMs: new Date(chunkEnd).setHours(23, 59, 59, 999),
+      });
+    }
+  } else if (adjustedDiff <= 95) {
+    const chunkSize = Math.ceil(adjustedDiff / 12);
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setDate(d.getDate() + chunkSize)
+    ) {
+      const chunkEnd = new Date(d);
+      chunkEnd.setDate(chunkEnd.getDate() + chunkSize - 1);
+      if (chunkEnd > actualEnd) chunkEnd.setTime(actualEnd.getTime());
+
+      const l1 = d.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      const l2 = chunkEnd.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+
+      buckets.push({
+        label: l1 === l2 ? l1 : `${l1} - ${l2}`,
+        startMs: new Date(d).setHours(0, 0, 0, 0),
+        endMs: new Date(chunkEnd).setHours(23, 59, 59, 999),
+      });
+    }
+  } else if (adjustedDiff <= 366) {
+    let currentMonth = new Date(
+      actualStart.getFullYear(),
+      actualStart.getMonth(),
+      1
+    );
+    while (currentMonth <= actualEnd) {
+      const lbl = currentMonth.toLocaleDateString("en-US", {
+        month: "short",
+        year: "numeric",
+      });
+      const nextMonth = new Date(
+        currentMonth.getFullYear(),
+        currentMonth.getMonth() + 1,
+        1
+      );
+      buckets.push({
+        label: lbl,
+        startMs: Math.max(currentMonth.getTime(), floorMs),
+        endMs: Math.min(nextMonth.getTime() - 1, ceilMs),
+      });
+      currentMonth = nextMonth;
+    }
+  } else {
+    let y = actualStart.getFullYear();
+    let q = Math.floor(actualStart.getMonth() / 3) + 1;
+    const endY = actualEnd.getFullYear();
+    const endQ = Math.floor(actualEnd.getMonth() / 3) + 1;
+
+    while (y < endY || (y === endY && q <= endQ)) {
+      const lbl = `Q${q} ${y}`;
+      const rawStartMs = new Date(y, (q - 1) * 3, 1).getTime();
+      const rawEndMs = new Date(y, q * 3, 0, 23, 59, 59, 999).getTime();
+      buckets.push({
+        label: lbl,
+        startMs: Math.max(rawStartMs, floorMs),
+        endMs: Math.min(rawEndMs, ceilMs),
+      });
+      q += 1;
+      if (q > 4) {
+        q = 1;
+        y += 1;
+      }
+    }
+  }
+
+  return buckets;
+}
 
 function unwrapPayload(value: any, entityKey?: string): AnyRecord {
   let current = value;
@@ -126,66 +321,180 @@ function formatMoney(value: number, currency = "USD") {
     return new Intl.NumberFormat(undefined, {
       style: "currency",
       currency,
+      minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }).format(value);
   } catch {
-    return `$${value.toLocaleString()}`;
+    return `$${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
   }
 }
 
-function donationAmount(row: any) {
-  const value =
+/* -------------------------------------------------------------------------- */
+/*       5-Decimal Exact Financial Helpers (10^-5 Units, No Rounding Up)      */
+/* -------------------------------------------------------------------------- */
+
+function decimalToScaledInt(value: unknown, decimals: number): number {
+  if (value === null || value === undefined || value === "") return 0;
+
+  let str: string;
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(/^[-+]/, "");
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      str = trimmed;
+    } else {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n === 0) return 0;
+      const abs = Math.abs(n);
+      const plain = String(abs);
+      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+    }
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return 0;
+    const abs = Math.abs(n);
+    const plain = String(abs);
+    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+  }
+
+  const [wholePart = "0", fracPart = ""] = str.split(".");
+  const scaledFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
+  return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
+}
+
+/** Major currency units (e.g. $0.96) -> integer units of 0.00001 ($1 = 100,000) */
+function dollarsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 5);
+}
+
+/** Minor currency units / cents (e.g. 0.576 cents = $0.00576) -> integer units of 0.00001 */
+function centsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 3);
+}
+
+function getCurrencyPrefix(rawCurrency?: string): string {
+  const trimmed = String(rawCurrency ?? "$").trim();
+  if (
+    !trimmed ||
+    trimmed === "$" ||
+    trimmed.toUpperCase() === "USD" ||
+    trimmed.toUpperCase() === "US$"
+  ) {
+    return "$";
+  }
+  if (/^[A-Z]{3}$/i.test(trimmed)) {
+    try {
+      const parts = new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: trimmed.toUpperCase(),
+      }).formatToParts(0);
+      const sym = parts.find((p) => p.type === "currency")?.value;
+      if (sym) {
+        return /^[A-Z]{2,3}$/i.test(sym) ? `${sym} ` : sym;
+      }
+    } catch {
+      return `${trimmed.toUpperCase()} `;
+    }
+  }
+  return trimmed;
+}
+
+function formatMicro5(micro5: number, rawCurrency?: string): string {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return `${getCurrencyPrefix(rawCurrency)}${whole.toLocaleString("en-US")}.${frac}`;
+}
+
+function micro5ToExactNumber(micro5: number): number {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return Number(`${whole}.${frac}`);
+}
+
+function rowAmountMicro5(row: any): number {
+  return dollarsToMicro5(
     row?.amount ??
-    row?.donation_amount ??
-    row?.total ??
-    row?.gross_amount ??
-    row?.order_total ??
-    0;
-
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
-}
-
-function donationNet(row: any) {
-  const direct =
-    row?.net_amount ??
-    row?.amount_after_fees ??
-    row?.net ??
-    row?.net_donation;
-
-  if (direct !== undefined && direct !== null && direct !== "") {
-    const number = Number(direct);
-    return Number.isFinite(number) ? number : 0;
-  }
-
-  const gross = donationAmount(row);
-  const gatewayFee =
-    Math.abs(
-      Number(
-        row?.gateway_fee ?? row?.payment_gateway_fee ?? row?.processing_fee ?? 0
-      )
-    ) / 100;
-  const platformFee = Math.abs(Number(row?.platform_fee ?? 0)) / 100;
-
-  return Math.max(
-    0,
-    gross -
-      (Number.isFinite(gatewayFee) ? gatewayFee : 0) -
-      (Number.isFinite(platformFee) ? platformFee : 0)
+      row?.donation_amount ??
+      row?.total ??
+      row?.gross_amount ??
+      row?.order_total ??
+      0
   );
 }
 
-function donationDate(row: any): Date | null {
-  const raw =
-    row?.created_at ??
-    row?.date_created ??
-    row?.date ??
-    row?.created ??
-    row?.paid_at ??
-    row?.completed_at;
+function rowGatewayFeeMicro5(row: any): number {
+  return centsToMicro5(row?.gateway_fee);
+}
 
+function rowPlatformFeeMicro5(row: any): number {
+  return centsToMicro5(row?.platform_fee);
+}
+
+function rowProcessingFeesMicro5(row: any): number {
+  return rowGatewayFeeMicro5(row) + rowPlatformFeeMicro5(row);
+}
+
+function extractRawMetricValue(metric: any): unknown {
+  if (metric === null || metric === undefined) return undefined;
+  if (typeof metric === "number" || typeof metric === "string") return metric;
+  if (typeof metric === "object") {
+    return (
+      metric.value ??
+      metric.amount ??
+      metric.total ??
+      metric.count ??
+      metric.current ??
+      metric.total_amount ??
+      metric.donation_amount
+    );
+  }
+  return undefined;
+}
+
+function extractDonorKey(donation: any, fallbackIndex?: number): string {
+  let donor = donation?.donor ?? donation?.user ?? null;
+  if (typeof donor === "string" && donor.trim().startsWith("{")) {
+    try {
+      donor = JSON.parse(donor);
+    } catch {
+      donor = null;
+    }
+  }
+
+  const donorId =
+    donor?.id ??
+    donor?.ID ??
+    donor?.user_id ??
+    donation?.donor_id ??
+    donation?.user_id;
+  const email =
+    donor?.email ??
+    donor?.user_email ??
+    donation?.donor_email ??
+    donation?.email;
+
+  if (donorId && String(donorId) !== "0") {
+    return `donor-${donorId}`;
+  }
+  if (email && String(email).trim()) {
+    return `email-${String(email).trim().toLowerCase()}`;
+  }
+  return `donation-${
+    donation?.id ??
+    donation?.uid ??
+    donation?.transaction_id ??
+    fallbackIndex ??
+    0
+  }`;
+}
+
+function parseRawDate(raw: unknown): Date | null {
   if (!raw) return null;
-
   const str = String(raw).trim();
   if (!str) return null;
 
@@ -198,6 +507,17 @@ function donationDate(row: any): Date | null {
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
   const date = new Date(normalized);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function donationDate(row: any): Date | null {
+  return parseRawDate(
+    row?.created_at ??
+      row?.date_created ??
+      row?.date ??
+      row?.created ??
+      row?.paid_at ??
+      row?.completed_at
+  );
 }
 
 function donationIsPaid(row: any) {
@@ -214,20 +534,24 @@ async function fetchAllCampaignDonations(
   baseDonationPath: string,
   campaignId: string,
   headers: Record<string, string>
-): Promise<any[]> {
+): Promise<{ rows: any[]; ok: boolean }> {
   const perPage = 200;
   const firstUrl = `${baseDonationPath}?page=1&per_page=${perPage}&campaign_id=${encodeURIComponent(
     campaignId
   )}&orderby=id&order=desc&include_summary=0`;
 
   const firstRes = await fetch(firstUrl, { headers, cache: "no-store" });
-  if (!firstRes.ok) return [];
+  if (!firstRes.ok) return { rows: [], ok: false };
 
   const firstJson: any = await firstRes.json().catch(() => null);
-  if (!firstJson) return [];
+  if (!firstJson) return { rows: [], ok: false };
 
   let allRows = rowsFromPayload(firstJson);
-  const meta = firstJson?.pagination ?? firstJson?.paginated ?? firstJson?.data ?? firstJson;
+  const meta =
+    firstJson?.pagination ??
+    firstJson?.paginated ??
+    firstJson?.data ??
+    firstJson;
   const total = Number(meta?.total ?? firstJson?.total ?? allRows.length);
   const totalPages = Math.max(
     1,
@@ -256,7 +580,7 @@ async function fetchAllCampaignDonations(
     }
   }
 
-  return allRows;
+  return { rows: allRows, ok: true };
 }
 
 export default function CampaignOverview({ id }: { id: string }) {
@@ -347,7 +671,6 @@ export default function CampaignOverview({ id }: { id: string }) {
 
       const qs = new URLSearchParams();
       if (mode === "all") {
-        // `all_dates=1` tells D1 to aggregate all-time metrics; `start_date` & `end_date` satisfy WP fallback
         qs.set("all_dates", "1");
         const today = new Date();
         const oneYearAgo = new Date(today);
@@ -368,7 +691,7 @@ export default function CampaignOverview({ id }: { id: string }) {
             queryString ? `?${queryString}` : ""
           }`;
 
-      // 1. Primary Request: D1 Batched Campaign Overview (returns overview + campaign + donations in 1 call)
+      // 1. Primary Request: D1 Batched Campaign Overview
       const overviewResponse = await fetch(overviewUrl, {
         headers,
         cache: "no-store",
@@ -388,10 +711,11 @@ export default function CampaignOverview({ id }: { id: string }) {
           overview: unwrappedOverview,
           campaign: unwrappedOverview.campaign as AnyRecord,
           donationRows: unwrappedOverview.donation_rows as any[],
+          hasDonationRows: true,
         };
       }
 
-      // 2. Automatic WordPress / Secondary Fallback (fetches campaign details + all donation pages in parallel)
+      // 2. Automatic WordPress / Secondary Fallback
       const campaignUrl = isAdmin
         ? `/api/admin/growfund/campaigns/${campaignId}`
         : `/api/dashboard/campaigns/${campaignId}`;
@@ -400,10 +724,10 @@ export default function CampaignOverview({ id }: { id: string }) {
         ? "/api/admin/growfund/donations/paginated"
         : "/api/dashboard/growfund/donations/paginated";
 
-      const [campaignResponse, fetchedDonations] = await Promise.all([
+      const [campaignResponse, donationFetch] = await Promise.all([
         fetch(campaignUrl, { headers, cache: "no-store" }),
         fetchAllCampaignDonations(donationBasePath, campaignId, headers).catch(
-          () => [] as any[]
+          () => ({ rows: [] as any[], ok: false })
         ),
       ]);
 
@@ -424,7 +748,8 @@ export default function CampaignOverview({ id }: { id: string }) {
       return {
         overview: unwrappedOverview ?? {},
         campaign: resolvedCampaign,
-        donationRows: fetchedDonations,
+        donationRows: donationFetch.rows,
+        hasDonationRows: donationFetch.ok,
       };
     },
     {
@@ -437,6 +762,7 @@ export default function CampaignOverview({ id }: { id: string }) {
   const data: AnyRecord = bundle?.overview ?? {};
   const campaign: AnyRecord = bundle?.campaign ?? {};
   const donationRows: any[] = bundle?.donationRows ?? [];
+  const hasDonationRows = Boolean(bundle?.hasDonationRows);
   const loading = isLoading;
   const error = swrError
     ? swrError instanceof Error
@@ -451,32 +777,26 @@ export default function CampaignOverview({ id }: { id: string }) {
   const metrics = data?.metrics ?? {};
 
   const metricNumber = (metric: any): number => {
-    if (metric === null || metric === undefined) return 0;
-    if (typeof metric === "number") {
-      return Number.isFinite(metric) ? metric : 0;
-    }
-    if (typeof metric === "string") {
-      const parsed = Number(metric.replace(/[^0-9.-]/g, ""));
-      return Number.isFinite(parsed) ? parsed : 0;
-    }
-    if (typeof metric === "object") {
-      const raw =
-        metric.value ??
-        metric.amount ??
-        metric.total ??
-        metric.count ??
-        metric.current ??
-        metric.total_amount ??
-        metric.donation_amount;
-
-      if (raw !== undefined && raw !== null) {
-        const parsed = Number(String(raw).replace(/[^0-9.-]/g, ""));
-        return Number.isFinite(parsed) ? parsed : 0;
-      }
-    }
-    return 0;
+    const raw = extractRawMetricValue(metric);
+    if (raw === undefined || raw === null) return 0;
+    const parsed =
+      typeof raw === "number"
+        ? raw
+        : Number(String(raw).replace(/[^0-9.-]/g, ""));
+    return Number.isFinite(parsed) ? parsed : 0;
   };
 
+  // All paid donations across the campaign (populates padded chart context days cleanly)
+  const allPaidDonations = useMemo(
+    () =>
+      donationRows.filter(
+        (donation: any) =>
+          donationIsPaid(donation) && Boolean(donationDate(donation))
+      ),
+    [donationRows]
+  );
+
+  // Paid donations strictly within the selected filter bounds (drives KPIs + Breakdown table)
   const paidDonationsForRange = useMemo(() => {
     const startBound = activeFilter.start
       ? new Date(`${activeFilter.start}T00:00:00`)
@@ -485,308 +805,389 @@ export default function CampaignOverview({ id }: { id: string }) {
       ? new Date(`${activeFilter.end}T23:59:59.999`)
       : null;
 
-    return donationRows.filter((donation: any) => {
-      if (!donationIsPaid(donation)) return false;
+    if (!startBound && !endBound) {
+      return allPaidDonations;
+    }
+
+    return allPaidDonations.filter((donation: any) => {
       const date = donationDate(donation);
       if (!date) return false;
       if (startBound && date < startBound) return false;
       if (endBound && date > endBound) return false;
       return true;
     });
-  }, [donationRows, activeFilter.start, activeFilter.end]);
+  }, [allPaidDonations, activeFilter.start, activeFilter.end]);
 
-  const fallbackGrossTotal = useMemo(
-    () =>
-      paidDonationsForRange.reduce(
-        (sum: number, d: any) => sum + donationAmount(d),
-        0
-      ),
-    [paidDonationsForRange]
-  );
+  // Period-wide combined totals in exact 10^-5 micro5 units (no rounding up)
+  const rangeTotals = useMemo(() => {
+    let amountsTotalMicro5 = 0;
+    let processingFeesMicro5 = 0;
+    const donorSet = new Set<string>();
 
-  const calculatedNetDonation = useMemo(
-    () =>
-      paidDonationsForRange.reduce(
-        (sum: number, d: any) => sum + donationNet(d),
-        0
-      ),
-    [paidDonationsForRange]
-  );
+    paidDonationsForRange.forEach((donation: any, idx: number) => {
+      amountsTotalMicro5 += rowAmountMicro5(donation);
+      processingFeesMicro5 += rowProcessingFeesMicro5(donation);
+      donorSet.add(extractDonorKey(donation, idx));
+    });
 
-  const fallbackUniqueDonors = useMemo(() => {
-    const set = new Set<string>();
-    for (const d of paidDonationsForRange) {
-      const donorId =
-        d?.donor?.id ?? d?.user?.id ?? d?.donor_id ?? d?.user_id;
-      const email = d?.donor?.email ?? d?.user?.email ?? d?.email;
-      const key =
-        donorId && String(donorId) !== "0"
-          ? `donor-${donorId}`
-          : email
-            ? `email-${String(email).trim().toLowerCase()}`
-            : `donation-${d?.id ?? d?.uid ?? d?.transaction_id}`;
-      set.add(key);
-    }
-    return set.size;
+    const netDonationMicro5 = Math.max(
+      0,
+      amountsTotalMicro5 - processingFeesMicro5
+    );
+
+    return {
+      grossDollars: micro5ToExactNumber(amountsTotalMicro5),
+      amountsTotalMicro5,
+      processingFeesMicro5,
+      netDonationMicro5,
+      uniqueDonors: donorSet.size,
+    };
   }, [paidDonationsForRange]);
 
-  const donations =
-    paidDonationsForRange.length ||
-    numberFrom(data, [
-      "donations",
-      "donation_count",
-      "total_donations",
-      "number_of_donations",
-      "contributions",
-      "contribution_count",
-    ]);
+  const donations = hasDonationRows
+    ? paidDonationsForRange.length
+    : numberFrom(data, [
+        "donations",
+        "donation_count",
+        "total_donations",
+        "number_of_donations",
+        "contributions",
+        "contribution_count",
+      ]);
 
-  const totalDonation =
-    metricNumber(metrics.total_donation) ||
-    numberFrom(data, [
-      "total_donation",
-      "total_donations_amount",
-      "gross_donation",
-      "gross_amount",
-      "raised_amount",
-      "fund_raised",
-      "total_raised",
-      "raised",
-      "amount_raised",
-    ]) ||
-    fallbackGrossTotal;
+  const totalDonation = hasDonationRows
+    ? rangeTotals.grossDollars
+    : metricNumber(metrics.total_donation) ||
+      numberFrom(data, [
+        "total_donation",
+        "total_donations_amount",
+        "gross_donation",
+        "gross_amount",
+        "raised_amount",
+        "fund_raised",
+        "total_raised",
+        "raised",
+        "amount_raised",
+      ]);
 
-  const netDonation =
-    donationRows.length > 0
-      ? calculatedNetDonation
-      : metricNumber(metrics.net_donation) ||
-        numberFrom(data, ["net_donation", "net_amount"]);
+  const netDonationMicro5 = hasDonationRows
+    ? rangeTotals.netDonationMicro5
+    : dollarsToMicro5(
+        extractRawMetricValue(metrics.net_donation) ??
+          findByKeys(data, [
+            "net_donation_exact",
+            "net_donation",
+            "net_amount",
+          ]) ??
+          0
+      );
 
-  const totalDonors =
-    metricNumber(metrics.total_donors) ||
-    numberFrom(data, [
-      "total_donors",
-      "donors",
-      "donor_count",
-      "unique_donors",
-      "contributors",
-      "number_of_contributors",
-    ]) ||
-    fallbackUniqueDonors;
+  const totalDonors = hasDonationRows
+    ? rangeTotals.uniqueDonors
+    : metricNumber(metrics.total_donors) ||
+      numberFrom(data, [
+        "total_donors",
+        "donors",
+        "donor_count",
+        "unique_donors",
+        "contributors",
+        "number_of_contributors",
+      ]);
 
-  const averageDonation =
-    metricNumber(metrics.average_donation) ||
-    numberFrom(data, ["average_donation", "avg_donation", "average_amount"]) ||
-    (donations > 0 ? totalDonation / donations : 0);
+  const averageDonation = hasDonationRows
+    ? donations > 0
+      ? totalDonation / donations
+      : 0
+    : metricNumber(metrics.average_donation) ||
+      numberFrom(data, ["average_donation", "avg_donation", "average_amount"]) ||
+      (donations > 0 ? totalDonation / donations : 0);
 
   const rangeStart =
     activeFilter.start || textFrom(data, ["start_date", "from_date"]);
   const rangeEnd =
     activeFilter.end || textFrom(data, ["end_date", "to_date"]);
 
-  const revenueBreakdown = useMemo(() => {
-    type RevenueGroup = {
-      date: string;
-      donors: Set<string>;
-      totalDonation: number;
-      netDonation: number;
-    };
-
-    const grouped = new Map<string, RevenueGroup>();
+  // Resolve exact period start & end so both the chart and Breakdown table share identical range anchors
+  const intervalRangeBounds = useMemo(() => {
     const today = new Date();
+    const todayYmd = formatDateParam(today);
 
-    const isYearly =
-      activeFilter.mode === "this_year" || activeFilter.mode === "last_year";
-    const isMonthly =
-      activeFilter.mode === "this_month" || activeFilter.mode === "last_month";
-    const useMonths = isYearly;
+    if (activeFilter.mode !== "all" && activeFilter.start && activeFilter.end) {
+      return { start: activeFilter.start, end: activeFilter.end };
+    }
 
-    const makeKey = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return useMonths ? `${year}-${month}` : `${year}-${month}-${day}`;
-    };
+    let earliestMs = Number.POSITIVE_INFINITY;
+    let latestMs = today.getTime();
 
-    const makeLabel = (date: Date) =>
-      date.toLocaleDateString(
-        "en-US",
-        useMonths
-          ? { month: "short", year: "numeric" }
-          : { month: "short", day: "numeric", year: "numeric" }
-      );
-
-    const addEmptyDate = (date: Date) => {
-      const key = makeKey(date);
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          date: makeLabel(date),
-          donors: new Set<string>(),
-          totalDonation: 0,
-          netDonation: 0,
-        });
-      }
-    };
-
-    if (isYearly) {
-      const year =
-        today.getFullYear() - (activeFilter.mode === "last_year" ? 1 : 0);
-      for (let month = 0; month < 12; month++) {
-        addEmptyDate(new Date(year, month, 1));
-      }
-    } else if (isMonthly) {
-      const offset = activeFilter.mode === "last_month" ? -1 : 0;
-      const start = new Date(today.getFullYear(), today.getMonth() + offset, 1);
-      const end = new Date(
-        today.getFullYear(),
-        today.getMonth() + offset + 1,
-        0
-      );
-      const cursor = new Date(start);
-      while (cursor <= end) {
-        addEmptyDate(cursor);
-        cursor.setDate(cursor.getDate() + 1);
-      }
-    } else if (activeFilter.start && activeFilter.end) {
-      const start = new Date(`${activeFilter.start}T00:00:00`);
-      const end = new Date(`${activeFilter.end}T00:00:00`);
-      if (
-        !Number.isNaN(start.getTime()) &&
-        !Number.isNaN(end.getTime()) &&
-        start <= end
-      ) {
-        const diffDays = Math.round(
-          (end.getTime() - start.getTime()) / 86_400_000
-        );
-        // Cap empty row generation to <= 370 days so huge custom spans stay snappy
-        if (diffDays <= 370) {
-          const cursor = new Date(start);
-          while (cursor <= end) {
-            addEmptyDate(cursor);
-            cursor.setDate(cursor.getDate() + 1);
-          }
-        }
+    for (const d of allPaidDonations) {
+      const dt = donationDate(d);
+      if (dt) {
+        const ms = dt.getTime();
+        if (ms < earliestMs) earliestMs = ms;
+        if (ms > latestMs) latestMs = ms;
       }
     }
 
-    for (const donation of paidDonationsForRange) {
-      const date = donationDate(donation);
-      if (!date) continue;
-
-      const key = makeKey(date);
-      if (!grouped.has(key)) {
-        addEmptyDate(date);
-      }
-
-      const current = grouped.get(key)!;
-
-      const donorId =
-        donation?.donor?.id ??
-        donation?.user?.id ??
-        donation?.donor_id ??
-        donation?.user_id;
-
-      const email =
-        donation?.donor?.email ?? donation?.user?.email ?? donation?.email;
-
-      const donorKey =
-        donorId && String(donorId) !== "0"
-          ? `donor-${donorId}`
-          : email
-            ? `email-${String(email).trim().toLowerCase()}`
-            : `donation-${
-                donation?.id ?? donation?.uid ?? donation?.transaction_id
-              }`;
-
-      current.donors.add(donorKey);
-      current.totalDonation += donationAmount(donation);
-      current.netDonation += donationNet(donation);
+    const rawCampaignStart =
+      campaign?.start_date ?? campaign?.created_at ?? campaign?.date_created;
+    const parsedCampaignStart = parseRawDate(rawCampaignStart);
+    if (
+      parsedCampaignStart &&
+      parsedCampaignStart.getTime() <= today.getTime() &&
+      parsedCampaignStart.getTime() < earliestMs
+    ) {
+      earliestMs = parsedCampaignStart.getTime();
     }
 
-    return Array.from(grouped.entries())
-      .sort(([a], [b]) => b.localeCompare(a))
-      .map(([, row]) => ({
-        date: row.date,
-        donors: row.donors.size,
-        totalDonation: row.totalDonation,
-        netDonation: row.netDonation,
-      }));
+    const fallbackStart = formatDateParam(new Date(today.getFullYear(), 0, 1));
+    const resolvedStart = Number.isFinite(earliestMs)
+      ? formatDateParam(new Date(earliestMs))
+      : textFrom(data, ["start_date", "from_date"]) || fallbackStart;
+    const resolvedEnd = formatDateParam(new Date(latestMs)) || todayYmd;
+
+    return resolvedStart <= resolvedEnd
+      ? { start: resolvedStart, end: resolvedEnd }
+      : { start: fallbackStart, end: todayYmd };
   }, [
-    paidDonationsForRange,
     activeFilter.mode,
     activeFilter.start,
     activeFilter.end,
+    allPaidDonations,
+    campaign,
+    data,
   ]);
 
+  // 1. Revenue for Period Chart (`padShortRanges: true` for 12-point curve on 1d / 7d)
   const revenueRows = useMemo(() => {
+    const buckets = buildIntervalBuckets(
+      intervalRangeBounds.start,
+      intervalRangeBounds.end,
+      { padShortRanges: true }
+    );
+    if (buckets.length === 0) return [];
+
+    if (hasDonationRows || allPaidDonations.length > 0) {
+      const totalsMicro5ByIdx = new Array<number>(buckets.length).fill(0);
+
+      for (const donation of allPaidDonations) {
+        const dt = donationDate(donation);
+        if (!dt) continue;
+        const ts = dt.getTime();
+        const idx = buckets.findIndex((b) => ts >= b.startMs && ts <= b.endMs);
+        if (idx !== -1) {
+          totalsMicro5ByIdx[idx] += rowAmountMicro5(donation);
+        }
+      }
+
+      return buckets.map((b, idx) => ({
+        date: b.label,
+        revenue: micro5ToExactNumber(totalsMicro5ByIdx[idx]),
+      }));
+    }
+
     const serverRows = Array.isArray(data?.revenue_chart_data)
       ? data.revenue_chart_data
       : [];
 
     if (serverRows.length > 0) {
+      const totalsMicro5ByIdx = new Array<number>(buckets.length).fill(0);
+      let parsedAny = false;
+
+      for (const row of serverRows) {
+        const dt = parseRawDate(row?.date);
+        if (!dt) continue;
+        parsedAny = true;
+        const ts = dt.getTime();
+        const idx = buckets.findIndex((b) => ts >= b.startMs && ts <= b.endMs);
+        if (idx !== -1) {
+          totalsMicro5ByIdx[idx] += dollarsToMicro5(row?.revenue ?? 0);
+        }
+      }
+
+      if (parsedAny) {
+        return buckets.map((b, idx) => ({
+          date: b.label,
+          revenue: micro5ToExactNumber(totalsMicro5ByIdx[idx]),
+        }));
+      }
+
       return serverRows.map((row: any) => ({
         date: String(row?.date ?? ""),
         revenue: Number(row?.revenue ?? 0) || 0,
       }));
     }
 
-    // Fallback synthesis if WP `/overview` returned no chart points while D1 donations loaded
-    if (revenueBreakdown.length > 0) {
-      return [...revenueBreakdown].reverse().map((row) => ({
-        date: row.date,
-        revenue: Math.round(row.totalDonation * 100) / 100,
+    return buckets.map((b) => ({ date: b.label, revenue: 0 }));
+  }, [
+    intervalRangeBounds.start,
+    intervalRangeBounds.end,
+    hasDonationRows,
+    allPaidDonations,
+    data,
+  ]);
+
+  // 2. Revenue Breakdown Table:
+  // Sums `amounts_total` and `processing_fees = gateway_fee + platform_fee` in exact 10^-5 units,
+  // then computes `net_donation = max(0, amounts_total - processing_fees)` with zero rounding up.
+  const revenueBreakdown: BreakdownRow[] = useMemo(() => {
+    const buckets = buildIntervalBuckets(
+      intervalRangeBounds.start,
+      intervalRangeBounds.end,
+      { padShortRanges: false }
+    );
+    if (buckets.length === 0) return [];
+
+    if (hasDonationRows || paidDonationsForRange.length > 0) {
+      const groups = buckets.map((b) => ({
+        date: b.label,
+        donors: new Set<string>(),
+        amountsTotalMicro5: 0,
+        processingFeesMicro5: 0,
+      }));
+
+      paidDonationsForRange.forEach((donation: any, dIdx: number) => {
+        const dt = donationDate(donation);
+        if (!dt) return;
+        const ts = dt.getTime();
+        const idx = buckets.findIndex((b) => ts >= b.startMs && ts <= b.endMs);
+        if (idx === -1) return;
+
+        const target = groups[idx];
+        target.donors.add(extractDonorKey(donation, dIdx));
+        target.amountsTotalMicro5 += rowAmountMicro5(donation);
+        target.processingFeesMicro5 += rowProcessingFeesMicro5(donation);
+      });
+
+      return [...groups].reverse().map((g) => {
+        const netMicro5 = Math.max(
+          0,
+          g.amountsTotalMicro5 - g.processingFeesMicro5
+        );
+        return {
+          date: g.date,
+          donors: g.donors.size,
+          totalDonation: micro5ToExactNumber(g.amountsTotalMicro5),
+          processingFeesMicro5: g.processingFeesMicro5,
+          netDonationMicro5: netMicro5,
+        };
+      });
+    }
+
+    // Server pre-aggregated `revenue_breakdown` if present without raw rows
+    if (
+      Array.isArray(data?.revenue_breakdown) &&
+      data.revenue_breakdown.length > 0
+    ) {
+      return data.revenue_breakdown.map((row: any) => ({
+        date: String(row?.date ?? ""),
+        donors: Number(row?.donors ?? 0) || 0,
+        totalDonation: Number(row?.total_donation ?? 0) || 0,
+        processingFeesMicro5: dollarsToMicro5(row?.processing_fees ?? 0),
+        netDonationMicro5: dollarsToMicro5(
+          row?.net_donation_exact ?? row?.net_donation ?? 0
+        ),
       }));
     }
 
+    // Pure WordPress `/overview` fallback when individual donation rows are unavailable
+    const serverRows = Array.isArray(data?.revenue_chart_data)
+      ? data.revenue_chart_data
+      : [];
+
+    if (serverRows.length > 0) {
+      const totalsMicro5ByIdx = new Array<number>(buckets.length).fill(0);
+      let parsedAny = false;
+
+      for (const row of serverRows) {
+        const dt = parseRawDate(row?.date);
+        if (!dt) continue;
+        parsedAny = true;
+        const ts = dt.getTime();
+        const idx = buckets.findIndex((b) => ts >= b.startMs && ts <= b.endMs);
+        if (idx !== -1) {
+          totalsMicro5ByIdx[idx] += dollarsToMicro5(row?.revenue ?? 0);
+        }
+      }
+
+      if (parsedAny) {
+        return buckets
+          .map((b, idx) => {
+            const grossMicro5 = totalsMicro5ByIdx[idx];
+            return {
+              date: b.label,
+              donors: 0,
+              totalDonation: micro5ToExactNumber(grossMicro5),
+              processingFeesMicro5: 0,
+              netDonationMicro5: grossMicro5,
+            };
+          })
+          .reverse();
+      }
+    }
+
     return [];
-  }, [data, revenueBreakdown]);
+  }, [
+    intervalRangeBounds.start,
+    intervalRangeBounds.end,
+    hasDonationRows,
+    paidDonationsForRange,
+    data,
+  ]);
 
   const revenueChartOptions = useMemo(
     () => ({
       chart: {
+        fontFamily: "inherit",
+        foreColor: "#9ca3af",
         toolbar: { show: false },
         zoom: { enabled: false },
-        fontFamily: "inherit",
       },
-      colors: ["#2e9b62"],
       stroke: {
-        curve: "straight" as const,
-        width: 3,
+        width: 4,
+        curve: "smooth" as const,
       },
       dataLabels: {
         enabled: false,
       },
-      markers: {
-        size: 3,
-        strokeWidth: 0,
-        hover: {
-          size: 6,
-        },
-      },
-      grid: {
-        borderColor: "rgba(0,0,0,.08)",
-        strokeDashArray: 0,
-      },
       xaxis: {
+        type: "category" as const,
         categories: revenueRows.map((row: { date: string }) => row.date),
-        labels: {
-          rotate: 0,
-          trim: true,
-          hideOverlappingLabels: true,
+        axisBorder: { show: false },
+        axisTicks: { show: false },
+      },
+      fill: {
+        type: "gradient",
+        gradient: {
+          shade: "light",
+          type: "vertical",
+          opacityFrom: 0.4,
+          opacityTo: 0.05,
+          stops: [0, 100],
         },
+      },
+      colors: ["#01A14B"],
+      markers: {
+        size: 5,
+        strokeColors: "#fff",
+        strokeWidth: 2,
+        hover: { size: 7 },
       },
       yaxis: {
         min: 0,
         forceNiceScale: true,
         labels: {
-          formatter: (value: number) =>
-            Number.isInteger(value) ? value.toString() : value.toFixed(0),
+          formatter: (value: number) => formatMoney(value, currency),
         },
       },
+      grid: {
+        borderColor: "#f3f4f6",
+        strokeDashArray: 4,
+        yaxis: { lines: { show: true } },
+      },
       tooltip: {
+        theme: "light",
         y: {
-          formatter: (value: number) =>
-            `Revenue: ${formatMoney(value, currency)}`,
+          formatter: (value: number) => formatMoney(value, currency),
         },
       },
       legend: {
@@ -814,7 +1215,7 @@ export default function CampaignOverview({ id }: { id: string }) {
     ],
     [
       "Net Donation",
-      formatMoney(netDonation, currency),
+      formatMicro5(netDonationMicro5, currency),
       "solar:hand-money-line-duotone",
     ],
     [
@@ -907,7 +1308,7 @@ export default function CampaignOverview({ id }: { id: string }) {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-darklink">{label}</p>
-                <h4 className="mt-2 text-2xl font-semibold">
+                <h4 className="mt-2 text-2xl font-semibold tabular-nums">
                   {loading ? "…" : value}
                 </h4>
               </div>
@@ -930,15 +1331,16 @@ export default function CampaignOverview({ id }: { id: string }) {
           />
         </div>
 
-        <div className="mt-5">
+        <div className="mt-5 -ml-2">
           {loading ? (
             <div className="flex h-[330px] items-center justify-center text-darklink">
               Loading revenue data...
             </div>
           ) : revenueRows.length > 0 ? (
             <Chart
-              type="line"
+              type="area"
               height={330}
+              width="100%"
               series={revenueChartSeries}
               options={revenueChartOptions as any}
             />
@@ -996,7 +1398,7 @@ export default function CampaignOverview({ id }: { id: string }) {
                   </td>
                 </tr>
               ) : (
-                revenueBreakdown.map((row, index: number) => (
+                revenueBreakdown.map((row: BreakdownRow, index: number) => (
                   <tr
                     key={`${row.date}-${index}`}
                     className={
@@ -1004,14 +1406,14 @@ export default function CampaignOverview({ id }: { id: string }) {
                     }
                   >
                     <td className="px-3 py-5">{row.date}</td>
-                    <td className="px-3 py-5">
+                    <td className="px-3 py-5 tabular-nums">
                       {row.donors.toLocaleString()}
                     </td>
-                    <td className="px-3 py-5">
+                    <td className="px-3 py-5 tabular-nums">
                       {formatMoney(row.totalDonation, currency)}
                     </td>
-                    <td className="px-3 py-5">
-                      {formatMoney(row.netDonation, currency)}
+                    <td className="px-3 py-5 font-medium tabular-nums text-success">
+                      {formatMicro5(row.netDonationMicro5, currency)}
                     </td>
                   </tr>
                 ))

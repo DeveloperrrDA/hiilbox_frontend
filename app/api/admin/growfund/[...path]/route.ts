@@ -115,69 +115,291 @@ function isPaidDonationRow(row: any): boolean {
     : PAID_DONATION_STATUSES.has(rawStatus);
 }
 
-function buildRevenueChartSeries(
-  paidRows: { ymd: string; amount: number }[],
+// Set to `true` only if your D1 sync script stores raw integer cents in `donations.amount`
+const D1_AMOUNT_IS_CENTS = false;
+
+interface ServerIntervalBucket {
+  label: string;
+  startKey: string;
+  endKey: string;
+}
+
+interface ServerPaidItem {
+  ymd: string;
+  donorKey: string;
+  amountMicro5: number;
+  gatewayFeeMicro5: number;
+  platformFeeMicro5: number;
+}
+
+function decimalToScaledInt(value: unknown, decimals: number): number {
+  if (value === null || value === undefined || value === "") return 0;
+
+  let str: string;
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(/^[-+]/, "");
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      str = trimmed;
+    } else {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n === 0) return 0;
+      const abs = Math.abs(n);
+      const plain = String(abs);
+      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+    }
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return 0;
+    const abs = Math.abs(n);
+    const plain = String(abs);
+    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+  }
+
+  const [wholePart = "0", fracPart = ""] = str.split(".");
+  const scaledFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
+  return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
+}
+
+function toAmountMicro5(rawAmount: unknown): number {
+  return decimalToScaledInt(rawAmount, D1_AMOUNT_IS_CENTS ? 3 : 5);
+}
+
+function toFeeMicro5(rawFee: unknown): number {
+  return decimalToScaledInt(rawFee, 3);
+}
+
+function micro5ToFixed5String(micro5: number): string {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return `${whole}.${frac}`;
+}
+
+function micro5ToExactNumber(micro5: number): number {
+  return Number(micro5ToFixed5String(micro5));
+}
+
+function buildServerIntervalBuckets(
   startYmd: string,
-  endYmd: string
-): { date: string; revenue: number }[] {
+  endYmd: string,
+  padShortRanges: boolean
+): ServerIntervalBucket[] {
   const [sy, sm, sd] = startYmd.split("-").map(Number);
   const [ey, em, ed] = endYmd.split("-").map(Number);
-  const startUtc = new Date(Date.UTC(sy, sm - 1, sd));
-  const endUtc = new Date(Date.UTC(ey, em - 1, ed));
+  const start = new Date(Date.UTC(sy, sm - 1, sd));
+  const end = new Date(Date.UTC(ey, em - 1, ed));
 
-  if (Number.isNaN(startUtc.getTime()) || Number.isNaN(endUtc.getTime()) || startUtc > endUtc) {
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime()) ||
+    start > end
+  ) {
     return [];
   }
 
-  const diffDays = Math.round((endUtc.getTime() - startUtc.getTime()) / 86_400_000);
-  const useMonthly = diffDays > 92;
-  const spansMultipleYears = sy !== ey;
+  const diffDays = Math.round((end.getTime() - start.getTime()) / 86_400_000);
+  const actualStart = new Date(start);
+  const actualEnd = new Date(end);
 
-  const totals = new Map<string, number>();
-  for (const item of paidRows) {
-    const key = useMonthly ? item.ymd.slice(0, 7) : item.ymd;
-    totals.set(key, (totals.get(key) || 0) + item.amount);
+  if (padShortRanges) {
+    if (diffDays === 0) {
+      actualStart.setUTCDate(start.getUTCDate() - 5);
+      actualEnd.setUTCDate(start.getUTCDate() + 6);
+    } else if (diffDays > 0 && diffDays <= 12) {
+      const pad = 12 - diffDays;
+      const padStart = Math.floor(pad / 2);
+      const padEnd = pad - padStart;
+      actualStart.setUTCDate(start.getUTCDate() - padStart);
+      actualEnd.setUTCDate(end.getUTCDate() + padEnd);
+    }
   }
 
-  const series: { date: string; revenue: number }[] = [];
+  const adjustedDiff = Math.round(
+    (actualEnd.getTime() - actualStart.getTime()) / 86_400_000
+  );
+  const floorYmd = actualStart.toISOString().slice(0, 10);
+  const ceilYmd = actualEnd.toISOString().slice(0, 10);
+  const sameYear = actualStart.getUTCFullYear() === actualEnd.getUTCFullYear();
+  const buckets: ServerIntervalBucket[] = [];
 
-  if (useMonthly) {
-    const cursor = new Date(Date.UTC(sy, sm - 1, 1));
-    const limit = new Date(Date.UTC(ey, em - 1, 1));
-    while (cursor <= limit) {
-      const y = cursor.getUTCFullYear();
-      const m = String(cursor.getUTCMonth() + 1).padStart(2, "0");
-      const key = `${y}-${m}`;
-      const label = cursor.toLocaleDateString("en-US", {
+  const fmtShort = (dt: Date) =>
+    dt.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+
+  if (adjustedDiff <= 12) {
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setUTCDate(d.getUTCDate() + 1)
+    ) {
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString(
+        "en-US",
+        !padShortRanges && adjustedDiff === 0
+          ? { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }
+          : sameYear
+            ? { month: "short", day: "numeric", timeZone: "UTC" }
+            : { month: "short", day: "numeric", year: "2-digit", timeZone: "UTC" }
+      );
+      buckets.push({ label, startKey: key, endKey: key });
+    }
+  } else if (adjustedDiff <= 95) {
+    const chunkSize = Math.ceil(adjustedDiff / 12);
+    const compactSameMonth = adjustedDiff <= 35;
+
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setUTCDate(d.getUTCDate() + chunkSize)
+    ) {
+      const chunkEnd = new Date(d);
+      chunkEnd.setUTCDate(chunkEnd.getUTCDate() + chunkSize - 1);
+      if (chunkEnd > actualEnd) chunkEnd.setTime(actualEnd.getTime());
+
+      const l1 = fmtShort(d);
+      const l2 = fmtShort(chunkEnd);
+      let lbl = l1;
+      if (l1 !== l2) {
+        const m1 = l1.split(" ")[0];
+        const m2 = l2.split(" ")[0];
+        lbl =
+          compactSameMonth && m1 === m2
+            ? `${l1} - ${l2.split(" ")[1]}`
+            : `${l1} - ${l2}`;
+      }
+
+      buckets.push({
+        label: lbl,
+        startKey: d.toISOString().slice(0, 10),
+        endKey: chunkEnd.toISOString().slice(0, 10),
+      });
+    }
+  } else if (adjustedDiff <= 366) {
+    let current = new Date(
+      Date.UTC(actualStart.getUTCFullYear(), actualStart.getUTCMonth(), 1)
+    );
+    while (current <= actualEnd) {
+      const lbl = current.toLocaleDateString("en-US", {
         month: "short",
         year: "numeric",
         timeZone: "UTC",
       });
-      series.push({
-        date: label,
-        revenue: Math.round((totals.get(key) || 0) * 100) / 100,
+      const monthEnd = new Date(
+        Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 0)
+      );
+      const sKey = current.toISOString().slice(0, 10);
+      const eKey = monthEnd.toISOString().slice(0, 10);
+      buckets.push({
+        label: lbl,
+        startKey: sKey < floorYmd ? floorYmd : sKey,
+        endKey: eKey > ceilYmd ? ceilYmd : eKey,
       });
-      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+      current = new Date(
+        Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1)
+      );
     }
   } else {
-    const cursor = new Date(startUtc);
-    while (cursor <= endUtc) {
-      const key = cursor.toISOString().slice(0, 10);
-      const label = cursor.toLocaleDateString(
-        "en-US",
-        spansMultipleYears
-          ? { month: "short", day: "numeric", year: "2-digit", timeZone: "UTC" }
-          : { month: "short", day: "numeric", timeZone: "UTC" }
-      );
-      series.push({
-        date: label,
-        revenue: Math.round((totals.get(key) || 0) * 100) / 100,
+    let y = actualStart.getUTCFullYear();
+    let q = Math.floor(actualStart.getUTCMonth() / 3) + 1;
+    const endY = actualEnd.getUTCFullYear();
+    const endQ = Math.floor(actualEnd.getUTCMonth() / 3) + 1;
+
+    while (y < endY || (y === endY && q <= endQ)) {
+      const qStart = new Date(Date.UTC(y, (q - 1) * 3, 1))
+        .toISOString()
+        .slice(0, 10);
+      const qEnd = new Date(Date.UTC(y, q * 3, 0)).toISOString().slice(0, 10);
+      buckets.push({
+        label: `Q${q} ${y}`,
+        startKey: qStart < floorYmd ? floorYmd : qStart,
+        endKey: qEnd > ceilYmd ? ceilYmd : qEnd,
       });
-      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      q += 1;
+      if (q > 4) {
+        q = 1;
+        y += 1;
+      }
     }
   }
 
-  return series;
+  return buckets;
+}
+
+function buildRevenueChartSeries(
+  allPaidItems: ServerPaidItem[],
+  startYmd: string,
+  endYmd: string
+): { date: string; revenue: number }[] {
+  const buckets = buildServerIntervalBuckets(startYmd, endYmd, true);
+  if (buckets.length === 0) return [];
+
+  const totalsMicro5 = new Array<number>(buckets.length).fill(0);
+  for (const item of allPaidItems) {
+    const idx = buckets.findIndex(
+      (b) => item.ymd >= b.startKey && item.ymd <= b.endKey
+    );
+    if (idx !== -1) {
+      totalsMicro5[idx] += item.amountMicro5;
+    }
+  }
+
+  return buckets.map((b, idx) => ({
+    date: b.label,
+    revenue: micro5ToExactNumber(totalsMicro5[idx]),
+  }));
+}
+
+function buildRevenueBreakdownRows(
+  rangePaidItems: ServerPaidItem[],
+  startYmd: string,
+  endYmd: string
+) {
+  const buckets = buildServerIntervalBuckets(startYmd, endYmd, false);
+  if (buckets.length === 0) return [];
+
+  const groups = buckets.map((b) => ({
+    date: b.label,
+    donors: new Set<string>(),
+    amountsTotalMicro5: 0,
+    gatewayFeeTotalMicro5: 0,
+    platformFeeTotalMicro5: 0,
+  }));
+
+  for (const item of rangePaidItems) {
+    const idx = buckets.findIndex(
+      (b) => item.ymd >= b.startKey && item.ymd <= b.endKey
+    );
+    if (idx === -1) continue;
+
+    const g = groups[idx];
+    g.donors.add(item.donorKey);
+    g.amountsTotalMicro5 += item.amountMicro5;
+    g.gatewayFeeTotalMicro5 += item.gatewayFeeMicro5;
+    g.platformFeeTotalMicro5 += item.platformFeeMicro5;
+  }
+
+  return [...groups].reverse().map((g) => {
+    const processingFeesMicro5 =
+      g.gatewayFeeTotalMicro5 + g.platformFeeTotalMicro5;
+    const netDonationMicro5 = Math.max(
+      0,
+      g.amountsTotalMicro5 - processingFeesMicro5
+    );
+    return {
+      date: g.date,
+      donors: g.donors.size,
+      total_donation: micro5ToExactNumber(g.amountsTotalMicro5),
+      gateway_fee: micro5ToExactNumber(g.gatewayFeeTotalMicro5),
+      platform_fee: micro5ToExactNumber(g.platformFeeTotalMicro5),
+      processing_fees: micro5ToExactNumber(processingFeesMicro5),
+      net_donation: micro5ToExactNumber(netDonationMicro5),
+      net_donation_exact: micro5ToFixed5String(netDonationMicro5),
+    };
+  });
 }
 
 async function getEdgeEnv(): Promise<{ db: any; kv: KVNamespace | null }> {
@@ -483,7 +705,7 @@ async function proxy(
             .prepare(`
               SELECT
                 id, uid, transaction_id, campaign_id, donor_id, donor,
-                amount, processing_fee, gateway_fee, platform_fee, tip_amount,
+                amount, gateway_fee, platform_fee, tip_amount,
                 status, payment_status, payment_method, is_anonymous, is_manual,
                 created_at
               FROM donations
@@ -496,7 +718,6 @@ async function proxy(
 
         const campaignRow = campaignRes?.results?.[0];
 
-        // If the campaign exists in D1, serve the complete overview + campaign + donations in 1 response
         if (campaignRow) {
           const hydratedCampaign = {
             ...campaignRow,
@@ -511,74 +732,132 @@ async function proxy(
             is_ended: Boolean(campaignRow.is_ended),
           };
 
-          const hydratedDonations = (donationsRes?.results || []).map((row: any) => ({
-            ...row,
-            donor: safeParse(row.donor),
-            payment_method: safeParse(row.payment_method),
-            is_anonymous: Boolean(row.is_anonymous),
-            is_manual: Boolean(row.is_manual),
-          }));
+          const filterStart =
+            !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedStart)
+              ? requestedStart
+              : "";
+          const filterEnd =
+            !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedEnd)
+              ? requestedEnd
+              : "";
 
-          const filterStart = !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedStart) ? requestedStart : "";
-          const filterEnd = !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedEnd) ? requestedEnd : "";
-
-          let grossTotal = 0;
-          let netTotal = 0;
+          let amountsTotalMicro5 = 0;
+          let gatewayFeeTotalMicro5 = 0;
+          let platformFeeTotalMicro5 = 0;
           let paidCount = 0;
           let earliestPaidYmd: string | null = null;
           const uniqueDonors = new Set<string>();
-          const paidChartItems: { ymd: string; amount: number }[] = [];
+          const allPaidItems: ServerPaidItem[] = [];
+          const rangePaidItems: ServerPaidItem[] = [];
 
-          for (const d of hydratedDonations) {
-            if (!isPaidDonationRow(d)) continue;
-            const ymd = extractYmd(d.created_at);
-            if (!ymd) continue;
+          const hydratedDonations = (donationsRes?.results || []).map(
+            (row: any, idx: number) => {
+              const parsedDonor = safeParse(row.donor);
+              const amountMicro5 = toAmountMicro5(row.amount);
+              const gatewayFeeMicro5 = toFeeMicro5(row.gateway_fee);
+              const platformFeeMicro5 = toFeeMicro5(row.platform_fee);
+              const processingFeesMicro5 = gatewayFeeMicro5 + platformFeeMicro5;
+              const rowNetMicro5 = Math.max(
+                0,
+                amountMicro5 - processingFeesMicro5
+              );
 
-            if (filterStart && ymd < filterStart) continue;
-            if (filterEnd && ymd > filterEnd) continue;
+              if (isPaidDonationRow(row)) {
+                const ymd = extractYmd(row.created_at);
+                if (ymd) {
+                  const dId = parsedDonor?.id ?? row.donor_id;
+                  const dEmail = parsedDonor?.email ?? parsedDonor?.user_email;
+                  const donorKey =
+                    dId && String(dId) !== "0"
+                      ? `donor-${dId}`
+                      : dEmail
+                        ? `email-${String(dEmail).trim().toLowerCase()}`
+                        : `donation-${row.id ?? row.uid ?? idx}`;
 
-            const amt = Number(d.amount ?? 0) || 0;
-            const gwFee = Math.abs(Number(d.gateway_fee ?? d.processing_fee ?? 0) || 0) / 100;
-            const pfFee = Math.abs(Number(d.platform_fee ?? 0) || 0) / 100;
-            const net = Math.max(0, amt - gwFee - pfFee);
+                  const paidItem: ServerPaidItem = {
+                    ymd,
+                    donorKey,
+                    amountMicro5,
+                    gatewayFeeMicro5,
+                    platformFeeMicro5,
+                  };
 
-            grossTotal += amt;
-            netTotal += net;
-            paidCount += 1;
+                  allPaidItems.push(paidItem);
+                  if (!earliestPaidYmd || ymd < earliestPaidYmd) {
+                    earliestPaidYmd = ymd;
+                  }
 
-            if (!earliestPaidYmd || ymd < earliestPaidYmd) {
-              earliestPaidYmd = ymd;
+                  if (
+                    (!filterStart || ymd >= filterStart) &&
+                    (!filterEnd || ymd <= filterEnd)
+                  ) {
+                    amountsTotalMicro5 += amountMicro5;
+                    gatewayFeeTotalMicro5 += gatewayFeeMicro5;
+                    platformFeeTotalMicro5 += platformFeeMicro5;
+                    paidCount += 1;
+                    uniqueDonors.add(donorKey);
+                    rangePaidItems.push(paidItem);
+                  }
+                }
+              }
+
+              // Preserve raw unrounded `gateway_fee`, `platform_fee`, and `tip_amount` from D1
+              return {
+                ...row,
+                amount: micro5ToExactNumber(amountMicro5),
+                gateway_fee: row.gateway_fee ?? 0,
+                platform_fee: row.platform_fee ?? 0,
+                tip_amount: row.tip_amount ?? 0,
+                processing_fees: micro5ToExactNumber(processingFeesMicro5),
+                net_amount: micro5ToExactNumber(rowNetMicro5),
+                donor: parsedDonor,
+                payment_method: safeParse(row.payment_method),
+                is_anonymous: Boolean(row.is_anonymous),
+                is_manual: Boolean(row.is_manual),
+              };
             }
-
-            const dId = d?.donor?.id ?? d?.donor_id;
-            const dEmail = d?.donor?.email ?? d?.donor?.user_email;
-            const donorKey =
-              dId && String(dId) !== "0"
-                ? `donor-${dId}`
-                : dEmail
-                  ? `email-${String(dEmail).trim().toLowerCase()}`
-                  : `donation-${d.id ?? d.uid ?? paidCount}`;
-            uniqueDonors.add(donorKey);
-
-            paidChartItems.push({ ymd, amount: amt });
-          }
+          );
 
           const todayYmd = new Date().toISOString().slice(0, 10);
           const campaignStartYmd = extractYmd(campaignRow.start_date);
           const defaultYearStartYmd = `${new Date().getUTCFullYear()}-01-01`;
 
-          const chartStart =
+          const effectiveStart =
             filterStart ||
             earliestPaidYmd ||
-            (campaignStartYmd && campaignStartYmd <= todayYmd ? campaignStartYmd : defaultYearStartYmd);
-          const chartEnd = filterEnd || todayYmd;
+            (campaignStartYmd && campaignStartYmd <= todayYmd
+              ? campaignStartYmd
+              : defaultYearStartYmd);
+          const effectiveEnd = filterEnd || todayYmd;
 
-          const revenueChartData = buildRevenueChartSeries(paidChartItems, chartStart, chartEnd);
+          const processingFeesTotalMicro5 =
+            gatewayFeeTotalMicro5 + platformFeeTotalMicro5;
+          const netDonationTotalMicro5 = Math.max(
+            0,
+            amountsTotalMicro5 - processingFeesTotalMicro5
+          );
 
-          const roundedGross = Math.round(grossTotal * 100) / 100;
-          const roundedNet = Math.round(netTotal * 100) / 100;
-          const roundedAvg =
-            paidCount > 0 ? Math.round((grossTotal / paidCount) * 100) / 100 : 0;
+          const totalDonation = micro5ToExactNumber(amountsTotalMicro5);
+          const gatewayFeeTotal = micro5ToExactNumber(gatewayFeeTotalMicro5);
+          const platformFeeTotal = micro5ToExactNumber(platformFeeTotalMicro5);
+          const processingFeesTotal = micro5ToExactNumber(
+            processingFeesTotalMicro5
+          );
+          const netDonation = micro5ToExactNumber(netDonationTotalMicro5);
+          const netDonationExact = micro5ToFixed5String(netDonationTotalMicro5);
+          const averageDonation =
+            paidCount > 0 ? totalDonation / paidCount : 0;
+
+          const revenueChartData = buildRevenueChartSeries(
+            allPaidItems,
+            effectiveStart,
+            effectiveEnd
+          );
+          const revenueBreakdown = buildRevenueBreakdownRows(
+            rangePaidItems,
+            effectiveStart,
+            effectiveEnd
+          );
 
           return NextResponse.json(
             {
@@ -586,23 +865,31 @@ async function proxy(
               data: {
                 campaign_id: campaignId,
                 currency: "USD",
-                start_date: filterStart || chartStart,
-                end_date: filterEnd || chartEnd,
+                start_date: filterStart || effectiveStart,
+                end_date: filterEnd || effectiveEnd,
                 donations: paidCount,
                 donation_count: paidCount,
                 total_donations: paidCount,
-                total_donation: roundedGross,
-                net_donation: roundedNet,
-                average_donation: roundedAvg,
+                total_donation: totalDonation,
+                gateway_fee: gatewayFeeTotal,
+                platform_fee: platformFeeTotal,
+                processing_fees: processingFeesTotal,
+                net_donation: netDonation,
+                net_donation_exact: netDonationExact,
+                average_donation: averageDonation,
                 total_donors: uniqueDonors.size,
                 metrics: {
-                  total_donation: roundedGross,
-                  net_donation: roundedNet,
-                  average_donation: roundedAvg,
+                  total_donation: totalDonation,
+                  gateway_fee: gatewayFeeTotal,
+                  platform_fee: platformFeeTotal,
+                  processing_fees: processingFeesTotal,
+                  net_donation: netDonationExact,
+                  average_donation: averageDonation,
                   total_donors: uniqueDonors.size,
                   total_donations: paidCount,
                 },
                 revenue_chart_data: revenueChartData,
+                revenue_breakdown: revenueBreakdown,
                 campaign: hydratedCampaign,
                 donation_rows: hydratedDonations,
               },

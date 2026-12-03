@@ -116,11 +116,16 @@ function paymentMethodLabel(value: any) {
 }
 
 function statusOf(row: any) {
-  return String(
-    row?.payment_status ?? row?.status ?? row?.donation_status ?? "unknown"
-  )
+  const rawStatus = String(row?.status ?? row?.donation_status ?? "")
     .trim()
     .toLowerCase();
+  if (rawStatus === "trash" || rawStatus === "trashed") {
+    return "trashed";
+  }
+  const paymentStatus = String(row?.payment_status ?? "")
+    .trim()
+    .toLowerCase();
+  return rawStatus || paymentStatus || "unknown";
 }
 
 function badgeVariant(
@@ -154,6 +159,77 @@ function badgeVariant(
     return "lightWarning";
   }
   return "lightPrimary";
+}
+
+/* -------------------------------------------------------------------------- */
+/*       5-Decimal Exact Financial Helpers (10^-5 Units, No Rounding Up)      */
+/* -------------------------------------------------------------------------- */
+
+function decimalToScaledInt(value: unknown, decimals: number): number {
+  if (value === null || value === undefined || value === "") return 0;
+
+  let str: string;
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(/^[-+]/, "");
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      str = trimmed;
+    } else {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n === 0) return 0;
+      str = Math.abs(n).toFixed(9);
+    }
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return 0;
+    str = Math.abs(n).toFixed(9);
+  }
+
+  const [wholePart = "0", fracPart = ""] = str.split(".");
+  const scaledFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
+  return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
+}
+
+function dollarsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 5);
+}
+
+function centsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 3);
+}
+
+function getCurrencyPrefix(rawCurrency?: string): string {
+  const trimmed = String(rawCurrency ?? "$").trim();
+  if (
+    !trimmed ||
+    trimmed === "$" ||
+    trimmed.toUpperCase() === "USD" ||
+    trimmed.toUpperCase() === "US$"
+  ) {
+    return "$";
+  }
+  if (/^[A-Z]{3}$/i.test(trimmed)) {
+    try {
+      const parts = new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: trimmed.toUpperCase(),
+      }).formatToParts(0);
+      const sym = parts.find((p) => p.type === "currency")?.value;
+      if (sym) {
+        return /^[A-Z]{2,3}$/i.test(sym) ? `${sym} ` : sym;
+      }
+    } catch {
+      return `${trimmed.toUpperCase()} `;
+    }
+  }
+  return trimmed;
+}
+
+function formatMicro5(micro5: number, rawCurrency?: string): string {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return `${getCurrencyPrefix(rawCurrency)}${whole.toLocaleString("en-US")}.${frac}`;
 }
 
 function activityTitle(activity: any) {
@@ -293,7 +369,6 @@ export default function AdminDonationDetail({ donationId }: Props) {
         : "");
 
   const status = statusOf(donation);
-  const amount = donation?.amount ?? donation?.donation_amount ?? donation?.total;
   const rawCurrency = String(
     donation?.currency_code ??
       donation?.currency ??
@@ -392,7 +467,9 @@ export default function AdminDonationDetail({ donationId }: Props) {
   const isAnonymous = isTruthyFlag(donation?.is_anonymous);
 
   const combinedDonorName = [donorObj?.first_name, donorObj?.last_name]
-    .map((part) => (part !== null && part !== undefined ? String(part).trim() : ""))
+    .map((part) =>
+      part !== null && part !== undefined ? String(part).trim() : ""
+    )
     .filter(Boolean)
     .join(" ");
 
@@ -450,7 +527,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
   );
 
   // =========================================================================
-  // PAYMENT & TIMELINE FIELDS
+  // PAYMENT & TIMELINE FIELDS (5-Decimal Exact, No Rounding Up)
   // =========================================================================
   const paymentMethod = paymentMethodLabel(
     donation?.transaction?.payment_method ??
@@ -469,16 +546,21 @@ export default function AdminDonationDetail({ donationId }: Props) {
       donation?.currency ??
       "—"
   ).toUpperCase();
-  const gatewayFeeRaw = Number(
-    donation?.gateway_fee ??
-      donation?.payment_gateway_fee ??
-      donation?.processing_fee ??
-      0
+
+  const grossRaw = Number(
+    donation?.amount ?? donation?.donation_amount ?? donation?.total ?? 0
   );
-  const gatewayFee = Number.isFinite(gatewayFeeRaw) ? gatewayFeeRaw / 100 : 0;
-  const netAmount = Number(
-    donation?.net_amount ?? donation?.amount_after_fees ?? donation?.net ?? amount ?? 0
+  const grossAmount = Number.isFinite(grossRaw) ? grossRaw : 0;
+
+  const grossMicro5 = dollarsToMicro5(
+    donation?.amount ?? donation?.donation_amount ?? donation?.total ?? 0
   );
+  const gatewayFeeMicro5 = centsToMicro5(donation?.gateway_fee);
+  const platformFeeMicro5 = centsToMicro5(donation?.platform_fee);
+  const tipAmountMicro5 = centsToMicro5(donation?.tip_amount);
+  const processingFeesMicro5 = gatewayFeeMicro5 + platformFeeMicro5;
+  const netAmountMicro5 = Math.max(0, grossMicro5 - processingFeesMicro5);
+
   const createdAt =
     donation?.created_at ??
     donation?.date_created ??
@@ -620,24 +702,27 @@ export default function AdminDonationDetail({ donationId }: Props) {
             <div className="rounded-md border border-ld">
               <div className="flex items-center justify-between border-b border-ld px-4 py-3">
                 <span>Donation</span>
-                <strong>{money(amount ?? 0, currency)}</strong>
+                <strong className="tabular-nums">
+                  {money(grossAmount, currency)}
+                </strong>
               </div>
-              {gatewayFee > 0 && (
-                <div className="flex items-center justify-between border-b border-ld px-4 py-3">
-                  <span>Gateway Fee</span>
-                  <span>
-                    {new Intl.NumberFormat(undefined, {
-                      style: "currency",
-                      currency,
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 4,
-                    }).format(gatewayFee)}
-                  </span>
-                </div>
-              )}
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Gateway Fee</span>
+                <span className="tabular-nums">
+                  {formatMicro5(gatewayFeeMicro5, currency)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Platform Fee</span>
+                <span className="tabular-nums">
+                  {formatMicro5(platformFeeMicro5, currency)}
+                </span>
+              </div>
               <div className="flex items-center justify-between px-4 py-3">
-                <strong>Total</strong>
-                <strong>{money(netAmount, currency)}</strong>
+                <strong>Net Amount</strong>
+                <strong className="tabular-nums text-success">
+                  {formatMicro5(netAmountMicro5, currency)}
+                </strong>
               </div>
             </div>
             <div className="mt-4 grid gap-2 text-sm text-darklink sm:grid-cols-2">
@@ -651,6 +736,12 @@ export default function AdminDonationDetail({ donationId }: Props) {
                 Original payment currency{" "}
                 <span className="font-medium text-dark dark:text-white">
                   {originalCurrency}
+                </span>
+              </p>
+              <p>
+                Tip Amount{" "}
+                <span className="font-medium tabular-nums text-dark dark:text-white">
+                  {formatMicro5(tipAmountMicro5, currency)}
                 </span>
               </p>
             </div>

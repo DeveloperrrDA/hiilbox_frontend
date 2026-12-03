@@ -207,81 +207,99 @@ function dateOf(r: any) {
   return r?.date ?? r?.created_at ?? r?.date_created ?? r?.created_date;
 }
 
-function minor(value: any) {
-  const n = Number(value ?? 0);
-  return Number.isFinite(n) ? n / 100 : 0;
-}
+/* -------------------------------------------------------------------------- */
+/*       5-Decimal Exact Financial Helpers (10^-5 Units, No Rounding Up)      */
+/* -------------------------------------------------------------------------- */
 
-function paymentMethodOf(r: any) {
-  const raw =
-    r?.transaction?.payment_method ??
-    r?.transaction?.gateway ??
-    r?.payment?.payment_method ??
-    r?.payment?.method ??
-    r?.payment_method ??
-    r?.payment_engine ??
-    r?.gateway ??
-    "";
+function decimalToScaledInt(value: unknown, decimals: number): number {
+  if (value === null || value === undefined || value === "") return 0;
 
-  if (typeof raw === "object" && raw !== null) {
-    return String(
-      raw.id ?? raw.slug ?? raw.name ?? raw.label ?? raw.type ?? ""
-    ).toLowerCase();
-  }
-
-  return String(raw).toLowerCase();
-}
-
-function isOfflinePayment(r: any) {
-  const method = paymentMethodOf(r);
-  return (
-    method.includes("bank") ||
-    method.includes("bacs") ||
-    method.includes("offline") ||
-    method.includes("bank_transfer") ||
-    method.includes("bank-transfer")
-  );
-}
-
-function gatewayFee(r: any) {
-  const explicit =
-    r?.gateway_fee ?? r?.payment_gateway_fee ?? r?.processing_fee;
-
-  const explicitFee =
-    explicit !== undefined && explicit !== null && explicit !== ""
-      ? minor(explicit)
-      : 0;
-
-  if (isOfflinePayment(r)) {
-    if (explicitFee > 0) {
-      return explicitFee;
+  let str: string;
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(/^[-+]/, "");
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      str = trimmed;
+    } else {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n === 0) return 0;
+      str = Math.abs(n).toFixed(9);
     }
-    const gross = Number(r?.amount ?? r?.donation_amount ?? r?.total ?? 0);
-    return Number.isFinite(gross) ? gross * 0.01 : 0;
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return 0;
+    str = Math.abs(n).toFixed(9);
   }
 
-  return explicitFee;
+  const [wholePart = "0", fracPart = ""] = str.split(".");
+  const scaledFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
+  return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
 }
 
-function platformFee(r: any) {
-  return minor(r?.platform_fee ?? 0);
+/** Major currency units (e.g. $0.96) -> integer units of 0.00001 */
+function dollarsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 5);
 }
 
-function tipAmount(r: any) {
-  return minor(r?.tip_amount ?? 0);
+/** Minor currency units / cents (e.g. 0.576 cents = $0.00576) -> integer units of 0.00001 */
+function centsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 3);
 }
 
-function netAmount(r: any) {
-  const direct = Number(r?.net_amount ?? r?.net ?? r?.amount_after_fees);
-  if (Number.isFinite(direct)) {
-    return direct;
+function getCurrencyPrefix(rawCurrency?: string): string {
+  const trimmed = String(rawCurrency ?? "$").trim();
+  if (
+    !trimmed ||
+    trimmed === "$" ||
+    trimmed.toUpperCase() === "USD" ||
+    trimmed.toUpperCase() === "US$"
+  ) {
+    return "$";
   }
+  if (/^[A-Z]{3}$/i.test(trimmed)) {
+    try {
+      const parts = new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: trimmed.toUpperCase(),
+      }).formatToParts(0);
+      const sym = parts.find((p) => p.type === "currency")?.value;
+      if (sym) {
+        return /^[A-Z]{2,3}$/i.test(sym) ? `${sym} ` : sym;
+      }
+    } catch {
+      return `${trimmed.toUpperCase()} `;
+    }
+  }
+  return trimmed;
+}
 
-  const gross = Number(r?.amount ?? r?.donation_amount ?? r?.total ?? 0);
-  return Math.max(
-    0,
-    (Number.isFinite(gross) ? gross : 0) - gatewayFee(r) - platformFee(r)
-  );
+function formatMicro5(micro5: number, rawCurrency?: string): string {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return `${getCurrencyPrefix(rawCurrency)}${whole.toLocaleString("en-US")}.${frac}`;
+}
+
+function amountMicro5Of(r: any): number {
+  return dollarsToMicro5(r?.amount ?? r?.donation_amount ?? r?.total ?? 0);
+}
+
+function gatewayFeeMicro5Of(r: any): number {
+  return centsToMicro5(r?.gateway_fee);
+}
+
+function platformFeeMicro5Of(r: any): number {
+  return centsToMicro5(r?.platform_fee);
+}
+
+function tipAmountMicro5Of(r: any): number {
+  return centsToMicro5(r?.tip_amount);
+}
+
+function netAmountMicro5Of(r: any): number {
+  const processingFeesMicro5 =
+    gatewayFeeMicro5Of(r) + platformFeeMicro5Of(r);
+  return Math.max(0, amountMicro5Of(r) - processingFeesMicro5);
 }
 
 function totalPagesFrom(data: any, page: number, rowCount: number) {
@@ -659,7 +677,14 @@ export default function AdminDonationManager() {
 
       return true;
     });
-  }, [rows, isD1Source, status, debouncedCampaignId, queryDates.start, queryDates.end]);
+  }, [
+    rows,
+    isD1Source,
+    status,
+    debouncedCampaignId,
+    queryDates.start,
+    queryDates.end,
+  ]);
 
   const totalPages = fetchResult?.totalPages || 1;
   const totalRecords = fetchResult?.totalRecords ?? filteredRows.length;
@@ -1330,26 +1355,27 @@ export default function AdminDonationManager() {
                     )}
 
                     {visible.net && (
-                      <TableCell className="font-medium text-success">
-                        {money(netAmount(r), currency)}
+                      <TableCell className="font-medium tabular-nums text-success">
+                        {formatMicro5(netAmountMicro5Of(r), currency)}
                       </TableCell>
                     )}
 
                     {visible.gateway && (
-                      <TableCell>
-                        {`${currency}${gatewayFee(r).toLocaleString(undefined, {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 4,
-                        })}`}
+                      <TableCell className="tabular-nums">
+                        {formatMicro5(gatewayFeeMicro5Of(r), currency)}
                       </TableCell>
                     )}
 
                     {visible.platform && (
-                      <TableCell>{money(platformFee(r), currency)}</TableCell>
+                      <TableCell className="tabular-nums">
+                        {formatMicro5(platformFeeMicro5Of(r), currency)}
+                      </TableCell>
                     )}
 
                     {visible.tip && (
-                      <TableCell>{money(tipAmount(r), currency)}</TableCell>
+                      <TableCell className="tabular-nums">
+                        {formatMicro5(tipAmountMicro5Of(r), currency)}
+                      </TableCell>
                     )}
 
                     <TableCell className="text-right">
