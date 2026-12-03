@@ -1,7 +1,12 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { dashboardRole } from "@/lib/dashboard/roles";
 import { NextRequest, NextResponse } from "next/server";
-import { apiBase, growfundJson, requireUser } from "../../../dashboard/campaigns/_server";
+import {
+  apiBase,
+  getSystemToken,
+  growfundJson,
+  requireUser,
+} from "../../../dashboard/campaigns/_server";
 
 const ALLOWED = [
   /^campaigns(?:\/|$)/,
@@ -18,14 +23,19 @@ const ALLOWED = [
   /^media(?:\/|$)/,
 ];
 
-const SYSTEM_TOKEN_KV_KEY = "admin:system_token:v1";
-const SYSTEM_TOKEN_TTL_SECONDS = 600;
-const SYSTEM_TOKEN_TIMEOUT_MS = 4_000;
-
 const D1_EDGE_HEADERS = {
   "Cache-Control": "private, no-store",
   "X-Hiilbox-Source": "D1-Edge",
 } as const;
+
+const PAID_DONATION_STATUSES = new Set([
+  "paid",
+  "completed",
+  "complete",
+  "successful",
+  "success",
+  "approved",
+]);
 
 function safeParse(val: any): any {
   if (val === null || val === undefined) return null;
@@ -51,10 +61,6 @@ function nextDayIso(dateStr: string): string | null {
   return dt.toISOString().slice(0, 10);
 }
 
-/**
- * Appends index-friendly (SARGable) range conditions (`col >= ?` and `col < nextDay`)
- * whenever YYYY-MM-DD dates are supplied, avoiding full-scan `DATE(col)` wrappers.
- */
 function appendDateRange(
   conditions: string[],
   bindings: any[],
@@ -90,6 +96,90 @@ function appendDateRange(
   }
 }
 
+function extractYmd(raw: unknown): string | null {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (match) return match[1];
+  const dt = new Date(str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString().slice(0, 10);
+}
+
+function isPaidDonationRow(row: any): boolean {
+  const rawStatus = String(row?.status ?? "").trim().toLowerCase();
+  if (rawStatus === "trash" || rawStatus === "trashed") return false;
+  const paymentStatus = String(row?.payment_status ?? "").trim().toLowerCase();
+  return paymentStatus
+    ? PAID_DONATION_STATUSES.has(paymentStatus)
+    : PAID_DONATION_STATUSES.has(rawStatus);
+}
+
+function buildRevenueChartSeries(
+  paidRows: { ymd: string; amount: number }[],
+  startYmd: string,
+  endYmd: string
+): { date: string; revenue: number }[] {
+  const [sy, sm, sd] = startYmd.split("-").map(Number);
+  const [ey, em, ed] = endYmd.split("-").map(Number);
+  const startUtc = new Date(Date.UTC(sy, sm - 1, sd));
+  const endUtc = new Date(Date.UTC(ey, em - 1, ed));
+
+  if (Number.isNaN(startUtc.getTime()) || Number.isNaN(endUtc.getTime()) || startUtc > endUtc) {
+    return [];
+  }
+
+  const diffDays = Math.round((endUtc.getTime() - startUtc.getTime()) / 86_400_000);
+  const useMonthly = diffDays > 92;
+  const spansMultipleYears = sy !== ey;
+
+  const totals = new Map<string, number>();
+  for (const item of paidRows) {
+    const key = useMonthly ? item.ymd.slice(0, 7) : item.ymd;
+    totals.set(key, (totals.get(key) || 0) + item.amount);
+  }
+
+  const series: { date: string; revenue: number }[] = [];
+
+  if (useMonthly) {
+    const cursor = new Date(Date.UTC(sy, sm - 1, 1));
+    const limit = new Date(Date.UTC(ey, em - 1, 1));
+    while (cursor <= limit) {
+      const y = cursor.getUTCFullYear();
+      const m = String(cursor.getUTCMonth() + 1).padStart(2, "0");
+      const key = `${y}-${m}`;
+      const label = cursor.toLocaleDateString("en-US", {
+        month: "short",
+        year: "numeric",
+        timeZone: "UTC",
+      });
+      series.push({
+        date: label,
+        revenue: Math.round((totals.get(key) || 0) * 100) / 100,
+      });
+      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+    }
+  } else {
+    const cursor = new Date(startUtc);
+    while (cursor <= endUtc) {
+      const key = cursor.toISOString().slice(0, 10);
+      const label = cursor.toLocaleDateString(
+        "en-US",
+        spansMultipleYears
+          ? { month: "short", day: "numeric", year: "2-digit", timeZone: "UTC" }
+          : { month: "short", day: "numeric", timeZone: "UTC" }
+      );
+      series.push({
+        date: label,
+        revenue: Math.round((totals.get(key) || 0) * 100) / 100,
+      });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+  }
+
+  return series;
+}
+
 async function getEdgeEnv(): Promise<{ db: any; kv: KVNamespace | null }> {
   try {
     const { env } = await getCloudflareContext({ async: true });
@@ -100,75 +190,6 @@ async function getEdgeEnv(): Promise<{ db: any; kv: KVNamespace | null }> {
     };
   } catch {
     return { db: null, kv: null };
-  }
-}
-
-async function getCachedSystemToken(
-  apiKey: string,
-  kv: KVNamespace | null,
-  forceRefresh = false
-): Promise<{ ok: true; token: string } | { ok: false; status: number; payload: any }> {
-  if (!forceRefresh && kv) {
-    const cached = await kv.get(SYSTEM_TOKEN_KV_KEY).catch(() => null);
-    if (cached && cached.trim()) {
-      return { ok: true, token: cached.trim() };
-    }
-  }
-
-  try {
-    const tokenResponse = await Promise.race([
-      fetch(`${apiBase}/auth/system-token`, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-API-Key": apiKey,
-        },
-        cache: "no-store",
-      }),
-      new Promise<Response>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`System token timeout after ${SYSTEM_TOKEN_TIMEOUT_MS}ms`)),
-          SYSTEM_TOKEN_TIMEOUT_MS
-        )
-      ),
-    ]);
-
-    const tokenRaw = await tokenResponse.text();
-    let tokenData: any = null;
-    try {
-      tokenData = tokenRaw ? JSON.parse(tokenRaw) : null;
-    } catch {
-      tokenData = null;
-    }
-
-    const systemToken = tokenData?.system_access_token;
-    if (!tokenResponse.ok || !systemToken) {
-      return {
-        ok: false,
-        status: tokenResponse.ok ? 502 : tokenResponse.status,
-        payload: tokenData || { success: false, message: "Unable to obtain GrowFund system token." },
-      };
-    }
-
-    if (kv) {
-      await kv
-        .put(SYSTEM_TOKEN_KV_KEY, String(systemToken), {
-          expirationTtl: SYSTEM_TOKEN_TTL_SECONDS,
-        })
-        .catch(() => undefined);
-    }
-
-    return { ok: true, token: String(systemToken) };
-  } catch (error) {
-    return {
-      ok: false,
-      status: 502,
-      payload: {
-        success: false,
-        message: error instanceof Error ? error.message : "Unable to obtain GrowFund system token.",
-      },
-    };
   }
 }
 
@@ -224,11 +245,15 @@ async function proxy(
               c.fund_raised AS joined_campaign_fund_raised,
               c.author AS joined_campaign_author,
               c.fundraiser AS joined_campaign_fundraiser,
+              dn.first_name AS joined_donor_first_name,
+              dn.last_name AS joined_donor_last_name,
+              dn.email AS joined_donor_email,
+              dn.phone AS joined_donor_phone,
               dn.is_verified AS joined_donor_is_verified,
               dn.billing_address AS joined_donor_billing_address
             FROM donations d
             LEFT JOIN campaigns c ON d.campaign_id = c.id
-            LEFT JOIN donors dn ON d.donor_id = dn.id
+            LEFT JOIN donors dn ON d.donor_id > 0 AND d.donor_id = dn.id
             WHERE d.id = ?
             LIMIT 1
           `)
@@ -262,36 +287,75 @@ async function proxy(
               ? {
                   ...baseCampaign,
                   id: baseCampaign.id ?? row.campaign_id,
-                  title: baseCampaign.title || row.joined_campaign_title || `Campaign #${row.campaign_id}`,
+                  title:
+                    baseCampaign.title ||
+                    row.joined_campaign_title ||
+                    `Campaign #${row.campaign_id}`,
                   slug: baseCampaign.slug || row.joined_campaign_slug || "",
                   status: baseCampaign.status || row.joined_campaign_status || "published",
-                  images: Array.isArray(baseCampaign.images) && baseCampaign.images.length > 0
-                    ? baseCampaign.images
-                    : Array.isArray(joinedImages)
-                      ? joinedImages
-                      : [],
+                  images:
+                    Array.isArray(baseCampaign.images) && baseCampaign.images.length > 0
+                      ? baseCampaign.images
+                      : Array.isArray(joinedImages)
+                        ? joinedImages
+                        : [],
                   start_date: baseCampaign.start_date ?? row.joined_campaign_start_date ?? null,
-                  goal_amount: Number(row.joined_campaign_goal_amount ?? baseCampaign.goal_amount ?? 0),
-                  fund_raised: Number(row.joined_campaign_fund_raised ?? baseCampaign.fund_raised ?? 0),
+                  goal_amount: Number(
+                    row.joined_campaign_goal_amount ?? baseCampaign.goal_amount ?? 0
+                  ),
+                  fund_raised: Number(
+                    row.joined_campaign_fund_raised ?? baseCampaign.fund_raised ?? 0
+                  ),
                   author: baseCampaign.author ?? joinedAuthor ?? null,
                   fundraiser: baseCampaign.fundraiser ?? joinedFundraiser ?? null,
                 }
               : null;
 
           const parsedDonor = safeParse(row.donor);
+          const hasRegisteredJoin = Number(row.donor_id || 0) > 0;
           const donorObj =
             parsedDonor && typeof parsedDonor === "object"
               ? {
                   ...parsedDonor,
+                  first_name:
+                    parsedDonor.first_name ??
+                    (hasRegisteredJoin ? row.joined_donor_first_name : null),
+                  last_name:
+                    parsedDonor.last_name ??
+                    (hasRegisteredJoin ? row.joined_donor_last_name : null),
+                  email:
+                    parsedDonor.email ??
+                    (hasRegisteredJoin ? row.joined_donor_email : null),
+                  phone:
+                    parsedDonor.phone ??
+                    (hasRegisteredJoin ? row.joined_donor_phone : null),
                   is_verified:
-                    parsedDonor.is_verified ??
-                    (row.joined_donor_is_verified !== null && row.joined_donor_is_verified !== undefined
-                      ? Boolean(row.joined_donor_is_verified)
-                      : undefined),
+                    parsedDonor.is_verified !== undefined && parsedDonor.is_verified !== null
+                      ? Boolean(parsedDonor.is_verified)
+                      : hasRegisteredJoin &&
+                          row.joined_donor_is_verified !== null &&
+                          row.joined_donor_is_verified !== undefined
+                        ? Boolean(row.joined_donor_is_verified)
+                        : false,
                   billing_address:
-                    parsedDonor.billing_address ?? safeParse(row.joined_donor_billing_address) ?? null,
+                    parsedDonor.billing_address !== undefined &&
+                    parsedDonor.billing_address !== null
+                      ? parsedDonor.billing_address
+                      : hasRegisteredJoin
+                        ? safeParse(row.joined_donor_billing_address) ?? null
+                        : null,
                 }
-              : parsedDonor;
+              : hasRegisteredJoin
+                ? {
+                    id: String(row.donor_id),
+                    first_name: row.joined_donor_first_name ?? "",
+                    last_name: row.joined_donor_last_name ?? "",
+                    email: row.joined_donor_email ?? null,
+                    phone: row.joined_donor_phone ?? null,
+                    is_verified: Boolean(row.joined_donor_is_verified),
+                    billing_address: safeParse(row.joined_donor_billing_address) ?? null,
+                  }
+                : null;
 
           const activities = (activityRes?.results || []).map((act: any) => ({
             ...act,
@@ -330,7 +394,7 @@ async function proxy(
   }
 
   // =========================================================
-  // ⚡ D1 INTERCEPT 2: ADMIN CAMPAIGN DETAIL (`campaigns/:id`)
+  // ⚡ D1 INTERCEPT 2A: ADMIN CAMPAIGN DETAIL (`campaigns/:id`)
   // =========================================================
   const campaignDetailMatch = backendPath.match(/^campaigns\/(\d+)$/);
 
@@ -383,6 +447,175 @@ async function proxy(
       }
     } catch (error) {
       console.error("D1 CAMPAIGN DETAIL FAILED, FALLING BACK TO WP:", error);
+    }
+  }
+
+  // ===================================================================
+  // ⚡ D1 INTERCEPT 2B: ADMIN CAMPAIGN OVERVIEW (`campaigns/:id/overview`)
+  // ===================================================================
+  const campaignOverviewMatch = backendPath.match(/^campaigns\/(\d+)\/overview$/);
+
+  if (method === "GET" && campaignOverviewMatch && db) {
+    try {
+      const campaignId = Number(campaignOverviewMatch[1]);
+
+      if (Number.isSafeInteger(campaignId) && campaignId > 0) {
+        const sp = req.nextUrl.searchParams;
+        const allDates = sp.get("all_dates") === "1";
+        const requestedStart = sp.get("start_date")?.trim() || "";
+        const requestedEnd = sp.get("end_date")?.trim() || "";
+
+        const [campaignRes, donationsRes] = await db.batch([
+          db
+            .prepare(`
+              SELECT
+                id, title, slug, images, is_featured, category, sub_category,
+                start_date, end_date, location, status, has_goal, goal_type,
+                goal_amount, number_of_contributors, number_of_contributions,
+                is_paused, is_hidden, author, fundraiser, is_launched, is_ended,
+                fund_raised, preview_url
+              FROM campaigns
+              WHERE id = ?
+              LIMIT 1
+            `)
+            .bind(campaignId),
+          db
+            .prepare(`
+              SELECT
+                id, uid, transaction_id, campaign_id, donor_id, donor,
+                amount, processing_fee, gateway_fee, platform_fee, tip_amount,
+                status, payment_status, payment_method, is_anonymous, is_manual,
+                created_at
+              FROM donations
+              WHERE campaign_id = ?
+                AND LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')
+              ORDER BY created_at DESC, id DESC
+            `)
+            .bind(campaignId),
+        ]);
+
+        const campaignRow = campaignRes?.results?.[0];
+
+        // If the campaign exists in D1, serve the complete overview + campaign + donations in 1 response
+        if (campaignRow) {
+          const hydratedCampaign = {
+            ...campaignRow,
+            images: safeParse(campaignRow.images) ?? [],
+            author: safeParse(campaignRow.author),
+            fundraiser: safeParse(campaignRow.fundraiser),
+            is_featured: Boolean(campaignRow.is_featured),
+            has_goal: Boolean(campaignRow.has_goal),
+            is_paused: Boolean(campaignRow.is_paused),
+            is_hidden: Boolean(campaignRow.is_hidden),
+            is_launched: Boolean(campaignRow.is_launched),
+            is_ended: Boolean(campaignRow.is_ended),
+          };
+
+          const hydratedDonations = (donationsRes?.results || []).map((row: any) => ({
+            ...row,
+            donor: safeParse(row.donor),
+            payment_method: safeParse(row.payment_method),
+            is_anonymous: Boolean(row.is_anonymous),
+            is_manual: Boolean(row.is_manual),
+          }));
+
+          const filterStart = !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedStart) ? requestedStart : "";
+          const filterEnd = !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedEnd) ? requestedEnd : "";
+
+          let grossTotal = 0;
+          let netTotal = 0;
+          let paidCount = 0;
+          let earliestPaidYmd: string | null = null;
+          const uniqueDonors = new Set<string>();
+          const paidChartItems: { ymd: string; amount: number }[] = [];
+
+          for (const d of hydratedDonations) {
+            if (!isPaidDonationRow(d)) continue;
+            const ymd = extractYmd(d.created_at);
+            if (!ymd) continue;
+
+            if (filterStart && ymd < filterStart) continue;
+            if (filterEnd && ymd > filterEnd) continue;
+
+            const amt = Number(d.amount ?? 0) || 0;
+            const gwFee = Math.abs(Number(d.gateway_fee ?? d.processing_fee ?? 0) || 0) / 100;
+            const pfFee = Math.abs(Number(d.platform_fee ?? 0) || 0) / 100;
+            const net = Math.max(0, amt - gwFee - pfFee);
+
+            grossTotal += amt;
+            netTotal += net;
+            paidCount += 1;
+
+            if (!earliestPaidYmd || ymd < earliestPaidYmd) {
+              earliestPaidYmd = ymd;
+            }
+
+            const dId = d?.donor?.id ?? d?.donor_id;
+            const dEmail = d?.donor?.email ?? d?.donor?.user_email;
+            const donorKey =
+              dId && String(dId) !== "0"
+                ? `donor-${dId}`
+                : dEmail
+                  ? `email-${String(dEmail).trim().toLowerCase()}`
+                  : `donation-${d.id ?? d.uid ?? paidCount}`;
+            uniqueDonors.add(donorKey);
+
+            paidChartItems.push({ ymd, amount: amt });
+          }
+
+          const todayYmd = new Date().toISOString().slice(0, 10);
+          const campaignStartYmd = extractYmd(campaignRow.start_date);
+          const defaultYearStartYmd = `${new Date().getUTCFullYear()}-01-01`;
+
+          const chartStart =
+            filterStart ||
+            earliestPaidYmd ||
+            (campaignStartYmd && campaignStartYmd <= todayYmd ? campaignStartYmd : defaultYearStartYmd);
+          const chartEnd = filterEnd || todayYmd;
+
+          const revenueChartData = buildRevenueChartSeries(paidChartItems, chartStart, chartEnd);
+
+          const roundedGross = Math.round(grossTotal * 100) / 100;
+          const roundedNet = Math.round(netTotal * 100) / 100;
+          const roundedAvg =
+            paidCount > 0 ? Math.round((grossTotal / paidCount) * 100) / 100 : 0;
+
+          return NextResponse.json(
+            {
+              success: true,
+              data: {
+                campaign_id: campaignId,
+                currency: "USD",
+                start_date: filterStart || chartStart,
+                end_date: filterEnd || chartEnd,
+                donations: paidCount,
+                donation_count: paidCount,
+                total_donations: paidCount,
+                total_donation: roundedGross,
+                net_donation: roundedNet,
+                average_donation: roundedAvg,
+                total_donors: uniqueDonors.size,
+                metrics: {
+                  total_donation: roundedGross,
+                  net_donation: roundedNet,
+                  average_donation: roundedAvg,
+                  total_donors: uniqueDonors.size,
+                  total_donations: paidCount,
+                },
+                revenue_chart_data: revenueChartData,
+                campaign: hydratedCampaign,
+                donation_rows: hydratedDonations,
+              },
+            },
+            {
+              status: 200,
+              headers: D1_EDGE_HEADERS,
+            }
+          );
+        }
+      }
+    } catch (error) {
+      console.error("🔥 D1 CAMPAIGN OVERVIEW INTERCEPT FAILED, FALLING BACK TO WP:", error);
     }
   }
 
@@ -456,7 +689,6 @@ async function proxy(
         .prepare(`SELECT COUNT(*) as total FROM campaigns c ${whereClause}`)
         .bind(...bindings);
 
-      // Selects lean list columns (skipping multi-KB story/faqs/rewards HTML blobs) + paid donation counts
       const rowsStmt = db
         .prepare(`
           SELECT
@@ -496,7 +728,7 @@ async function proxy(
             WHERE LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')
               AND (
                 CASE
-                  WHEN COALESCE(TRIM(payment_status), '') != '' THEN LOWER(TRIM(payment_status)) = 'paid'
+                  WHEN COALESCE(TRIM(payment_status), '') != '' THEN LOWER(TRIM(payment_status)) IN ('paid', 'completed', 'complete', 'successful', 'success', 'approved')
                   ELSE LOWER(TRIM(COALESCE(status, ''))) IN ('paid', 'completed', 'complete', 'successful', 'success', 'approved')
                 END
               )
@@ -737,7 +969,6 @@ async function proxy(
         baseBindings.push(fundraiserId);
       }
 
-      // Match donor using indexed `d.donor_id` first, plus JSON & automatic donor email lookup
       if (userId > 0 || donorEmailParam) {
         const donorOrParts: string[] = [];
 
@@ -1909,7 +2140,6 @@ async function proxy(
           };
         });
 
-      // 1. TOP CAMPAIGNS
       if (type === "top-campaigns") {
         const { results } = await db
           .prepare(topCampaignsSql)
@@ -1929,7 +2159,6 @@ async function proxy(
         );
       }
 
-      // 2. RECENT CONTRIBUTIONS
       if (type === "recent-contributions") {
         const { results } = await db
           .prepare(recentContributionsSql)
@@ -1949,7 +2178,6 @@ async function proxy(
         );
       }
 
-      // 3. UNIFIED DASHBOARD OVERVIEW (Collapses 6+ HTTP calls into 1 D1 batch)
       if (type === "dashboard-overview") {
         const fetchStart = sp.get("fetch_start")?.trim() || startDate;
         const fetchEnd = sp.get("fetch_end")?.trim() || endDate;
@@ -2033,6 +2261,7 @@ async function proxy(
       key === "campaign_ids" ||
       key === "donor_email" ||
       key === "include_summary" ||
+      key === "all_dates" ||
       key === "fetch_start" ||
       key === "fetch_end" ||
       (key === "fundraiser_id" &&
@@ -2074,13 +2303,22 @@ async function proxy(
       );
     }
 
-    const sysTokenResult = await getCachedSystemToken(apiKey, kv);
-    if (!sysTokenResult.ok) {
-      return NextResponse.json(sysTokenResult.payload, { status: sysTokenResult.status });
+    try {
+      const sysToken = await getSystemToken(req.nextUrl.origin, { kvOverride: kv });
+      headers.Authorization = `Bearer ${sysToken}`;
+      headers["X-API-Key"] = apiKey;
+    } catch (error) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            error instanceof Error
+              ? error.message
+              : "Unable to obtain GrowFund system token.",
+        },
+        { status: 502 }
+      );
     }
-
-    headers.Authorization = `Bearer ${sysTokenResult.token}`;
-    headers["X-API-Key"] = apiKey;
   } else if (apiKey) {
     headers["X-API-Key"] = apiKey;
   }
@@ -2098,16 +2336,21 @@ async function proxy(
       body: body || undefined,
     });
 
-    // If cached system token expired early upstream, refresh once and retry
+    // If WordPress rejected the cached system token early, force-refresh once and retry
     if (needsSystemToken && apiKey && (response.status === 401 || response.status === 403)) {
-      const refreshed = await getCachedSystemToken(apiKey, kv, true);
-      if (refreshed.ok) {
-        headers.Authorization = `Bearer ${refreshed.token}`;
+      try {
+        const refreshedToken = await getSystemToken(req.nextUrl.origin, {
+          forceRefresh: true,
+          kvOverride: kv,
+        });
+        headers.Authorization = `Bearer ${refreshedToken}`;
         ({ response, data } = await growfundJson(target.toString(), {
           method,
           headers,
           body: body || undefined,
         }));
+      } catch {
+        // Keep original 401/403 response if refresh also fails
       }
     }
 

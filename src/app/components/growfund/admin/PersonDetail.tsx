@@ -511,7 +511,11 @@ function completedOrPending(d: any) {
   return s === DONATION_STATUSES.COMPLETED || s === DONATION_STATUSES.PENDING;
 }
 
-function matchesDonorIdOrEmail(d: any, targetDonorId: number, targetEmail: string) {
+function matchesDonorIdOrEmail(
+  d: any,
+  targetDonorId: number,
+  targetEmail: string
+) {
   const rowDonorId = donorId(d);
   const rowEmail = donorEmail(d);
 
@@ -530,7 +534,10 @@ function donationDate(d: any) {
   return date && !Number.isNaN(date.getTime()) ? date : null;
 }
 
-async function fetchAllPages(baseEndpoint: string, perPage = 200) {
+async function fetchAllPages(
+  baseEndpoint: string,
+  perPage = 200
+): Promise<any[]> {
   const allRows: any[] = [];
   let currentPage = 1;
   let hasMore = true;
@@ -560,6 +567,7 @@ async function fetchAllPages(baseEndpoint: string, perPage = 200) {
     }
 
     currentPage += 1;
+    if (currentPage > 100) break;
   }
 
   return allRows;
@@ -613,6 +621,8 @@ export default function PersonDetail({
   const [page, setPage] = useState(1);
 
   useEffect(() => {
+    let active = true;
+
     (async () => {
       setLoading(true);
       setError("");
@@ -652,6 +662,7 @@ export default function PersonDetail({
               "This donor was not found among donors to your campaigns."
             );
           }
+          if (!active) return;
           setP(person);
 
           const all = Array.isArray(rj?.data) ? rj.data : [];
@@ -660,7 +671,6 @@ export default function PersonDetail({
           );
           const selectedEmail = personEmail(person);
 
-          // Match by donor ID OR email (guest donations), and include completed + pending
           const matchedDonations = all.filter(
             (x: any) =>
               completedOrPending(x) &&
@@ -682,238 +692,270 @@ export default function PersonDetail({
               created_at: d.created_at ?? d.date_created ?? d.date,
             }))
           );
-        } else {
-          const overviewData = dataFrom(
-            await adminApi(`${kind}/${targetId}/overview`)
-          );
-          const resolvedPerson = overviewData?.[kind] || overviewData;
+        } else if (kind === "donor") {
+          // 1. Fire Overview, Donor Donations, and Donor Activities in ONE parallel wave
+          // (D1 automatically resolves the donor's email in SQL when user_id is passed)
+          const donorQuery = new URLSearchParams({
+            user_id: String(targetId),
+            status: "completed,pending",
+            orderby: "id",
+            order: "desc",
+            include_summary: "0",
+          });
+
+          const actQuery = new URLSearchParams({
+            page: "1",
+            per_page: "100",
+            user_id: String(targetId),
+          });
+
+          const [overviewRaw, donorRowsByIdOrD1, donorActivityRowsRaw] =
+            await Promise.all([
+              adminApi(`donor/${targetId}/overview`),
+              fetchAllPages(
+                `donations/paginated?${donorQuery.toString()}`,
+                200
+              ).catch(() => [] as any[]),
+              adminApi(`activities/paginated?${actQuery.toString()}`)
+                .then(rowsFrom)
+                .catch(() => [] as any[]),
+            ]);
+
+          if (!active) return;
+
+          const overviewData = dataFrom(overviewRaw);
+          const resolvedPerson = overviewData?.donor || overviewData;
           setP(resolvedPerson);
 
-          if (
+          const hasD1Meta = Boolean(
             overviewData?.meta &&
-            typeof overviewData.meta === "object" &&
-            Object.keys(overviewData.meta).length > 0
-          ) {
+              typeof overviewData.meta === "object" &&
+              Object.keys(overviewData.meta).length > 0
+          );
+          if (hasD1Meta) {
             setMetaStats(overviewData.meta);
           }
-          setLoading(false);
 
-          try {
-            if (kind === "donor") {
-              const uObj =
-                resolvedPerson?.user ??
-                resolvedPerson?.donor ??
-                resolvedPerson?.profile ??
-                resolvedPerson;
-              const resolvedEmail = personEmail(uObj);
+          const uObj =
+            resolvedPerson?.user ??
+            resolvedPerson?.donor ??
+            resolvedPerson?.profile ??
+            resolvedPerson;
+          const resolvedEmail = personEmail(uObj);
 
-              const donorQuery = new URLSearchParams({
-                user_id: String(targetId),
-                status: "completed,pending",
-                orderby: "id",
-                order: "desc",
-              });
-              if (resolvedEmail) {
-                donorQuery.set("donor_email", resolvedEmail);
-              }
+          let combinedDonorRows = [...donorRowsByIdOrD1];
 
-              const actQuery = new URLSearchParams({
-                page: "1",
-                per_page: "100",
-                user_id: String(targetId),
-              });
-              if (resolvedEmail) {
-                actQuery.set("donor_email", resolvedEmail);
-              }
+          // WordPress Fallback for Guest Donations:
+          // If D1 was bypassed (`!hasD1Meta`) and resolvedEmail exists, query WP by email
+          if (resolvedEmail && !hasD1Meta) {
+            const guestSearchQuery = new URLSearchParams({
+              search: resolvedEmail,
+              status: "all",
+              orderby: "id",
+              order: "desc",
+              include_summary: "0",
+            });
+            const guestRows = await fetchAllPages(
+              `donations/paginated?${guestSearchQuery.toString()}`,
+              200
+            ).catch(() => [] as any[]);
+            if (!active) return;
+            combinedDonorRows.push(...guestRows);
+          }
 
-              const [donorRowsByIdOrD1, donorActivityRowsRaw] = await Promise.all([
-                fetchAllPages(`donations/paginated?${donorQuery.toString()}`, 200),
-                adminApi(`activities/paginated?${actQuery.toString()}`)
-                  .then(rowsFrom)
-                  .catch(() => []),
-              ]);
+          const seenDonorDonations = new Set<number>();
+          const validDonorDonations = combinedDonorRows.filter((d: any) => {
+            const did = Number(d?.id ?? d?.donation_id ?? 0);
+            if (did && seenDonorDonations.has(did)) return false;
+            if (did) seenDonorDonations.add(did);
 
-              let combinedDonorRows = [...donorRowsByIdOrD1];
+            return (
+              completedOrPending(d) &&
+              matchesDonorIdOrEmail(d, targetId, resolvedEmail)
+            );
+          });
 
-              // WP Fallback for Guest Donations:
-              // If resolvedEmail exists, check whether WP fallback dropped guest donations
-              // (or if we also need to search by email on WP when user_id only matched registered rows).
-              // Querying search=email when metaStats is null (meaning WP answered overview, not D1)
-              // guarantees guest donations are captured on pure WP fallback too!
-              if (resolvedEmail && !overviewData?.meta) {
-                const guestSearchQuery = new URLSearchParams({
-                  search: resolvedEmail,
-                  status: "all",
-                  orderby: "id",
-                  order: "desc",
-                });
-                const guestRows = await fetchAllPages(
-                  `donations/paginated?${guestSearchQuery.toString()}`,
-                  200
-                ).catch(() => []);
-                combinedDonorRows.push(...guestRows);
-              }
+          setDon(validDonorDonations);
 
-              const seenDonorDonations = new Set<number>();
-              const validDonorDonations = combinedDonorRows.filter((d: any) => {
-                const did = Number(d?.id ?? d?.donation_id ?? 0);
-                if (did && seenDonorDonations.has(did)) return false;
-                if (did) seenDonorDonations.add(did);
+          const validDonationIds = new Set<number>(
+            validDonorDonations
+              .map((d: any) => Number(d?.id ?? d?.donation_id ?? 0))
+              .filter((n: number) => n > 0)
+          );
 
-                return (
-                  completedOrPending(d) &&
-                  matchesDonorIdOrEmail(d, targetId, resolvedEmail)
-                );
-              });
+          const donorDonationTypes = new Set<string>([
+            ACTIVITY_TYPES.DONATION_CREATION,
+            ACTIVITY_TYPES.DONATION_COMPLETED,
+            ACTIVITY_TYPES.DONATION_CANCELLED,
+            ACTIVITY_TYPES.DONATION_FAILED,
+          ]);
 
-              setDon(validDonorDonations);
-
-              // Filter activities client-side as well in case WP fallback ignored user_id / donor_email
-              const validDonationIds = new Set<number>(
-                validDonorDonations
-                  .map((d: any) => Number(d?.id ?? d?.donation_id ?? 0))
-                  .filter((n: number) => n > 0)
+          const filteredDonorActivities = donorActivityRowsRaw.filter(
+            (a: any) => {
+              const t = String(a?.type ?? "").trim().toLowerCase();
+              if (!donorDonationTypes.has(t)) return false;
+              const aUserId = Number(a?.user_id ?? 0);
+              const aDonId = Number(a?.donation_id ?? 0);
+              return (
+                (targetId > 0 && aUserId === targetId) ||
+                (aDonId > 0 && validDonationIds.has(aDonId))
               );
-
-              const donorDonationTypes = new Set<string>([
-                ACTIVITY_TYPES.DONATION_CREATION,
-                ACTIVITY_TYPES.DONATION_COMPLETED,
-                ACTIVITY_TYPES.DONATION_CANCELLED,
-                ACTIVITY_TYPES.DONATION_FAILED,
-              ]);
-
-              const filteredDonorActivities = donorActivityRowsRaw.filter(
-                (a: any) => {
-                  const t = String(a?.type ?? "").trim().toLowerCase();
-                  if (!donorDonationTypes.has(t)) return false;
-                  const aUserId = Number(a?.user_id ?? 0);
-                  const aDonId = Number(a?.donation_id ?? 0);
-                  return (
-                    (targetId > 0 && aUserId === targetId) ||
-                    (aDonId > 0 && validDonationIds.has(aDonId))
-                  );
-                }
-              );
-
-              // If WP fallback returned no matching activity rows for guest donations,
-              // synthesize timeline items from validDonorDonations so the timeline is never blank
-              if (
-                filteredDonorActivities.length === 0 &&
-                validDonorDonations.length > 0
-              ) {
-                setActivities(
-                  validDonorDonations.map((d: any) => ({
-                    id: d.id ?? d.donation_id,
-                    type: completed(d)
-                      ? ACTIVITY_TYPES.DONATION_COMPLETED
-                      : ACTIVITY_TYPES.DONATION_CREATION,
-                    campaign_id: d.campaign?.id ?? d.campaign_id,
-                    campaign_title: d.campaign?.title ?? d.campaign_title,
-                    donation_id: d.id ?? d.donation_id,
-                    data: {
-                      donation_amount: Math.round(donationAmount(d) * 100),
-                    },
-                    user_id: targetId,
-                    created_at: d.created_at ?? d.date_created ?? d.date,
-                  }))
-                );
-              } else {
-                setActivities(filteredDonorActivities);
-              }
-            } else {
-              // 1. Fetch all owned campaigns for this fundraiser
-              const campaignRows = await fetchAllPages(
-                `campaigns?status=all&fundraiser_id=${targetId}`,
-                200
-              );
-
-              const owned = campaignRows.filter((c: any) => {
-                const st = String(c?.status ?? "").trim().toLowerCase();
-                if (st === "trash" || st === "trashed") return false;
-                return campaignFundraiserId(c) === targetId;
-              });
-
-              setCampaigns(owned);
-
-              const campaignIds = owned
-                .map((c: any) => Number(c?.id ?? 0))
-                .filter((cid: number) => cid > 0);
-
-              if (campaignIds.length === 0) {
-                setDon([]);
-                setActivities([]);
-              } else {
-                const idsParam = campaignIds.join(",");
-                const campaignIdSet = new Set<number>(campaignIds);
-
-                // 2. Fetch completed donations AND activities in parallel
-                const [rawDonationsInit, fundraiserActivitiesRaw] =
-                  await Promise.all([
-                    fetchAllPages(
-                      `donations/paginated?status=completed&campaign_ids=${idsParam}&orderby=id&order=desc`,
-                      500
-                    ),
-                    fetchAllPages(
-                      `activities/paginated?campaign_ids=${idsParam}`,
-                      100
-                    ).catch(() => []),
-                  ]);
-
-                // Strictly filter activities by campaignIdSet in case WP fallback ignored campaign_ids
-                setActivities(
-                  fundraiserActivitiesRaw.filter((a: any) =>
-                    campaignIdSet.has(Number(a?.campaign_id ?? 0))
-                  )
-                );
-
-                let rawDonations = rawDonationsInit;
-
-                // Detect WP fallback: if D1 was bypassed/down, WP ignores campaign_ids
-                // (returning either unrelated campaigns OR 0 rows if first page had none of ours)
-                const isWpFallback =
-                (rawDonations.length === 0 && !overviewData?.meta) ||
-                rawDonations.some((d: any) => {
-                  const cid = Number(d?.campaign?.id ?? d?.campaign_id ?? 0);
-                  return cid > 0 && !campaignIdSet.has(cid);
-                });
-
-                if (isWpFallback) {
-                  const batches = await Promise.all(
-                    campaignIds.map((cid: number) =>
-                      fetchAllPages(
-                        `donations/paginated?status=completed&campaign_id=${cid}&orderby=id&order=desc`,
-                        100
-                      ).catch(() => [])
-                    )
-                  );
-                  rawDonations = batches.flat();
-                }
-
-                const seen = new Set<number>();
-                const onlyCompleted = rawDonations.filter((d: any) => {
-                  const donationId = Number(d?.id ?? d?.donation_id ?? 0);
-                  if (donationId && seen.has(donationId)) return false;
-                  if (donationId) seen.add(donationId);
-
-                  const dCampaignId = Number(
-                    d?.campaign?.id ?? d?.campaign_id ?? 0
-                  );
-                  return campaignIdSet.has(dCampaignId) && completed(d);
-                });
-
-                setDon(onlyCompleted);
-              }
             }
-          } catch {
+          );
+
+          if (
+            filteredDonorActivities.length === 0 &&
+            validDonorDonations.length > 0
+          ) {
+            setActivities(
+              validDonorDonations.map((d: any) => ({
+                id: d.id ?? d.donation_id,
+                type: completed(d)
+                  ? ACTIVITY_TYPES.DONATION_COMPLETED
+                  : ACTIVITY_TYPES.DONATION_CREATION,
+                campaign_id: d.campaign?.id ?? d.campaign_id,
+                campaign_title: d.campaign?.title ?? d.campaign_title,
+                donation_id: d.id ?? d.donation_id,
+                data: {
+                  donation_amount: Math.round(donationAmount(d) * 100),
+                },
+                user_id: targetId,
+                created_at: d.created_at ?? d.date_created ?? d.date,
+              }))
+            );
+          } else {
+            setActivities(filteredDonorActivities);
+          }
+        } else {
+          // 1. Fire Overview, Owned Campaigns, Fundraiser Donations, and Fundraiser Activities
+          // in ONE parallel wave (D1 natively supports `fundraiser_id` across all 3 list endpoints)
+          const [
+            overviewRaw,
+            campaignRows,
+            rawDonationsInit,
+            fundraiserActivitiesRaw,
+          ] = await Promise.all([
+            adminApi(`fundraiser/${targetId}/overview`),
+            fetchAllPages(
+              `campaigns?status=all&fundraiser_id=${targetId}`,
+              200
+            ).catch(() => [] as any[]),
+            fetchAllPages(
+              `donations/paginated?status=completed&fundraiser_id=${targetId}&orderby=id&order=desc&include_summary=0`,
+              500
+            ).catch(() => [] as any[]),
+            fetchAllPages(
+              `activities/paginated?fundraiser_id=${targetId}`,
+              100
+            ).catch(() => [] as any[]),
+          ]);
+
+          if (!active) return;
+
+          const overviewData = dataFrom(overviewRaw);
+          const resolvedPerson = overviewData?.fundraiser || overviewData;
+          setP(resolvedPerson);
+
+          const hasD1Meta = Boolean(
+            overviewData?.meta &&
+              typeof overviewData.meta === "object" &&
+              Object.keys(overviewData.meta).length > 0
+          );
+          if (hasD1Meta) {
+            setMetaStats(overviewData.meta);
+          }
+
+          const owned = campaignRows.filter((c: any) => {
+            const st = String(c?.status ?? "").trim().toLowerCase();
+            if (st === "trash" || st === "trashed") return false;
+            return campaignFundraiserId(c) === targetId;
+          });
+
+          setCampaigns(owned);
+
+          const campaignIds = owned
+            .map((c: any) => Number(c?.id ?? 0))
+            .filter((cid: number) => cid > 0);
+
+          if (campaignIds.length === 0) {
             setDon([]);
+            setActivities([]);
+          } else {
+            const campaignIdSet = new Set<number>(campaignIds);
+
+            // Detect WordPress fallback: if D1 was bypassed, WP ignores `fundraiser_id`
+            const isWpFallback =
+              !hasD1Meta ||
+              rawDonationsInit.some((d: any) => {
+                const cid = Number(d?.campaign?.id ?? d?.campaign_id ?? 0);
+                return cid > 0 && !campaignIdSet.has(cid);
+              }) ||
+              fundraiserActivitiesRaw.some((a: any) => {
+                const cid = Number(a?.campaign_id ?? 0);
+                return cid > 0 && !campaignIdSet.has(cid);
+              });
+
+            let rawDonations = rawDonationsInit;
+            let rawActivities = fundraiserActivitiesRaw;
+
+            if (isWpFallback) {
+              const idsParam = campaignIds.join(",");
+              const [batches, wpActivities] = await Promise.all([
+                Promise.all(
+                  campaignIds.map((cid: number) =>
+                    fetchAllPages(
+                      `donations/paginated?status=completed&campaign_id=${cid}&orderby=id&order=desc&include_summary=0`,
+                      100
+                    ).catch(() => [] as any[])
+                  )
+                ),
+                fetchAllPages(
+                  `activities/paginated?campaign_ids=${idsParam}`,
+                  100
+                ).catch(() => [] as any[]),
+              ]);
+              if (!active) return;
+              rawDonations = batches.flat();
+              rawActivities = wpActivities;
+            }
+
+            setActivities(
+              rawActivities.filter((a: any) =>
+                campaignIdSet.has(Number(a?.campaign_id ?? 0))
+              )
+            );
+
+            const seen = new Set<number>();
+            const onlyCompleted = rawDonations.filter((d: any) => {
+              const donationId = Number(d?.id ?? d?.donation_id ?? 0);
+              if (donationId && seen.has(donationId)) return false;
+              if (donationId) seen.add(donationId);
+
+              const dCampaignId = Number(
+                d?.campaign?.id ?? d?.campaign_id ?? 0
+              );
+              return campaignIdSet.has(dCampaignId) && completed(d);
+            });
+
+            setDon(onlyCompleted);
           }
         }
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Unable to load details.");
+        if (active) {
+          setError(
+            e instanceof Error ? e.message : "Unable to load details."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     })();
+
+    return () => {
+      active = false;
+    };
   }, [targetId, kind]);
 
   const campaignTitleMap = useMemo(() => {
@@ -934,13 +976,11 @@ export default function PersonDetail({
     return map;
   }, [campaigns, don]);
 
-  // Completed donations strictly drive the 4 KPI summary cards
   const completedDonations = useMemo(() => don.filter(completed), [don]);
 
-  // For donors, include both completed & pending donations in the Donations table;
-  // for fundraisers, keep completed donations. Sort newest-first (with ID tie-breaker).
   const tableSourceDonations = useMemo(
-    () => (kind === "donor" ? don.filter(completedOrPending) : completedDonations),
+    () =>
+      kind === "donor" ? don.filter(completedOrPending) : completedDonations,
     [don, kind, completedDonations]
   );
 
@@ -1048,14 +1088,14 @@ export default function PersonDetail({
         : computedCamps;
 
   function openEditProfile() {
-    const u = p?.user ?? p?.donor ?? p?.profile ?? p;
+    const personObj = p?.user ?? p?.donor ?? p?.profile ?? p;
 
     setProfile({
-      first_name: String(u.first_name ?? ""),
-      last_name: String(u.last_name ?? ""),
-      email: String(u.email ?? u.user_email ?? ""),
-      username: String(u.username ?? u.user_login ?? ""),
-      phone: String(u.phone ?? ""),
+      first_name: String(personObj.first_name ?? ""),
+      last_name: String(personObj.last_name ?? ""),
+      email: String(personObj.email ?? personObj.user_email ?? ""),
+      username: String(personObj.username ?? personObj.user_login ?? ""),
+      phone: String(personObj.phone ?? ""),
     });
 
     setEditOpen(true);
@@ -1082,8 +1122,8 @@ export default function PersonDetail({
 
       setActionNotice("Donor profile updated successfully.");
       setEditOpen(false);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Update failed.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Update failed.");
     } finally {
       setActionBusy(false);
     }
@@ -1102,8 +1142,8 @@ export default function PersonDetail({
       });
 
       setActionNotice("Donor successfully made a fundraiser.");
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Conversion failed.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Conversion failed.");
     } finally {
       setActionBusy(false);
     }
@@ -1124,7 +1164,7 @@ export default function PersonDetail({
               Edit Profile
             </Button>
 
-            <Button disabled={actionBusy} onClick={makeFundraiser}>
+            <Button disabled={actionBusy} onClick={() => void makeFundraiser()}>
               Make Fundraiser
             </Button>
           </div>
@@ -1394,7 +1434,7 @@ export default function PersonDetail({
               {visibleActivities.length > 0 ? (
                 <div className="mt-6">
                   <ol className="relative space-y-1">
-                    {visibleActivities.map((item, idx) => {
+                    {visibleActivities.map((item: any, idx: number) => {
                       const visual = buildActivityVisual(
                         item,
                         kind,
@@ -1409,7 +1449,6 @@ export default function PersonDetail({
                           key={item?.id ?? `${item?.type}-${idx}`}
                           className="group relative flex gap-4 pb-5 last:pb-0"
                         >
-                          {/* Connecting vertical rail */}
                           {!isLast && (
                             <span
                               aria-hidden="true"
@@ -1417,14 +1456,12 @@ export default function PersonDetail({
                             />
                           )}
 
-                          {/* Solar Icon Node */}
                           <div
                             className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 transition-transform duration-200 group-hover:scale-105 ${styles.ring}`}
                           >
                             <Icon icon={visual.icon} className="text-xl" />
                           </div>
 
-                          {/* Event Content Card */}
                           <div className="min-w-0 flex-1 rounded-xl border border-transparent px-3 py-1.5 transition-colors duration-150 group-hover:border-ld group-hover:bg-lightgray/40 dark:group-hover:bg-white/[0.02]">
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <p className="text-sm leading-relaxed text-darklink">
@@ -1582,7 +1619,9 @@ export default function PersonDetail({
                         </TableCell>
 
                         <TableCell className="capitalize">
-                          {String(status).replace(/-/g, " ").replace(/_/g, " ")}
+                          {String(status)
+                            .replace(/-/g, " ")
+                            .replace(/_/g, " ")}
                         </TableCell>
 
                         <TableCell>${goal.toFixed(2)}</TableCell>
@@ -1592,7 +1631,8 @@ export default function PersonDetail({
                         {isAdminViewer && (
                           <TableCell>
                             {Number(
-                              campaign?.donations_count ??
+                              campaign?.paid_donations_count ??
+                                campaign?.donations_count ??
                                 campaign?.donation_count ??
                                 campaign?.total_donations ??
                                 campaign?.donations ??
@@ -1640,7 +1680,6 @@ export default function PersonDetail({
 
                   {isAdminViewer && (
                     <>
-                      
                       <TableHead>Gateway Fee</TableHead>
                       <TableHead>Platform Fee</TableHead>
                       <TableHead>Tip</TableHead>
@@ -1654,7 +1693,7 @@ export default function PersonDetail({
 
               <TableBody>
                 {pageRows.length ? (
-                  pageRows.map((d, i) => (
+                  pageRows.map((d: any, i: number) => (
                     <TableRow key={d.id || d.donation_id || i}>
                       <TableCell>#{d.id || d.donation_id || "—"}</TableCell>
 
@@ -1666,33 +1705,31 @@ export default function PersonDetail({
 
                       <TableCell>${donationAmount(d).toFixed(2)}</TableCell>
                       <TableCell className="capitalize">
-                        {String(d?.status ?? "—").replace(/-/g, " ").replace(/_/g, " ")}
+                        {String(d?.status ?? "—")
+                          .replace(/-/g, " ")
+                          .replace(/_/g, " ")}
                       </TableCell>
 
                       {isAdminViewer && (
                         <>
-                          
-
                           <TableCell>
                             $
-                            {(Number(d.gateway_fee ?? 0) / 100).toLocaleString(
-                              undefined,
-                              {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 4,
-                              }
-                            )}
+                            {(
+                              Number(d.gateway_fee ?? 0) / 100
+                            ).toLocaleString(undefined, {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 4,
+                            })}
                           </TableCell>
 
                           <TableCell>
                             $
-                            {(Number(d.platform_fee ?? 0) / 100).toLocaleString(
-                              undefined,
-                              {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 4,
-                              }
-                            )}
+                            {(
+                              Number(d.platform_fee ?? 0) / 100
+                            ).toLocaleString(undefined, {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 4,
+                            })}
                           </TableCell>
 
                           <TableCell>

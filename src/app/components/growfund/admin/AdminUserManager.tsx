@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -24,6 +25,7 @@ import {
 } from "@/components/ui/table";
 
 import { Icon } from "@iconify/react";
+import useSWR from "swr";
 
 import {
   formatDateParam,
@@ -63,12 +65,14 @@ interface GrowfundUser {
 
 interface UsersResponse {
   data: GrowfundUser[];
-  count: number;
+  count?: number;
   total: number;
   overall?: number;
-  current_page: number;
-  per_page: number;
-  has_more: boolean;
+  current_page?: number;
+  per_page?: number;
+  has_more?: boolean;
+  pagination?: Record<string, unknown>;
+  paginated?: Record<string, unknown>;
 }
 
 type SortOrder = "ASC" | "DESC";
@@ -130,13 +134,21 @@ function getRegistrationDate(user: GrowfundUser) {
   );
 }
 
+function parseLocalTimestamp(raw?: string): number {
+  if (!raw) return Number.NaN;
+  const str = String(raw).trim();
+  if (!str) return Number.NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return new Date(`${str}T00:00:00`).getTime();
+  }
+  const normalized =
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
+  return new Date(normalized).getTime();
+}
+
 function formatUserDate(value?: string) {
   if (!value) return "—";
 
-  // WordPress normally returns:
-  // 2026-09-26 05:44:32
-  //
-  // Convert it into a safer JS date format.
   const normalized = value.includes(" ")
     ? value.replace(" ", "T")
     : value;
@@ -166,24 +178,30 @@ function getInitials(name?: string, username?: string) {
   return value.substring(0, 2).toUpperCase();
 }
 
+function normalizeIdSearch(raw: string): string {
+  const trimmed = raw.trim();
+  return /^#\d+$/.test(trimmed) ? trimmed.slice(1) : trimmed;
+}
+
+function isD1UsersResponse(res: unknown): boolean {
+  if (!res || typeof res !== "object") return false;
+  const record = res as Record<string, unknown>;
+  return Boolean(
+    record.pagination &&
+      record.paginated &&
+      Array.isArray(record.data)
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /*                              Admin User Manager                            */
 /* -------------------------------------------------------------------------- */
 
 export default function AdminUserManager() {
-  const [users, setUsers] = useState<GrowfundUser[]>([]);
-
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-
   /* -------------------------------- Pagination ------------------------------- */
 
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
-
-  const [total, setTotal] = useState(0);
-  const [overall, setOverall] = useState(0);
 
   /* --------------------------------- Sorting -------------------------------- */
 
@@ -196,182 +214,219 @@ export default function AdminUserManager() {
   /* --------------------------------- Filters -------------------------------- */
 
   const [role, setRole] = useState("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
 
+  // DatePresetSelect state (`startDate` and `endDate` are exclusively for custom calendar range)
   const [dateRange, setDateRange] =
     useState<DateRangeKey>("all");
-
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const lastCommittedDatesRef = useRef<{ start: string; end: string }>({
+    start: "",
+    end: "",
+  });
 
-  /*
-   * The users endpoint currently does not expose a search parameter,
-   * so this searches only the currently loaded page.
-   */
-  const [search, setSearch] = useState("");
+  // Debounce search input by 250ms (instant clear)
+  useEffect(() => {
+    const cleaned = normalizeIdSearch(search);
+    if (!cleaned) {
+      setDebouncedSearch("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(cleaned), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  /* -------------------------------------------------------------------------- */
-  /*                                Date values                                 */
-  /* -------------------------------------------------------------------------- */
-
-  const effectiveDates = useMemo(() => {
-    if (dateRange === "custom") {
-      return {
-        startDate,
-        endDate,
-      };
+  // Wait until BOTH custom dates are selected on the calendar before committing
+  const queryDates = useMemo(() => {
+    if (dateRange === "all") {
+      const next = { start: "", end: "" };
+      lastCommittedDatesRef.current = next;
+      return next;
     }
 
-    if (dateRange === "all") {
-      return {
-        startDate: "",
-        endDate: "",
-      };
+    if (dateRange === "custom") {
+      if (startDate && endDate) {
+        const next =
+          startDate <= endDate
+            ? { start: startDate, end: endDate }
+            : { start: endDate, end: startDate };
+        lastCommittedDatesRef.current = next;
+        return next;
+      }
+      return lastCommittedDatesRef.current;
     }
 
     const range = getDateRange(dateRange);
-
-    return {
-      startDate: range.start
-        ? formatDateParam(range.start)
-        : "",
-      endDate: range.end
-        ? formatDateParam(range.end)
-        : "",
+    const next = {
+      start: range.start ? formatDateParam(range.start) : "",
+      end: range.end ? formatDateParam(range.end) : "",
     };
+    lastCommittedDatesRef.current = next;
+    return next;
   }, [dateRange, startDate, endDate]);
 
   /* -------------------------------------------------------------------------- */
-  /*                                Fetch users                                 */
+  /*                              SWR Fetch Users                               */
   /* -------------------------------------------------------------------------- */
 
-  const loadUsers = useCallback(
-    async (refresh = false) => {
-      if (refresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-
-      setError("");
-
-      try {
-        const params = new URLSearchParams({
-          page: String(page),
-          per_page: String(perPage),
-          orderby,
-          order,
-        });
-
-        /*
-         * Your backend parameter is "roles".
-         *
-         * This currently sends it as an array.
-         * Since you confirmed role filtering works, leave this as-is.
-         */
-        if (role) {
-          params.append("roles[]", role);
-        }
-
-        if (effectiveDates.startDate) {
-          params.set(
-            "start_date",
-            effectiveDates.startDate
-          );
-        }
-
-        if (effectiveDates.endDate) {
-          params.set(
-            "end_date",
-            effectiveDates.endDate
-          );
-        }
-
-        const result: UsersResponse =
-          await adminApi(
-            `users/paginated?${params.toString()}`
-          );
-
-        setUsers(
-          Array.isArray(result.data)
-            ? result.data
-            : []
-        );
-
-        setTotal(
-          Number(result.total ?? 0)
-        );
-
-        setOverall(
-          Number(
-            result.overall ??
-              result.total ??
-              0
-          )
-        );
-      } catch (err) {
-        console.error(
-          "Failed to load users:",
-          err
-        );
-
-        setUsers([]);
-
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to load users."
-        );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
+  const swrKey = useMemo(
+    () =>
+      [
+        "admin_users",
+        page,
+        perPage,
+        orderby,
+        order,
+        role,
+        debouncedSearch,
+        queryDates.start,
+        queryDates.end,
+      ] as const,
     [
       page,
       perPage,
       orderby,
       order,
       role,
-      effectiveDates.startDate,
-      effectiveDates.endDate,
+      debouncedSearch,
+      queryDates.start,
+      queryDates.end,
     ]
   );
 
-  useEffect(() => {
-    void loadUsers();
-  }, [loadUsers]);
+  const {
+    data: fetchResult,
+    error: swrError,
+    isLoading,
+    isValidating,
+    mutate,
+  } = useSWR(
+    swrKey,
+    async ([
+      ,
+      currentPage,
+      currentPerPage,
+      currentOrderby,
+      currentOrder,
+      currentRole,
+      currentSearch,
+      currentStart,
+      currentEnd,
+    ]) => {
+      const params = new URLSearchParams({
+        page: String(currentPage),
+        per_page: String(currentPerPage),
+        orderby: currentOrderby,
+        order: currentOrder,
+      });
+
+      if (currentRole) {
+        params.append("roles[]", currentRole);
+      }
+
+      if (currentSearch) {
+        params.set("search", currentSearch);
+      }
+
+      if (currentStart) {
+        params.set("start_date", currentStart);
+      }
+
+      if (currentEnd) {
+        params.set("end_date", currentEnd);
+      }
+
+      const result: UsersResponse = await adminApi(
+        `users/paginated?${params.toString()}`
+      );
+
+      const list: GrowfundUser[] = Array.isArray(result?.data)
+        ? result.data
+        : [];
+      const totalCount = Number(result?.total ?? list.length);
+      const overallCount = Number(
+        result?.overall ?? result?.total ?? list.length
+      );
+
+      return {
+        users: list,
+        total: totalCount,
+        overall: overallCount,
+        isD1: isD1UsersResponse(result),
+      };
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 30000,
+      keepPreviousData: true,
+    }
+  );
+
+  const users: GrowfundUser[] = fetchResult?.users || [];
+  const isD1Source = Boolean(fetchResult?.isD1);
+  const total = fetchResult?.total ?? 0;
+  const overall = fetchResult?.overall ?? 0;
+  const loading = isLoading;
+  const refreshing = isValidating && !isLoading;
+
+  const error = swrError
+    ? swrError instanceof Error
+      ? swrError.message
+      : "Unable to load users."
+    : "";
 
   /* -------------------------------------------------------------------------- */
-  /*                           Current-page searching                           */
+  /*               Fallback Client Filtering (WordPress API only)               */
   /* -------------------------------------------------------------------------- */
 
-  const visibleUsers = useMemo(() => {
-    const query = search
-      .trim()
-      .toLowerCase();
-
-    if (!query) {
+  const visibleUsers: GrowfundUser[] = useMemo(() => {
+    // D1 already applies role, search, and date filters across the entire database
+    if (isD1Source) {
       return users;
     }
 
+    const query = debouncedSearch.toLowerCase();
+    const startMs = queryDates.start
+      ? new Date(`${queryDates.start}T00:00:00`).getTime()
+      : null;
+    const endMs = queryDates.end
+      ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
+      : null;
+
     return users.filter((user) => {
+      if (role && String(user.role || "").toLowerCase() !== role.toLowerCase()) {
+        return false;
+      }
+
+      if (startMs !== null || endMs !== null) {
+        const ts = parseLocalTimestamp(getRegistrationDate(user));
+        if (Number.isNaN(ts)) return false;
+        if (startMs !== null && ts < startMs) return false;
+        if (endMs !== null && ts > endMs) return false;
+      }
+
+      if (!query) {
+        return true;
+      }
+
       return (
         String(user.id).includes(query) ||
-        user.name
-          ?.toLowerCase()
-          .includes(query) ||
-        user.username
-          ?.toLowerCase()
-          .includes(query) ||
-        user.email
-          ?.toLowerCase()
-          .includes(query) ||
-        user.role
-          ?.toLowerCase()
-          .includes(query)
+        user.name?.toLowerCase().includes(query) ||
+        user.username?.toLowerCase().includes(query) ||
+        user.email?.toLowerCase().includes(query) ||
+        user.role?.toLowerCase().includes(query)
       );
     });
-  }, [users, search]);
+  }, [
+    users,
+    isD1Source,
+    role,
+    debouncedSearch,
+    queryDates.start,
+    queryDates.end,
+  ]);
 
   /* -------------------------------------------------------------------------- */
   /*                                 Pagination                                 */
@@ -382,16 +437,15 @@ export default function AdminUserManager() {
     Math.ceil(total / perPage)
   );
 
-  function changePage(nextPage: number) {
-    if (
-      nextPage < 1 ||
-      nextPage > totalPages
-    ) {
-      return;
-    }
-
-    setPage(nextPage);
-  }
+  const changePage = useCallback(
+    (nextPage: number) => {
+      if (nextPage < 1 || nextPage > totalPages) {
+        return;
+      }
+      setPage(nextPage);
+    },
+    [totalPages]
+  );
 
   /* -------------------------------------------------------------------------- */
   /*                                   Sorting                                  */
@@ -442,12 +496,12 @@ export default function AdminUserManager() {
   /*                                  Filters                                   */
   /* -------------------------------------------------------------------------- */
 
+  const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
+
   const hasActiveFilters =
     role !== "" ||
     search.trim() !== "" ||
-    dateRange !== "all" ||
-    startDate !== "" ||
-    endDate !== "";
+    hasDateFilter;
 
   function clearDateFilter() {
     setDateRange("all");
@@ -459,6 +513,7 @@ export default function AdminUserManager() {
   function clearAllFilters() {
     setRole("");
     setSearch("");
+    setDebouncedSearch("");
     setDateRange("all");
     setStartDate("");
     setEndDate("");
@@ -477,9 +532,16 @@ export default function AdminUserManager() {
 
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h5 className="card-title">
-            Users
-          </h5>
+          <div className="flex items-center gap-3">
+            <h5 className="card-title">
+              Users
+            </h5>
+            {refreshing && (
+              <span className="text-xs text-primary animate-pulse">
+                Syncing...
+              </span>
+            )}
+          </div>
 
           <p className="mt-1 text-sm text-darklink">
             View registered users, account roles and registration dates.
@@ -489,9 +551,7 @@ export default function AdminUserManager() {
         <Button
           variant="outline"
           disabled={refreshing}
-          onClick={() =>
-            void loadUsers(true)
-          }
+          onClick={() => void mutate()}
         >
           <Icon
             icon="solar:refresh-line-duotone"
@@ -511,27 +571,28 @@ export default function AdminUserManager() {
       {/* -------------------------------------------------------------- */}
 
       <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-  <div className="rounded-xl border border-ld p-5">
-    <div className="flex items-center justify-between">
-      <div>
-        <p className="text-sm text-darklink">
-          Total Users
-        </p>
+        <div className="rounded-xl border border-ld p-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm text-darklink">
+                Total Users
+              </p>
 
-        <h4 className="mt-1 text-2xl font-semibold">
-          {overall.toLocaleString()}
-        </h4>
+              <h4 className="mt-1 text-2xl font-semibold">
+                {loading && !fetchResult ? "…" : overall.toLocaleString()}
+              </h4>
+            </div>
+
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-lightprimary text-primary">
+              <Icon
+                icon="solar:users-group-rounded-line-duotone"
+                className="text-2xl"
+              />
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-lightprimary text-primary">
-        <Icon
-          icon="solar:users-group-rounded-line-duotone"
-          className="text-2xl"
-        />
-      </div>
-    </div>
-  </div>
-</div>
       {/* -------------------------------------------------------------- */}
       {/* Filters                                                        */}
       {/* -------------------------------------------------------------- */}
@@ -548,10 +609,15 @@ export default function AdminUserManager() {
           <input
             type="text"
             value={search}
-            onChange={(event) =>
-              setSearch(event.target.value)
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
+            placeholder={
+              isD1Source
+                ? "Search name, username, email or ID..."
+                : "Search current page"
             }
-            placeholder="Search current page"
             className="w-full rounded-md border border-ld bg-transparent py-2.5 pl-10 pr-3 outline-none focus:border-primary"
           />
         </div>
@@ -591,20 +657,22 @@ export default function AdminUserManager() {
 
         <DatePresetSelect
           value={dateRange}
-          onChange={(value) => {
-            setDateRange(value);
-            setPage(1);
+          onChange={(nextValue) => {
+            setDateRange(nextValue);
+            if (nextValue !== "custom") {
+              setPage(1);
+            }
           }}
           startDate={startDate}
           endDate={endDate}
-          onStartDateChange={(value) => {
-            setStartDate(value);
-            setPage(1);
+          onStartDateChange={setStartDate}
+          onEndDateChange={(nextEnd) => {
+            setEndDate(nextEnd);
+            if (nextEnd) {
+              setPage(1);
+            }
           }}
-          onEndDateChange={(value) => {
-            setEndDate(value);
-            setPage(1);
-          }}
+          className="w-full"
         />
 
         {/* Page size */}
@@ -664,18 +732,18 @@ export default function AdminUserManager() {
           {search.trim() && (
             <button
               type="button"
-              onClick={() =>
-                setSearch("")
-              }
+              onClick={() => {
+                setSearch("");
+                setDebouncedSearch("");
+                setPage(1);
+              }}
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray dark:hover:bg-darkgray"
             >
               Search: {search.trim()} ×
             </button>
           )}
 
-          {(dateRange !== "all" ||
-            startDate ||
-            endDate) && (
+          {hasDateFilter && (
             <button
               type="button"
               onClick={clearDateFilter}
@@ -685,7 +753,7 @@ export default function AdminUserManager() {
                 ? `Date: ${
                     startDate || "…"
                   } – ${
-                    endDate || "…"
+                    endDate || "Select end"
                   }`
                 : `Date: ${dateRange.replaceAll(
                     "_",
@@ -716,9 +784,7 @@ export default function AdminUserManager() {
 
             <button
               type="button"
-              onClick={() =>
-                void loadUsers()
-              }
+              onClick={() => void mutate()}
               className="font-medium hover:underline"
             >
               Try again
@@ -856,7 +922,7 @@ export default function AdminUserManager() {
                     colSpan={6}
                     className="py-10 text-center text-darklink"
                   >
-                    {search.trim()
+                    {search.trim() && !isD1Source
                       ? "No users on this page match your search."
                       : hasActiveFilters
                         ? "No users match the selected filters."
@@ -870,7 +936,7 @@ export default function AdminUserManager() {
             {!loading &&
               !error &&
               visibleUsers.map(
-                (user) => (
+                (user: GrowfundUser) => (
                   <TableRow
                     key={user.id}
                   >
@@ -980,10 +1046,9 @@ export default function AdminUserManager() {
       {!loading &&
         users.length > 0 && (
           <p className="mt-3 text-xs text-darklink">
-            Search filters the users currently
-            loaded on this page. Role and date
-            filters are applied to the full user
-            list.
+            {isD1Source
+              ? "Search, role, and date filters apply across the full user list."
+              : "Search filters the users currently loaded on this page. Role and date filters are applied to the full user list."}
           </p>
         )}
     </CardBox>
