@@ -1,16 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import CardBox from "@/app/components/shared/CardBox";
 import ColumnVisibilityControl from "@/app/components/growfund/shared/ColumnVisibilityControl";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { savedDashboardUser } from "@/lib/dashboard/roles";
 import ListPagination from "@/app/components/growfund/shared/ListPagination";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,75 +29,374 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Icon } from "@iconify/react";
 import useSWR from "swr";
-import { adminApi, adminToken, dataFrom, fmtDate, idOf, money, rowsFrom } from "./adminApi";
+import {
+  adminApi,
+  adminToken,
+  dataFrom,
+  fmtDate,
+  idOf,
+  money,
+  rowsFrom,
+} from "./adminApi";
 import DatePresetSelect from "@/app/components/growfund/shared/DatePresetSelect";
 import { isDateInRange, type DateRangeKey } from "@/lib/dashboard/dateRanges";
 
-const variants: Record<string, any> = {
-  draft: "lightGray",
-  pending: "lightWarning",
-  review: "lightWarning",
-  submitted: "lightWarning",
+const USD_PREFIX = String.fromCharCode(36) + " ";
 
-  published: "lightPrimary",
-  approved: "lightSuccess",
-  active: "lightSuccess",
+type SortField =
+  | "id"
+  | "title"
+  | "goal"
+  | "donations"
+  | "created"
+  | "status"
+  | null;
+type SortDirection = "asc" | "desc";
 
-  paused: "lightWarning",
-  pause: "lightWarning",
-
-  ended: "lightPrimary",
-  completed: "lightPrimary",
-  funded: "lightSuccess",
-
-  visible: "lightSuccess",
-  hidden: "lightWarning",
-
-  declined: "lightError",
-  denied: "lightError",
-  rejected: "lightError",
-
-  cancelled: "lightError",
-  canceled: "lightError",
-
-  trash: "lightError",
-  trashed: "lightError",
+const STATUS_SORT_ORDER: Record<string, number> = {
+  pending: 1,
+  published: 2,
+  launched: 3,
+  active: 4,
+  approved: 5,
+  funded: 6,
+  completed: 7,
+  paused: 8,
+  hidden: 9,
+  ended: 10,
+  draft: 11,
+  declined: 12,
+  cancelled: 13,
+  trashed: 14,
 };
 
-function campaignStatus(row: any) {
+/* -------------------------------------------------------------------------- */
+/*                    Campaign Status Resolution & Icons                      */
+/* -------------------------------------------------------------------------- */
+
+function isTruthyFlag(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    return normalized === "1" || normalized === "true" || normalized === "yes";
+  }
+  return false;
+}
+
+function numericValue(value: any): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function raised(row: any): number {
+  const directCandidates = [
+    row?.fund_raised,
+    row?.raised_amount,
+    row?.amount_raised,
+    row?.total_raised,
+    row?.raised,
+  ];
+  for (const value of directCandidates) {
+    const n = numericValue(value);
+    if (n !== null) return n;
+  }
+  const overview = row?.__overview;
+  const overviewCandidates = [
+    overview?.fund_raised,
+    overview?.raised_amount,
+    overview?.amount_raised,
+    overview?.total_raised,
+    overview?.raised,
+    overview?.campaign?.fund_raised,
+    overview?.campaign?.raised_amount,
+    overview?.data?.fund_raised,
+    overview?.data?.raised_amount,
+  ];
+  for (const value of overviewCandidates) {
+    const n = numericValue(value);
+    if (n !== null) return n;
+  }
+  return 0;
+}
+
+function goal(row: any): number {
+  for (const value of [
+    row?.goal_amount,
+    row?.goal,
+    row?.target_amount,
+    row?.campaign?.goal_amount,
+  ]) {
+    const n = numericValue(value);
+    if (n !== null) return n;
+  }
+  return 0;
+}
+
+/**
+ * Effective campaign status precedence:
+ * 1. `trashed` (`trash` / `trashed`)
+ * 2. `pending` (`pending`, `review`, `submitted`, `awaiting_review`, `inactive`) -> Approve/Reject icon buttons take over
+ * 3. `declined` / `cancelled` / `draft` -> unapproved workflow states stay intact
+ * 4. Secondary flags on approved/live campaigns: `is_ended = 1` -> `ended`, `is_paused = 1` -> `paused`, `is_hidden = 1` -> `hidden`
+ * 5. `completed`, `funded` (`fund_raised >= goal_amount`), `launched`, `published` / `active`
+ */
+function campaignStatus(row: any): string {
   const normalize = (value: any) => String(value ?? "").trim().toLowerCase();
   const primaryStatus =
-    [row?.status, row?.campaign_status, row?.post_status].map(normalize).find(Boolean) || "unknown";
-  if (["trash", "trashed"].includes(primaryStatus)) return "trashed";
+    [
+      row?.status,
+      row?.campaign_status,
+      row?.post_status,
+      row?.campaign?.status,
+    ]
+      .map(normalize)
+      .find(Boolean) || "unknown";
 
-  const isTrue = (value: any) =>
-    value === true ||
-    value === 1 ||
-    String(value ?? "").trim().toLowerCase() === "true" ||
-    String(value ?? "").trim() === "1";
+  if (["trash", "trashed"].includes(primaryStatus)) {
+    return "trashed";
+  }
 
-  if (isTrue(row?.is_ended)) return "ended";
-  if (isTrue(row?.is_paused)) return "paused";
-  if (isTrue(row?.is_hidden)) return "hidden";
+  if (
+    ["pending", "review", "submitted", "awaiting_review", "inactive"].includes(
+      primaryStatus
+    )
+  ) {
+    return "pending";
+  }
 
-  const secondaryStatus = [row?.secondary_status, row?.campaign_secondary_status]
+  if (["declined", "denied", "rejected"].includes(primaryStatus)) {
+    return "declined";
+  }
+
+  if (["cancelled", "canceled"].includes(primaryStatus)) {
+    return "cancelled";
+  }
+
+  if (primaryStatus === "draft") {
+    return "draft";
+  }
+
+  const secondaryStatus = [
+    row?.secondary_status,
+    row?.campaign_secondary_status,
+    row?.campaign?.secondary_status,
+  ]
     .map(normalize)
     .find(Boolean);
-  if (secondaryStatus && !["", "none", "null", "default"].includes(secondaryStatus)) {
+
+  if (
+    isTruthyFlag(row?.is_ended ?? row?.campaign?.is_ended) ||
+    primaryStatus === "ended" ||
+    secondaryStatus === "ended"
+  ) {
+    return "ended";
+  }
+
+  if (
+    isTruthyFlag(row?.is_paused ?? row?.campaign?.is_paused) ||
+    ["paused", "pause"].includes(primaryStatus) ||
+    ["paused", "pause"].includes(secondaryStatus || "")
+  ) {
+    return "paused";
+  }
+
+  if (
+    isTruthyFlag(row?.is_hidden ?? row?.campaign?.is_hidden) ||
+    primaryStatus === "hidden" ||
+    secondaryStatus === "hidden"
+  ) {
+    return "hidden";
+  }
+
+  if (
+    secondaryStatus &&
+    !["", "none", "null", "default", "false", "0", "visible"].includes(
+      secondaryStatus
+    )
+  ) {
     return secondaryStatus;
   }
 
+  if (["completed", "complete"].includes(primaryStatus)) {
+    return "completed";
+  }
+
+  if (primaryStatus === "funded") {
+    return "funded";
+  }
+
+  const hasGoalFlag =
+    row?.has_goal === undefined || row?.has_goal === null
+      ? true
+      : isTruthyFlag(row?.has_goal);
   const raisedAmount = raised(row);
   const goalAmount = goal(row);
-  if (goalAmount > 0 && raisedAmount >= goalAmount) return "funded";
+  if (hasGoalFlag && goalAmount > 0 && raisedAmount >= goalAmount) {
+    return "funded";
+  }
 
   return primaryStatus;
 }
 
-function statusMatches(row: any, wanted: string) {
+function getCampaignStatusVisual(rawStatus: unknown): {
+  label: string;
+  icon: string;
+  iconClassName: string;
+} {
+  const normalized = String(rawStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (!normalized || normalized === "unknown" || normalized === "—") {
+    return {
+      label: "Unknown",
+      icon: "solar:question-circle-outline",
+      iconClassName:
+        "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+    };
+  }
+
+  const prettyLabel = normalized
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  if (["published", "active", "approved"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      icon: "solar:check-circle-outline",
+      iconClassName:
+        "text-[#16a34a] dark:text-[#4ade80] [.dark_&]:text-[#4ade80]",
+    };
+  }
+
+  if (normalized === "funded") {
+    return {
+      label: "Funded",
+      icon: "solar:confetti-outline",
+      iconClassName:
+        "text-[#16a34a] dark:text-[#4ade80] [.dark_&]:text-[#4ade80]",
+    };
+  }
+
+  if (normalized === "ended") {
+    return {
+      label: "Ended",
+      icon: "solar:close-circle-outline",
+      iconClassName:
+        "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
+    };
+  }
+
+  if (normalized === "launched") {
+    return {
+      label: "Launched",
+      icon: "solar:rocket-outline",
+      iconClassName:
+        "text-[#2563eb] dark:text-[#60a5fa] [.dark_&]:text-[#60a5fa]",
+    };
+  }
+
+  if (normalized === "completed" || normalized === "complete") {
+    return {
+      label: "Completed",
+      icon: "solar:flag-2-outline",
+      iconClassName:
+        "text-[#0d9488] dark:text-[#2dd4bf] [.dark_&]:text-[#2dd4bf]",
+    };
+  }
+
+  if (
+    [
+      "pending",
+      "review",
+      "submitted",
+      "awaiting review",
+      "awaiting_review",
+      "inactive",
+    ].includes(normalized)
+  ) {
+    return {
+      label: normalized === "inactive" ? "Pending" : prettyLabel,
+      icon: "solar:clock-circle-outline",
+      iconClassName:
+        "text-[#d97706] dark:text-[#fbbf24] [.dark_&]:text-[#fbbf24]",
+    };
+  }
+
+  if (normalized === "paused" || normalized === "pause") {
+    return {
+      label: "Paused",
+      icon: "solar:pause-circle-outline",
+      iconClassName:
+        "text-[#d97706] dark:text-[#fbbf24] [.dark_&]:text-[#fbbf24]",
+    };
+  }
+
+  if (normalized === "draft") {
+    return {
+      label: "Draft",
+      icon: "solar:document-text-outline",
+      iconClassName:
+        "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+    };
+  }
+
+  if (normalized === "hidden") {
+    return {
+      label: "Hidden",
+      icon: "solar:eye-closed-outline",
+      iconClassName:
+        "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+    };
+  }
+
+  if (["declined", "denied", "rejected"].includes(normalized)) {
+    return {
+      label: "Declined",
+      icon: "solar:forbidden-circle-outline",
+      iconClassName:
+        "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
+    };
+  }
+
+  if (["cancelled", "canceled"].includes(normalized)) {
+    return {
+      label: "Cancelled",
+      icon: "solar:close-square-outline",
+      iconClassName:
+        "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
+    };
+  }
+
+  if (["trash", "trashed"].includes(normalized)) {
+    return {
+      label: "Trashed",
+      icon: "solar:trash-bin-trash-outline",
+      iconClassName:
+        "text-[#e11d48] dark:text-[#fb7185] [.dark_&]:text-[#fb7185]",
+    };
+  }
+
+  return {
+    label: prettyLabel,
+    icon: "solar:info-circle-outline",
+    iconClassName:
+      "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+  };
+}
+
+function statusMatches(row: any, wanted: string): boolean {
   const actual = campaignStatus(row);
   if (wanted === "all") return true;
 
@@ -97,7 +407,9 @@ function statusMatches(row: any, wanted: string) {
     active: ["active"],
     funded: ["funded"],
     paused: ["paused"],
+    hidden: ["hidden"],
     completed: ["completed", "complete"],
+    ended: ["ended"],
     draft: ["draft"],
     declined: ["declined", "denied", "rejected"],
     cancelled: ["cancelled", "canceled"],
@@ -106,10 +418,16 @@ function statusMatches(row: any, wanted: string) {
   return (groups[wanted] ?? [wanted]).includes(actual);
 }
 
+/* -------------------------------------------------------------------------- */
+/*                               Row Helpers                                  */
+/* -------------------------------------------------------------------------- */
+
 function featured(row: any) {
   const value = row?.is_featured ?? row?.featured;
   if (typeof value === "string") {
-    return ["1", "true", "yes", "featured"].includes(value.trim().toLowerCase());
+    return ["1", "true", "yes", "featured"].includes(
+      value.trim().toLowerCase()
+    );
   }
   return value === true || value === 1;
 }
@@ -145,51 +463,6 @@ function campaignOwnerId(row: any) {
   );
 }
 
-function numericValue(value: any): number | null {
-  if (value === undefined || value === null || value === "") return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function raised(row: any) {
-  const directCandidates = [
-    row?.fund_raised,
-    row?.raised_amount,
-    row?.amount_raised,
-    row?.total_raised,
-    row?.raised,
-  ];
-  for (const value of directCandidates) {
-    const n = numericValue(value);
-    if (n !== null) return n;
-  }
-  const overview = row?.__overview;
-  const overviewCandidates = [
-    overview?.fund_raised,
-    overview?.raised_amount,
-    overview?.amount_raised,
-    overview?.total_raised,
-    overview?.raised,
-    overview?.campaign?.fund_raised,
-    overview?.campaign?.raised_amount,
-    overview?.data?.fund_raised,
-    overview?.data?.raised_amount,
-  ];
-  for (const value of overviewCandidates) {
-    const n = numericValue(value);
-    if (n !== null) return n;
-  }
-  return 0;
-}
-
-function goal(row: any) {
-  for (const value of [row?.goal_amount, row?.goal, row?.target_amount, row?.campaign?.goal_amount]) {
-    const n = numericValue(value);
-    if (n !== null) return n;
-  }
-  return 0;
-}
-
 function createdDate(row: any) {
   return (
     row?.date_created ??
@@ -209,6 +482,24 @@ function createdDate(row: any) {
     row?.campaign?.start_date ??
     ""
   );
+}
+
+function createdTimestamp(row: any): number {
+  const raw = createdDate(row);
+  if (!raw) return 0;
+  const str = String(raw).trim();
+  const normalized =
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
+  const ts = new Date(normalized).getTime();
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function stripTrailingHyphens(input: string): string {
+  let start = 0;
+  let end = input.length;
+  while (start < end && input[start] === "-") start += 1;
+  while (end > start && input[end - 1] === "-") end -= 1;
+  return input.slice(start, end);
 }
 
 function totalFromResponse(data: any, fallback: number) {
@@ -256,7 +547,10 @@ function getSafeImage(row: any): string {
 }
 
 function hasServerPaidCount(row: any): boolean {
-  return typeof row?.paid_donations_count === "number" && Number.isFinite(row.paid_donations_count);
+  return (
+    typeof row?.paid_donations_count === "number" &&
+    Number.isFinite(row.paid_donations_count)
+  );
 }
 
 function isD1CampaignResponse(response: any, batch: any[]): boolean {
@@ -275,7 +569,8 @@ function isD1CampaignResponse(response: any, batch: any[]): boolean {
 function dedupeCampaignRows(list: any[], prefix = "row"): any[] {
   const byId = new Map<string, any>();
   list.forEach((row, index) => {
-    const key = String(row?.id ?? row?.ID ?? row?.campaign_id ?? `${prefix}-${index}`);
+    const fallbackKey = prefix + "-" + String(index);
+    const key = String(row?.id ?? row?.ID ?? row?.campaign_id ?? fallbackKey);
     if (!byId.has(key)) byId.set(key, row);
   });
   return Array.from(byId.values());
@@ -298,7 +593,7 @@ async function fetchAllCampaignPages(
     });
     if (searchQuery) qs.set("search", searchQuery);
 
-    const response = await adminApi(`campaigns?${qs}`);
+    const response = await adminApi("campaigns?" + qs.toString());
     const batch = rowsFrom(response);
 
     if (currentPage === 1) {
@@ -312,7 +607,9 @@ async function fetchAllCampaignPages(
 
     if (
       batch.length === 0 ||
-      (expectedTotal !== null && expectedTotal > 0 && allRows.length >= expectedTotal) ||
+      (expectedTotal !== null &&
+        expectedTotal > 0 &&
+        allRows.length >= expectedTotal) ||
       batch.length < 200
     ) {
       break;
@@ -328,7 +625,9 @@ async function fetchAllCampaignPages(
 export default function AdminCampaignManager() {
   const router = useRouter();
   const adminUser = savedDashboardUser();
-  const adminUserId = Number(adminUser?.id ?? adminUser?.ID ?? adminUser?.user_id ?? 0);
+  const adminUserId = Number(
+    adminUser?.id ?? adminUser?.ID ?? adminUser?.user_id ?? 0
+  );
 
   const adminCanSeeCampaign = useCallback(
     (row: any) => {
@@ -340,6 +639,7 @@ export default function AdminCampaignManager() {
   );
 
   const [busy, setBusy] = useState<number | null>(null);
+  const [approvingId, setApprovingId] = useState<number | null>(null);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("all");
@@ -348,6 +648,8 @@ export default function AdminCampaignManager() {
   const [dateRange, setDateRange] = useState<DateRangeKey>("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [sortField, setSortField] = useState<SortField>(null);
+  const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [selected, setSelected] = useState<number[]>([]);
   const [page, setPage] = useState(1);
 
@@ -372,15 +674,37 @@ export default function AdminCampaignManager() {
 
   const [trashCampaign, setTrashCampaign] = useState<any | null>(null);
   const [trashingCampaign, setTrashingCampaign] = useState(false);
-  const [approveCampaign, setApproveCampaign] = useState<any | null>(null);
-  const [approvingCampaign, setApprovingCampaign] = useState(false);
-  const [declineCampaign, setDeclineCampaign] = useState<any | null>(null);
-  const [declineReason, setDeclineReason] = useState("");
-  const [decliningCampaign, setDecliningCampaign] = useState(false);
+
+  // Reject reason popup state
+  const [rejectCampaign, setRejectCampaign] = useState<any | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectError, setRejectError] = useState("");
+  const [rejectingCampaign, setRejectingCampaign] = useState(false);
+
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [bulkTrashOpen, setBulkTrashOpen] = useState(false);
   const [bulkTrashing, setBulkTrashing] = useState(false);
+
+  function toggleSort(field: Exclude<SortField, null>) {
+    if (sortField !== field) {
+      setSortField(field);
+      setSortDir("asc");
+    } else if (sortDir === "asc") {
+      setSortDir("desc");
+    } else {
+      setSortField(null);
+      setSortDir("asc");
+    }
+    setPage(1);
+  }
+
+  function sortIconFor(field: Exclude<SortField, null>): string {
+    if (sortField !== field) return "solar:sort-vertical-linear";
+    return sortDir === "asc"
+      ? "solar:alt-arrow-up-bold"
+      : "solar:alt-arrow-down-bold";
+  }
 
   useEffect(() => {
     const trimmed = search.trim();
@@ -392,7 +716,6 @@ export default function AdminCampaignManager() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // Group non-trash statuses under one SWR cache key so switching status tabs on D1 is 0ms
   const statusScope = status === "trash" ? "trash" : "all";
   const baseSwrKey = useMemo(
     () => ["admin_campaigns_base", statusScope, debouncedSearch] as const,
@@ -419,8 +742,10 @@ export default function AdminCampaignManager() {
           };
         }
 
-        // WordPress fallback: check both "trash" and "trashed"
-        const secondaryTrash = await fetchAllCampaignPages("trashed", currentSearch).catch(() => ({
+        const secondaryTrash = await fetchAllCampaignPages(
+          "trashed",
+          currentSearch
+        ).catch(() => ({
           rows: [],
           isD1: false,
         }));
@@ -442,7 +767,6 @@ export default function AdminCampaignManager() {
         };
       }
 
-      // WordPress fallback: WP `status=all` omits non-published statuses, so merge them in parallel
       const extraResults = await Promise.allSettled([
         fetchAllCampaignPages("pending", currentSearch),
         fetchAllCampaignPages("rejected", currentSearch),
@@ -469,12 +793,15 @@ export default function AdminCampaignManager() {
     );
   }, [baseDataset, status, adminCanSeeCampaign]);
 
-  // Secondary WordPress-only fallback if D1 was down AND a specific status wasn't in WP's base set
+  const isSecondaryFlagFilter = ["ended", "paused", "hidden", "funded"].includes(
+    status
+  );
   const needsWpSpecificStatusFetch = Boolean(
     baseDataset &&
       !baseDataset.isD1 &&
       status !== "all" &&
       status !== "trash" &&
+      !isSecondaryFlagFilter &&
       baseMatchedForSpecificStatus.length === 0
   );
 
@@ -489,7 +816,10 @@ export default function AdminCampaignManager() {
       ? (["admin_campaigns_wp_status", status, debouncedSearch] as const)
       : null,
     async ([, wantedStatus, currentSearch]) => {
-      const res = await fetchAllCampaignPages(wantedStatus, currentSearch);
+      const res = await fetchAllCampaignPages(
+        wantedStatus,
+        currentSearch
+      ).catch(() => ({ rows: [], isD1: false }));
       return dedupeCampaignRows(res.rows).filter(
         (r: any) => statusMatches(r, wantedStatus) && adminCanSeeCampaign(r)
       );
@@ -506,6 +836,41 @@ export default function AdminCampaignManager() {
     }
   }, [mutateBase, mutateWpStatus, needsWpSpecificStatusFetch]);
 
+  const applyLocalStatusChange = useCallback(
+    async (targetId: number, nextStatus: string, reasonText?: string) => {
+      await mutateBase(
+        (current: { rows: any[]; isD1: boolean } | undefined) => {
+          if (!current) return current;
+          return {
+            ...current,
+            rows: current.rows.map((item: any) =>
+              idOf(item) === targetId
+                ? {
+                    ...item,
+                    status: nextStatus,
+                    campaign_status: nextStatus,
+                    post_status: nextStatus,
+                    ...(reasonText !== undefined
+                      ? {
+                          last_decline_reason: reasonText,
+                          decline_reason: reasonText,
+                        }
+                      : {}),
+                  }
+                : item
+            ),
+          };
+        },
+        { revalidate: true }
+      );
+
+      if (needsWpSpecificStatusFetch) {
+        await mutateWpStatus();
+      }
+    },
+    [mutateBase, mutateWpStatus, needsWpSpecificStatusFetch]
+  );
+
   const rows = useMemo(() => {
     if (needsWpSpecificStatusFetch && wpSpecificRows) {
       return wpSpecificRows;
@@ -513,24 +878,118 @@ export default function AdminCampaignManager() {
     return baseDataset?.rows || [];
   }, [baseDataset, needsWpSpecificStatusFetch, wpSpecificRows]);
 
-  const loading = baseLoading || (needsWpSpecificStatusFetch && wpStatusLoading);
+  const loading =
+    baseLoading || (needsWpSpecificStatusFetch && wpStatusLoading);
   const isValidating = baseValidating || wpStatusValidating;
   const swrError = baseSwrError || wpStatusError;
   const displayError =
     actionError ||
-    (swrError instanceof Error ? swrError.message : swrError ? "Unable to load campaigns." : "");
+    (swrError instanceof Error
+      ? swrError.message
+      : swrError
+        ? "Unable to load campaigns."
+        : "");
 
   async function post(id: number, path: string, payload: any, msg: string) {
     setBusy(id);
     setActionError("");
     setNotice("");
     try {
-      const data: any = await adminApi(path, { method: "POST", body: JSON.stringify(payload) });
+      const data: any = await adminApi(path, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
       setNotice(data?.message || msg);
       await refreshCampaigns();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Action failed.");
     } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
+   * Direct WordPress API status change request on Approve icon click:
+   * Immediately sets campaign status to `published`.
+   */
+  async function approve(r: any) {
+    const id = idOf(r);
+    if (!id) return;
+    setBusy(id);
+    setApprovingId(id);
+    setActionError("");
+    setNotice("");
+    try {
+      const data: any = await adminApi(
+        "campaign/" + String(id) + "/update-status",
+        {
+          method: "POST",
+          body: JSON.stringify({ status: "published" }),
+        }
+      );
+      setNotice(data?.message || "Campaign approved and published.");
+      await applyLocalStatusChange(id, "published");
+    } catch (e) {
+      setActionError(
+        e instanceof Error ? e.message : "Unable to approve campaign."
+      );
+    } finally {
+      setApprovingId(null);
+      setBusy(null);
+    }
+  }
+
+  /**
+   * Opens the Reject popup containing the text input for the reject reason.
+   */
+  function openRejectDialog(r: any) {
+    setRejectCampaign(r);
+    setRejectReason("");
+    setRejectError("");
+  }
+
+  /**
+   * Posts WordPress API status change request with `status: "declined"` and `decline_reason`.
+   */
+  async function submitRejectCampaign(e?: FormEvent) {
+    if (e) e.preventDefault();
+    if (!rejectCampaign) return;
+
+    const trimmedReason = rejectReason.trim();
+    if (!trimmedReason) {
+      setRejectError("Please enter a reason for rejecting this campaign.");
+      return;
+    }
+
+    const id = idOf(rejectCampaign);
+    setRejectingCampaign(true);
+    setBusy(id);
+    setRejectError("");
+    setActionError("");
+    setNotice("");
+
+    try {
+      const data: any = await adminApi(
+        "campaign/" + String(id) + "/update-status",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            status: "declined",
+            decline_reason: trimmedReason,
+          }),
+        }
+      );
+      setNotice(data?.message || "Campaign rejected.");
+      setRejectCampaign(null);
+      setRejectReason("");
+      await applyLocalStatusChange(id, "declined", trimmedReason);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Unable to reject campaign.";
+      setRejectError(msg);
+      setActionError(msg);
+    } finally {
+      setRejectingCampaign(false);
       setBusy(null);
     }
   }
@@ -544,11 +1003,16 @@ export default function AdminCampaignManager() {
       if (!token) throw new Error("Please sign in to create a campaign.");
       const response = await fetch("/api/campaigns/create-draft", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({}),
       });
       const data: any = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(data?.message || "Unable to create campaign draft.");
+      if (!response.ok) {
+        throw new Error(data?.message || "Unable to create campaign draft.");
+      }
       const campaignId = Number(
         data?.data?.id ??
           data?.data?.campaign_id ??
@@ -558,11 +1022,15 @@ export default function AdminCampaignManager() {
           0
       );
       if (!campaignId) {
-        throw new Error("Campaign draft was created but no campaign ID was returned.");
+        throw new Error(
+          "Campaign draft was created but no campaign ID was returned."
+        );
       }
-      router.push(`/dashboard/campaigns/${campaignId}/edit`);
+      router.push("/dashboard/campaigns/" + String(campaignId) + "/edit");
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to create campaign draft.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to create campaign draft."
+      );
     } finally {
       setBusy(null);
     }
@@ -573,7 +1041,7 @@ export default function AdminCampaignManager() {
     setBusy(id);
     setActionError("");
     try {
-      const full: any = dataFrom(await adminApi(`campaigns/${id}`));
+      const full: any = dataFrom(await adminApi("campaigns/" + String(id)));
       const source = full?.campaign ?? full;
       const payload: Record<string, any> = {};
       const copyFields = [
@@ -609,7 +1077,9 @@ export default function AdminCampaignManager() {
       for (const field of copyFields) {
         if (source?.[field] !== undefined) payload[field] = source[field];
       }
-      payload.title = `Copy of ${source?.title || r?.title || `Campaign ${id}`}`;
+      const baseTitle =
+        source?.title || r?.title || "Campaign " + String(id);
+      payload.title = "Copy of " + String(baseTitle);
       payload.status = "draft";
       const result: any = await adminApi("campaigns/create", {
         method: "POST",
@@ -618,61 +1088,11 @@ export default function AdminCampaignManager() {
       setNotice(result?.message || "Campaign copied successfully.");
       await refreshCampaigns();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to copy campaign.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to copy campaign."
+      );
     } finally {
       setBusy(null);
-    }
-  }
-
-  function approve(r: any) {
-    setApproveCampaign(r);
-  }
-
-  async function confirmApproveCampaign() {
-    if (!approveCampaign) return;
-    const id = idOf(approveCampaign);
-    setApprovingCampaign(true);
-    setActionError("");
-    setNotice("");
-    try {
-      const data: any = await adminApi(`campaign/${id}/update-status`, {
-        method: "POST",
-        body: JSON.stringify({ status: "published" }),
-      });
-      setNotice(data?.message || "Campaign approved.");
-      setApproveCampaign(null);
-      await refreshCampaigns();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to approve campaign.");
-    } finally {
-      setApprovingCampaign(false);
-    }
-  }
-
-  function decline(r: any) {
-    setDeclineCampaign(r);
-    setDeclineReason("");
-  }
-
-  async function confirmDeclineCampaign() {
-    if (!declineCampaign) return;
-    const id = idOf(declineCampaign);
-    setDecliningCampaign(true);
-    setActionError("");
-    setNotice("");
-    try {
-      const data: any = await adminApi(`campaign/${id}/update-status`, {
-        method: "POST",
-        body: JSON.stringify({ status: "declined", decline_reason: declineReason.trim() }),
-      });
-      setNotice(data?.message || "Campaign declined.");
-      setDeclineCampaign(null);
-      setDeclineReason("");
-      await refreshCampaigns();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to decline campaign.");
-    } finally {
-      setDecliningCampaign(false);
     }
   }
 
@@ -687,7 +1107,7 @@ export default function AdminCampaignManager() {
     setActionError("");
     setNotice("");
     try {
-      const data: any = await adminApi(`campaign/${id}/delete`, {
+      const data: any = await adminApi("campaign/" + String(id) + "/delete", {
         method: "POST",
         body: JSON.stringify({}),
       });
@@ -695,7 +1115,9 @@ export default function AdminCampaignManager() {
       setTrashCampaign(null);
       await refreshCampaigns();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to move campaign to trash.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to move campaign to trash."
+      );
     } finally {
       setTrashingCampaign(false);
     }
@@ -703,7 +1125,12 @@ export default function AdminCampaignManager() {
 
   async function restore(r: any) {
     const id = idOf(r);
-    await post(id, `campaign/${id}/restore`, {}, "Campaign restored.");
+    await post(
+      id,
+      "campaign/" + String(id) + "/restore",
+      {},
+      "Campaign restored."
+    );
   }
 
   async function feature(r: any, value: boolean) {
@@ -737,7 +1164,7 @@ export default function AdminCampaignManager() {
       Array.from(files).forEach((file) => form.append("images[]", file));
       const response = await fetch("/api/campaigns/media", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: "Bearer " + token },
         body: form,
       });
       const data: any = await response.json().catch(() => null);
@@ -760,18 +1187,21 @@ export default function AdminCampaignManager() {
     const title = updateForm.title.trim();
     const description = updateForm.description.trim();
     if (!title || !description) {
-      setActionError("Title and description are required for a campaign update.");
+      setActionError(
+        "Title and description are required for a campaign update."
+      );
       return;
     }
     setPostingUpdate(true);
     setActionError("");
     setNotice("");
     try {
-      const slug = title
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
+      const slug = stripTrailingHyphens(
+        title
+          .toLowerCase()
+          .trim()
+          .replace(/[^a-z0-9]+/g, "-")
+      );
       const result: any = await adminApi("campaign/update/create", {
         method: "POST",
         body: JSON.stringify({
@@ -786,14 +1216,18 @@ export default function AdminCampaignManager() {
       setUpdateCampaign(null);
       setUpdateImages([]);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to post campaign update.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to post campaign update."
+      );
     } finally {
       setPostingUpdate(false);
     }
   }
 
   function campaignUpdateId(row: any) {
-    return Number(row?.id ?? row?.ID ?? row?.campaign_update_id ?? row?.post_id ?? 0);
+    return Number(
+      row?.id ?? row?.ID ?? row?.campaign_update_id ?? row?.post_id ?? 0
+    );
   }
 
   async function openUpdates(r: any) {
@@ -810,9 +1244,15 @@ export default function AdminCampaignManager() {
         per_page: "50",
         campaign_id: String(campaignId),
       });
-      setCampaignUpdates(rowsFrom(await adminApi(`campaign/updates/paginated?${qs}`)));
+      setCampaignUpdates(
+        rowsFrom(
+          await adminApi("campaign/updates/paginated?" + qs.toString())
+        )
+      );
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to load campaign updates.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to load campaign updates."
+      );
     } finally {
       setUpdatesLoading(false);
     }
@@ -827,12 +1267,16 @@ export default function AdminCampaignManager() {
     setCommentText("");
     try {
       const [detailResult, commentsResult] = await Promise.allSettled([
-        adminApi(`campaign/update/${id}/detail`),
-        adminApi(`campaign/update/comments/paginated?page=1&post_id=${id}`),
+        adminApi("campaign/update/" + String(id) + "/detail"),
+        adminApi(
+          "campaign/update/comments/paginated?page=1&post_id=" + String(id)
+        ),
       ]);
       if (detailResult.status === "fulfilled") {
         const detail = dataFrom(detailResult.value);
-        setSelectedUpdate(detail?.update ?? detail?.campaign_update ?? detail?.post ?? detail);
+        setSelectedUpdate(
+          detail?.update ?? detail?.campaign_update ?? detail?.post ?? detail
+        );
       }
       if (commentsResult.status === "fulfilled") {
         setUpdateComments(rowsFrom(commentsResult.value));
@@ -855,10 +1299,17 @@ export default function AdminCampaignManager() {
       });
       setCommentText("");
       setUpdateComments(
-        rowsFrom(await adminApi(`campaign/update/comments/paginated?page=1&post_id=${postId}`))
+        rowsFrom(
+          await adminApi(
+            "campaign/update/comments/paginated?page=1&post_id=" +
+              String(postId)
+          )
+        )
       );
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to add comment.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to add comment."
+      );
     } finally {
       setCommentBusy(false);
     }
@@ -873,12 +1324,17 @@ export default function AdminCampaignManager() {
     setActionError("");
     setNotice("");
     try {
-      const d: any = await adminApi("campaigns/empty-trash", { method: "POST", body: "{}" });
+      const d: any = await adminApi("campaigns/empty-trash", {
+        method: "POST",
+        body: "{}",
+      });
       setNotice(d?.message || "Campaign trash emptied.");
       setEmptyTrashOpen(false);
       await refreshCampaigns();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Unable to empty trash.");
+      setActionError(
+        e instanceof Error ? e.message : "Unable to empty trash."
+      );
     } finally {
       setEmptyingTrash(false);
     }
@@ -911,7 +1367,7 @@ export default function AdminCampaignManager() {
   }
 
   const visibleRows = useMemo(() => {
-    return rows.filter((r) => {
+    const filtered = rows.filter((r) => {
       if (!statusMatches(r, status)) return false;
       const raw = createdDate(r);
       if (dateRange === "all" && !startDate && !endDate) return true;
@@ -919,14 +1375,63 @@ export default function AdminCampaignManager() {
       const d = new Date(raw);
       if (Number.isNaN(d.getTime())) return false;
       if (startDate || endDate) {
-        if (startDate && d < new Date(`${startDate}T00:00:00`)) return false;
-        if (endDate && d > new Date(`${endDate}T23:59:59.999`)) return false;
+        if (startDate && d < new Date(startDate + "T00:00:00")) return false;
+        if (endDate && d > new Date(endDate + "T23:59:59.999")) return false;
         return true;
       }
       if (dateRange !== "all") return isDateInRange(raw, dateRange);
       return true;
     });
-  }, [rows, status, dateRange, startDate, endDate]);
+
+    if (!sortField) return filtered;
+
+    const dirMultiplier = sortDir === "asc" ? 1 : -1;
+
+    return [...filtered].sort((a, b) => {
+      if (sortField === "status") {
+        const stA = campaignStatus(a);
+        const stB = campaignStatus(b);
+        const rankA = STATUS_SORT_ORDER[stA] ?? 99;
+        const rankB = STATUS_SORT_ORDER[stB] ?? 99;
+        if (rankA !== rankB) return (rankA - rankB) * dirMultiplier;
+        const cmp = stA.localeCompare(stB);
+        if (cmp !== 0) return cmp * dirMultiplier;
+        return idOf(b) - idOf(a);
+      }
+
+      if (sortField === "id") {
+        return (idOf(a) - idOf(b)) * dirMultiplier;
+      }
+
+      if (sortField === "title") {
+        const titleA = String(a?.title ?? a?.campaign_name ?? "");
+        const titleB = String(b?.title ?? b?.campaign_name ?? "");
+        return titleA.localeCompare(titleB) * dirMultiplier;
+      }
+
+      if (sortField === "goal") {
+        const diff = raised(a) - raised(b);
+        if (diff !== 0) return diff * dirMultiplier;
+        return (goal(a) - goal(b)) * dirMultiplier;
+      }
+
+      if (sortField === "donations") {
+        const countA = hasServerPaidCount(a)
+          ? a.paid_donations_count
+          : paidCounts[idOf(a)] ?? 0;
+        const countB = hasServerPaidCount(b)
+          ? b.paid_donations_count
+          : paidCounts[idOf(b)] ?? 0;
+        return (countA - countB) * dirMultiplier;
+      }
+
+      if (sortField === "created") {
+        return (createdTimestamp(a) - createdTimestamp(b)) * dirMultiplier;
+      }
+
+      return 0;
+    });
+  }, [rows, status, dateRange, startDate, endDate, sortField, sortDir, paidCounts]);
 
   const campaignSummary = useMemo(() => {
     let live = 0;
@@ -967,7 +1472,9 @@ export default function AdminCampaignManager() {
       idsToFetch.map(async (cid) => {
         try {
           const result = await adminApi(
-            `donations/paginated?page=1&per_page=100&campaign_id=${cid}&orderby=id&order=desc&include_summary=0`
+            "donations/paginated?page=1&per_page=100&campaign_id=" +
+              String(cid) +
+              "&orderby=id&order=desc&include_summary=0"
           );
           const donationRows = rowsFrom(result);
           const count = donationRows.filter((d: any) => {
@@ -975,9 +1482,14 @@ export default function AdminCampaignManager() {
             const dStatus = String(d?.status ?? "").toLowerCase();
             return payment
               ? payment === "paid"
-              : ["paid", "completed", "complete", "successful", "success", "approved"].includes(
-                  dStatus
-                );
+              : [
+                  "paid",
+                  "completed",
+                  "complete",
+                  "successful",
+                  "success",
+                  "approved",
+                ].includes(dStatus);
           }).length;
           return [cid, count] as const;
         } catch {
@@ -987,7 +1499,10 @@ export default function AdminCampaignManager() {
       })
     ).then((entries) => {
       if (!cancelled) {
-        setPaidCounts((current) => ({ ...current, ...Object.fromEntries(entries) }));
+        setPaidCounts((current) => ({
+          ...current,
+          ...Object.fromEntries(entries),
+        }));
       }
     });
 
@@ -998,7 +1513,10 @@ export default function AdminCampaignManager() {
 
   useEffect(() => setPage(1), [status, search, dateRange, startDate, endDate]);
 
-  const pageIds = useMemo(() => pageRows.map((r) => idOf(r)).filter((id) => id > 0), [pageRows]);
+  const pageIds = useMemo(
+    () => pageRows.map((r) => idOf(r)).filter((id) => id > 0),
+    [pageRows]
+  );
   const allSelected = useMemo(
     () => pageIds.length > 0 && pageIds.every((id) => selected.includes(id)),
     [pageIds, selected]
@@ -1012,16 +1530,34 @@ export default function AdminCampaignManager() {
   };
 
   const toggle = (id: number) =>
-    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+    setSelected((s) =>
+      s.includes(id) ? s.filter((x) => x !== id) : [...s, id]
+    );
 
   return (
     <CardBox>
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          { title: "Total Campaigns", value: campaignSummary.total, icon: "solar:layers-linear" },
-          { title: "Live Campaigns", value: campaignSummary.live, icon: "solar:check-circle-linear" },
-          { title: "Ended Campaigns", value: campaignSummary.ended, icon: "solar:flag-linear" },
-          { title: "Paused Campaigns", value: campaignSummary.paused, icon: "solar:pause-circle-linear" },
+          {
+            title: "Total Campaigns",
+            value: campaignSummary.total,
+            icon: "solar:layers-linear",
+          },
+          {
+            title: "Live Campaigns",
+            value: campaignSummary.live,
+            icon: "solar:check-circle-linear",
+          },
+          {
+            title: "Ended Campaigns",
+            value: campaignSummary.ended,
+            icon: "solar:flag-linear",
+          },
+          {
+            title: "Paused Campaigns",
+            value: campaignSummary.paused,
+            icon: "solar:pause-circle-linear",
+          },
         ].map((item) => (
           <div
             key={item.title}
@@ -1031,7 +1567,7 @@ export default function AdminCampaignManager() {
               <p className="text-sm font-medium text-darklink">{item.title}</p>
               <Icon icon={item.icon} className="text-2xl text-primary" />
             </div>
-            <h3 className="mt-4 text-3xl font-semibold">
+            <h3 className="mt-4 text-3xl font-semibold tabular-nums">
               {loading ? "..." : item.value.toLocaleString()}
             </h3>
           </div>
@@ -1043,10 +1579,14 @@ export default function AdminCampaignManager() {
           <div className="flex items-center gap-3">
             <h5 className="card-title">Campaigns</h5>
             {isValidating && (
-              <span className="text-xs text-primary animate-pulse">Syncing...</span>
+              <span className="text-xs text-primary animate-pulse">
+                Syncing...
+              </span>
             )}
           </div>
-          <p className="mt-1 text-sm text-darklink">Review and manage campaigns.</p>
+          <p className="mt-1 text-sm text-darklink">
+            Review and manage campaigns.
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {selected.length > 0 && (
@@ -1057,7 +1597,10 @@ export default function AdminCampaignManager() {
               <Button variant="outline" onClick={() => bulk("restore")}>
                 <Icon icon="solar:restart-line-duotone" /> Restore selected
               </Button>
-              <Button variant="outline" onClick={() => setBulkTrashOpen(true)}>
+              <Button
+                variant="outline"
+                onClick={() => setBulkTrashOpen(true)}
+              >
                 Trash selected
               </Button>
             </>
@@ -1065,7 +1608,11 @@ export default function AdminCampaignManager() {
           <Button variant="outline" onClick={emptyTrash}>
             <Icon icon="solar:trash-bin-trash-line-duotone" /> Empty trash
           </Button>
-          <Button type="button" disabled={busy === -1} onClick={() => void createDraft()}>
+          <Button
+            type="button"
+            disabled={busy === -1}
+            onClick={() => void createDraft()}
+          >
             <Icon icon="solar:add-circle-line-duotone" />
             {busy === -1 ? "Creating…" : "New Campaign"}
           </Button>
@@ -1083,9 +1630,11 @@ export default function AdminCampaignManager() {
           <option value="launched">Launched</option>
           <option value="published">Published</option>
           <option value="paused">Paused</option>
+          <option value="hidden">Hidden</option>
           <option value="active">Active</option>
           <option value="funded">Funded</option>
           <option value="completed">Completed</option>
+          <option value="ended">Ended</option>
           <option value="draft">Draft</option>
           <option value="declined">Declined</option>
           <option value="cancelled">Cancelled</option>
@@ -1107,19 +1656,25 @@ export default function AdminCampaignManager() {
                 return (
                   <Link
                     key={rid}
-                    href={`/dashboard/campaigns/${rid}/overview`}
+                    href={"/dashboard/campaigns/" + String(rid) + "/overview"}
                     className="flex items-center gap-3 rounded-md px-3 py-2 hover:bg-lightgray"
                   >
                     {image ? (
-                      <img src={String(image)} alt="" className="h-9 w-9 rounded-md object-cover" />
+                      <img
+                        src={String(image)}
+                        alt=""
+                        className="h-9 w-9 rounded-md object-cover"
+                      />
                     ) : (
                       <span className="h-9 w-9 rounded-md bg-lightgray" />
                     )}
                     <span className="min-w-0">
                       <span className="block truncate font-medium">
-                        {r?.title || `Campaign #${rid}`}
+                        {r?.title || "Campaign #" + String(rid)}
                       </span>
-                      <span className="text-xs text-darklink">Campaign #{rid}</span>
+                      <span className="text-xs text-darklink">
+                        Campaign #{rid}
+                      </span>
                     </span>
                   </Link>
                 );
@@ -1137,7 +1692,12 @@ export default function AdminCampaignManager() {
         />
       </div>
 
-      {(status !== "all" || search.trim() || dateRange !== "all" || startDate || endDate) && (
+      {(status !== "all" ||
+        search.trim() ||
+        dateRange !== "all" ||
+        startDate ||
+        endDate ||
+        sortField !== null) && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium">Active filters:</span>
           {status !== "all" && (
@@ -1183,6 +1743,18 @@ export default function AdminCampaignManager() {
               Date range: {startDate || "…"} – {endDate || "…"} ×
             </button>
           )}
+          {sortField !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                setSortField(null);
+                setSortDir("asc");
+              }}
+              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+            >
+              Sort: {sortField} ({sortDir}) ×
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1191,6 +1763,8 @@ export default function AdminCampaignManager() {
               setDateRange("all");
               setStartDate("");
               setEndDate("");
+              setSortField(null);
+              setSortDir("asc");
               setPage(1);
             }}
             className="text-xs font-medium text-primary hover:underline"
@@ -1217,13 +1791,13 @@ export default function AdminCampaignManager() {
           columns={[
             "Select",
             "ID",
-            "Campaign",
+            "Featured",
+            "Campaign Name",
             "Creator",
-            "Status",
-            "Raised / Goal",
+            "Goal",
             "Donations",
-            "Created",
-            "State",
+            "Date Created",
+            "Status",
             "Actions",
           ]}
         />
@@ -1236,14 +1810,83 @@ export default function AdminCampaignManager() {
               <TableHead className="w-10">
                 <Checkbox checked={allSelected} onCheckedChange={toggleAll} />
               </TableHead>
-              <TableHead>ID</TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("id")}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                >
+                  ID
+                  <Icon icon={sortIconFor("id")} className="text-sm opacity-70" />
+                </button>
+              </TableHead>
               <TableHead>Featured</TableHead>
-              <TableHead>Campaign Name</TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("title")}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                >
+                  Campaign Name
+                  <Icon
+                    icon={sortIconFor("title")}
+                    className="text-sm opacity-70"
+                  />
+                </button>
+              </TableHead>
               <TableHead>Creator</TableHead>
-              <TableHead>Goal</TableHead>
-              <TableHead>Donations</TableHead>
-              <TableHead>Date Created</TableHead>
-              <TableHead>Status</TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("goal")}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                >
+                  Goal
+                  <Icon
+                    icon={sortIconFor("goal")}
+                    className="text-sm opacity-70"
+                  />
+                </button>
+              </TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("donations")}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                >
+                  Donations
+                  <Icon
+                    icon={sortIconFor("donations")}
+                    className="text-sm opacity-70"
+                  />
+                </button>
+              </TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("created")}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                >
+                  Date Created
+                  <Icon
+                    icon={sortIconFor("created")}
+                    className="text-sm opacity-70"
+                  />
+                </button>
+              </TableHead>
+              <TableHead>
+                <button
+                  type="button"
+                  onClick={() => toggleSort("status")}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                >
+                  Status
+                  <Icon
+                    icon={sortIconFor("status")}
+                    className="text-sm opacity-70"
+                  />
+                </button>
+              </TableHead>
               <TableHead className="text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
@@ -1256,7 +1899,10 @@ export default function AdminCampaignManager() {
               </TableRow>
             ) : visibleRows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={10} className="py-10 text-center text-darklink">
+                <TableCell
+                  colSpan={10}
+                  className="py-10 text-center text-darklink"
+                >
                   No campaigns found.
                 </TableCell>
               </TableRow>
@@ -1264,15 +1910,52 @@ export default function AdminCampaignManager() {
               pageRows.map((r) => {
                 const id = idOf(r);
                 const st = campaignStatus(r);
+                const rawPrimary = String(
+                  r?.status ?? r?.campaign_status ?? ""
+                )
+                  .trim()
+                  .toLowerCase();
+                const statusVisual = getCampaignStatusVisual(st);
+                const statusIconClasses =
+                  "shrink-0 text-lg " + statusVisual.iconClassName;
                 const isFeatured = featured(r);
                 const isBusy = busy === id;
+                const isApprovingThis = approvingId === id;
                 const g = goal(r);
                 const a = raised(r);
-                const pct = g > 0 ? Math.min(100, Math.round((a / g) * 100)) : 0;
+                const pct =
+                  g > 0 ? Math.min(100, Math.round((a / g) * 100)) : 0;
+                const pctWidth = String(pct) + "%";
                 const imgUrl = getSafeImage(r);
                 const donationCount = hasServerPaidCount(r)
                   ? r.paid_donations_count
                   : paidCounts[id];
+                const rowCurrency = r.currency || USD_PREFIX;
+
+                const canReviewStatus =
+                  st === "pending" ||
+                  (![
+                    "published",
+                    "approved",
+                    "active",
+                    "completed",
+                    "complete",
+                    "funded",
+                    "launched",
+                    "trashed",
+                    "trash",
+                  ].includes(rawPrimary) &&
+                    ![
+                      "published",
+                      "approved",
+                      "active",
+                      "completed",
+                      "funded",
+                      "launched",
+                      "ended",
+                      "trashed",
+                      "trash",
+                    ].includes(st));
 
                 return (
                   <TableRow key={id}>
@@ -1290,20 +1973,35 @@ export default function AdminCampaignManager() {
                         className="text-xl"
                         title={isFeatured ? "Unfeature" : "Feature"}
                       >
-                        <Icon icon={isFeatured ? "solar:star-bold" : "solar:star-line-duotone"} />
+                        <Icon
+                          icon={isFeatured ? "solar:star-bold" : "solar:star-line-duotone"}
+                          className={`size-5 transition-colors ${
+                            isFeatured
+                              ? "text-yellow-500 dark:text-yellow-400 [.dark_&]:text-yellow-400"
+                              : "text-slate-400 dark:text-slate-500"
+                          }`}
+                        />
                       </button>
                     </TableCell>
                     <TableCell>
                       <Link
                         className="flex items-center gap-3 font-medium hover:text-primary"
-                        href={`/dashboard/campaigns/${id}/edit`}
+                        href={"/dashboard/campaigns/" + String(id) + "/edit"}
                       >
                         {imgUrl ? (
-                          <img src={imgUrl} alt="" className="h-11 w-11 rounded-md object-cover" />
+                          <img
+                            src={imgUrl}
+                            alt=""
+                            className="h-11 w-11 rounded-md object-cover"
+                          />
                         ) : (
                           <span className="h-11 w-11 rounded-md bg-lightgray" />
                         )}
-                        <span>{r.title || r.campaign_name || `Campaign #${id}`}</span>
+                        <span>
+                          {r.title ||
+                            r.campaign_name ||
+                            "Campaign #" + String(id)}
+                        </span>
                       </Link>
                     </TableCell>
                     <TableCell>{creator(r)}</TableCell>
@@ -1314,68 +2012,107 @@ export default function AdminCampaignManager() {
                           <div className="my-1 h-1.5 rounded-full bg-lightgray">
                             <div
                               className="h-full rounded-full bg-primary"
-                              style={{ width: `${pct}%` }}
+                              style={{ width: pctWidth }}
                             />
                           </div>
                           <div className="text-xs text-darklink">
-                            {money(a, r.currency || "$ ")} of {money(g, r.currency || "$ ")}
+                            {money(a, rowCurrency)} of {money(g, rowCurrency)}
                           </div>
                         </div>
                       ) : (
                         <span className="text-darklink">-No Goal Set-</span>
                       )}
                     </TableCell>
-                    <TableCell>{donationCount ?? "…"}</TableCell>
+                    <TableCell className="tabular-nums">
+                      {donationCount ?? "…"}
+                    </TableCell>
                     <TableCell>{fmtDate(createdDate(r))}</TableCell>
                     <TableCell>
-                      {["pending", "review", "submitted"].includes(st) ? (
-                        <div className="flex gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-success"
+                      {st === "pending" ? (
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
                             disabled={isBusy}
-                            onClick={() => approve(r)}
-                            title="Approve"
+                            onClick={() => void approve(r)}
+                            title="Approve and publish campaign"
+                            aria-label="Approve and publish campaign"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#bbf7d0] bg-[#dcfce7] text-[#166534] transition-colors hover:bg-[#bbf7d0] disabled:opacity-50 [.dark_&]:border-[#22c55e]/30 [.dark_&]:bg-[#22c55e]/15 [.dark_&]:text-[#4ade80] [.dark_&]:hover:bg-[#22c55e]/25"
                           >
-                            <Icon icon="solar:check-circle-bold" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-error"
+                            <Icon
+                              icon={
+                                isApprovingThis
+                                  ? "solar:refresh-line-duotone"
+                                  : "solar:check-circle-outline"
+                              }
+                              className={
+                                isApprovingThis
+                                  ? "animate-spin text-lg"
+                                  : "text-lg"
+                              }
+                            />
+                          </button>
+                          <button
+                            type="button"
                             disabled={isBusy}
-                            onClick={() => decline(r)}
-                            title="Decline"
+                            onClick={() => openRejectDialog(r)}
+                            title="Reject campaign"
+                            aria-label="Reject campaign"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#fecaca] bg-[#fee2e2] text-[#dc2626] transition-colors hover:bg-[#fecaca] disabled:opacity-50 [.dark_&]:border-[#ef4444]/30 [.dark_&]:bg-[#ef4444]/15 [.dark_&]:text-[#f87171] [.dark_&]:hover:bg-[#ef4444]/25"
                           >
-                            <Icon icon="solar:close-circle-bold" />
-                          </Button>
+                            <Icon
+                              icon="solar:close-circle-outline"
+                              className="text-lg"
+                            />
+                          </button>
                         </div>
                       ) : (
-                        <Badge variant={variants[st] || "lightPrimary"}>{st}</Badge>
+                        <div className="inline-flex items-center gap-2 whitespace-nowrap">
+                          <Icon
+                            icon={statusVisual.icon}
+                            className={statusIconClasses}
+                          />
+                          <span className="text-sm text-dark dark:text-white [.dark_&]:text-white">
+                            {statusVisual.label}
+                          </span>
+                        </div>
                       )}
                     </TableCell>
                     <TableCell className="text-right">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="outline" size="sm" disabled={isBusy}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={isBusy}
+                          >
                             <Icon icon="solar:menu-dots-bold" />
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-56">
                           <DropdownMenuItem onClick={() => openPostUpdate(r)}>
-                            <Icon icon="solar:document-add-line-duotone" /> Post an update
+                            <Icon icon="solar:document-add-line-duotone" /> Post
+                            an update
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => void openUpdates(r)}>
-                            <Icon icon="solar:notes-line-duotone" /> View updates
+                          <DropdownMenuItem
+                            onClick={() => void openUpdates(r)}
+                          >
+                            <Icon icon="solar:notes-line-duotone" /> View
+                            updates
                           </DropdownMenuItem>
                           <DropdownMenuItem asChild>
-                            <Link href={`/dashboard/campaigns/${id}/overview`}>
-                              <Icon icon="solar:chart-2-line-duotone" /> Overview
+                            <Link
+                              href={
+                                "/dashboard/campaigns/" +
+                                String(id) +
+                                "/overview"
+                              }
+                            >
+                              <Icon icon="solar:chart-2-line-duotone" />{" "}
+                              Overview
                             </Link>
                           </DropdownMenuItem>
                           <DropdownMenuItem asChild>
-                            <Link href={`/campaign/${id}`}>
+                            <Link href={"/campaign/" + String(id)}>
                               <Icon icon="solar:eye-line-duotone" /> Preview
                             </Link>
                           </DropdownMenuItem>
@@ -1383,23 +2120,21 @@ export default function AdminCampaignManager() {
                             <Icon icon="solar:copy-line-duotone" /> Make a copy
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
-                          {!["published", "approved", "active", "trashed", "trash"].includes(
-                            st
-                          ) && (
+                          {canReviewStatus && (
                             <>
                               <DropdownMenuItem
-                                onSelect={() => approve(r)}
+                                onSelect={() => void approve(r)}
                                 className="text-success focus:text-success"
                               >
-                                <Icon icon="solar:check-circle-bold" />
+                                <Icon icon="solar:check-circle-outline" />
                                 Approve & Publish
                               </DropdownMenuItem>
                               <DropdownMenuItem
-                                onSelect={() => decline(r)}
+                                onSelect={() => openRejectDialog(r)}
                                 className="text-error focus:text-error"
                               >
-                                <Icon icon="solar:close-circle-bold" />
-                                Decline
+                                <Icon icon="solar:close-circle-outline" />
+                                Reject
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                             </>
@@ -1439,100 +2174,69 @@ export default function AdminCampaignManager() {
       />
 
       <Dialog
-        open={Boolean(approveCampaign)}
+        open={Boolean(rejectCampaign)}
         onOpenChange={(open) => {
-          if (!open && !approvingCampaign) setApproveCampaign(null);
-        }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Approve campaign?</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            <p className="text-sm text-darklink">
-              Are you sure you want to approve and publish{" "}
-              <span className="font-medium text-dark">
-                {approveCampaign?.title ||
-                  approveCampaign?.campaign_name ||
-                  `Campaign #${approveCampaign ? idOf(approveCampaign) : ""}`}
-              </span>
-              ?
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={approvingCampaign}
-                onClick={() => setApproveCampaign(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                disabled={approvingCampaign}
-                onClick={() => void confirmApproveCampaign()}
-              >
-                <Icon icon="solar:check-circle-bold" />
-                {approvingCampaign ? "Publishing…" : "Approve & Publish"}
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(declineCampaign)}
-        onOpenChange={(open) => {
-          if (!open && !decliningCampaign) {
-            setDeclineCampaign(null);
-            setDeclineReason("");
+          if (!open && !rejectingCampaign) {
+            setRejectCampaign(null);
+            setRejectReason("");
+            setRejectError("");
           }
         }}
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Decline campaign?</DialogTitle>
+            <DialogTitle>Reject campaign</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
+          <form onSubmit={submitRejectCampaign} className="space-y-4">
             <p className="text-sm text-darklink">
-              Please provide a reason for declining{" "}
-              <span className="font-medium text-dark">
-                {declineCampaign?.title ||
-                  declineCampaign?.campaign_name ||
-                  `Campaign #${declineCampaign ? idOf(declineCampaign) : ""}`}
+              Enter a reject reason for{" "}
+              <span className="font-medium text-dark dark:text-white">
+                {rejectCampaign?.title ||
+                  rejectCampaign?.campaign_name ||
+                  "Campaign #" +
+                    (rejectCampaign ? String(idOf(rejectCampaign)) : "")}
               </span>
               .
             </p>
-            <textarea
-              value={declineReason}
-              onChange={(e) => setDeclineReason(e.target.value)}
-              placeholder="Reason for declining this campaign..."
-              rows={4}
-              className="w-full rounded-md border border-ld bg-transparent px-3 py-2.5"
-            />
+            <div>
+              <input
+                type="text"
+                autoFocus
+                value={rejectReason}
+                onChange={(e) => {
+                  setRejectReason(e.target.value);
+                  if (rejectError) setRejectError("");
+                }}
+                placeholder="Reason for rejecting this campaign..."
+                className="w-full rounded-md border border-ld bg-transparent px-3 py-2.5 text-sm text-dark dark:text-white"
+              />
+              {rejectError && (
+                <p className="mt-1.5 text-xs text-error">{rejectError}</p>
+              )}
+            </div>
             <div className="flex justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
-                disabled={decliningCampaign}
+                disabled={rejectingCampaign}
                 onClick={() => {
-                  setDeclineCampaign(null);
-                  setDeclineReason("");
+                  setRejectCampaign(null);
+                  setRejectReason("");
+                  setRejectError("");
                 }}
               >
                 Cancel
               </Button>
               <Button
-                type="button"
+                type="submit"
                 variant="destructive"
-                disabled={decliningCampaign}
-                onClick={() => void confirmDeclineCampaign()}
+                disabled={rejectingCampaign || !rejectReason.trim()}
               >
-                <Icon icon="solar:close-circle-bold" />
-                {decliningCampaign ? "Declining…" : "Decline Campaign"}
+                <Icon icon="solar:close-circle-outline" />
+                {rejectingCampaign ? "Rejecting…" : "Reject Campaign"}
               </Button>
             </div>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -1548,7 +2252,8 @@ export default function AdminCampaignManager() {
           </DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-darklink">
-              Permanently delete all trashed campaigns? This action cannot be undone.
+              Permanently delete all trashed campaigns? This action cannot be
+              undone.
             </p>
             <div className="flex justify-end gap-2">
               <Button
@@ -1586,8 +2291,9 @@ export default function AdminCampaignManager() {
           <div className="space-y-4">
             <p className="text-sm text-darklink">
               Are you sure you want to move{" "}
-              <span className="font-medium text-dark">
-                {selected.length} selected campaign{selected.length === 1 ? "" : "s"}
+              <span className="font-medium text-dark dark:text-white">
+                {selected.length} selected campaign
+                {selected.length === 1 ? "" : "s"}
               </span>{" "}
               to trash?
             </p>
@@ -1630,10 +2336,11 @@ export default function AdminCampaignManager() {
           <div className="space-y-4">
             <p className="text-sm text-darklink">
               Are you sure you want to move{" "}
-              <span className="font-medium text-dark">
+              <span className="font-medium text-dark dark:text-white">
                 {trashCampaign?.title ||
                   trashCampaign?.campaign_name ||
-                  `Campaign #${trashCampaign ? idOf(trashCampaign) : ""}`}
+                  "Campaign #" +
+                    (trashCampaign ? String(idOf(trashCampaign)) : "")}
               </span>{" "}
               to trash?
             </p>
@@ -1663,7 +2370,10 @@ export default function AdminCampaignManager() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={Boolean(updateCampaign)} onOpenChange={(v) => !v && setUpdateCampaign(null)}>
+      <Dialog
+        open={Boolean(updateCampaign)}
+        onOpenChange={(v) => !v && setUpdateCampaign(null)}
+      >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>Post an update</DialogTitle>
@@ -1671,16 +2381,21 @@ export default function AdminCampaignManager() {
           {updateCampaign && (
             <div className="rounded-md border border-ld p-4">
               <div className="font-medium">
-                {updateCampaign.title || `Campaign #${idOf(updateCampaign)}`}
+                {updateCampaign.title ||
+                  "Campaign #" + String(idOf(updateCampaign))}
               </div>
-              <div className="text-sm text-darklink">by {creator(updateCampaign)}</div>
+              <div className="text-sm text-darklink">
+                by {creator(updateCampaign)}
+              </div>
             </div>
           )}
           <label className="text-sm">
             Title
             <input
               value={updateForm.title}
-              onChange={(e) => setUpdateForm({ ...updateForm, title: e.target.value })}
+              onChange={(e) =>
+                setUpdateForm({ ...updateForm, title: e.target.value })
+              }
               placeholder="e.g. We already reached 50% of the revenue!"
               className="mt-1 w-full rounded-md border border-ld bg-transparent px-3 py-2.5"
             />
@@ -1688,9 +2403,14 @@ export default function AdminCampaignManager() {
           <div>
             <div className="mb-1 text-sm">Image</div>
             <label className="flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed border-ld bg-lightgray/30 px-4 text-center">
-              <Icon icon="solar:gallery-add-line-duotone" className="text-3xl" />
+              <Icon
+                icon="solar:gallery-add-line-duotone"
+                className="text-3xl"
+              />
               <span className="text-sm text-darklink">
-                {uploadingUpdateImage ? "Uploading…" : "Click to upload an update image"}
+                {uploadingUpdateImage
+                  ? "Uploading…"
+                  : "Click to upload an update image"}
               </span>
               <input
                 type="file"
@@ -1703,7 +2423,8 @@ export default function AdminCampaignManager() {
             </label>
             {updateImages.length > 0 && (
               <div className="mt-2 text-xs text-darklink">
-                {updateImages.length} image{updateImages.length === 1 ? "" : "s"} uploaded.
+                {updateImages.length} image
+                {updateImages.length === 1 ? "" : "s"} uploaded.
               </div>
             )}
           </div>
@@ -1711,7 +2432,9 @@ export default function AdminCampaignManager() {
             Description
             <textarea
               value={updateForm.description}
-              onChange={(e) => setUpdateForm({ ...updateForm, description: e.target.value })}
+              onChange={(e) =>
+                setUpdateForm({ ...updateForm, description: e.target.value })
+              }
               rows={5}
               className="mt-1 w-full rounded-md border border-ld bg-transparent px-3 py-2.5"
             />
@@ -1724,7 +2447,10 @@ export default function AdminCampaignManager() {
             >
               Cancel
             </Button>
-            <Button onClick={submitPostUpdate} disabled={postingUpdate || uploadingUpdateImage}>
+            <Button
+              onClick={submitPostUpdate}
+              disabled={postingUpdate || uploadingUpdateImage}
+            >
               {postingUpdate ? "Posting…" : "Post"}
             </Button>
           </div>
@@ -1748,9 +2474,12 @@ export default function AdminCampaignManager() {
             <div className="flex items-center justify-between rounded-md border border-ld p-4">
               <div>
                 <div className="font-medium">
-                  {updatesCampaign.title || `Campaign #${idOf(updatesCampaign)}`}
+                  {updatesCampaign.title ||
+                    "Campaign #" + String(idOf(updatesCampaign))}
                 </div>
-                <div className="text-sm text-darklink">Published updates for this campaign</div>
+                <div className="text-sm text-darklink">
+                  Published updates for this campaign
+                </div>
               </div>
               <Button
                 size="sm"
@@ -1766,7 +2495,9 @@ export default function AdminCampaignManager() {
           )}
           <div className="max-h-[60vh] overflow-y-auto">
             {updatesLoading ? (
-              <div className="py-10 text-center text-darklink">Loading updates…</div>
+              <div className="py-10 text-center text-darklink">
+                Loading updates…
+              </div>
             ) : campaignUpdates.length === 0 ? (
               <div className="py-10 text-center text-darklink">
                 No updates have been posted for this campaign.
@@ -1785,14 +2516,24 @@ export default function AdminCampaignManager() {
                       <div className="flex items-start justify-between gap-4">
                         <div>
                           <div className="font-medium">
-                            {u?.title || u?.post_title || `Update #${uid}`}
+                            {u?.title ||
+                              u?.post_title ||
+                              "Update #" + String(uid)}
                           </div>
                           <div className="mt-1 line-clamp-2 text-sm text-darklink">
-                            {u?.description || u?.content || u?.post_content || ""}
+                            {u?.description ||
+                              u?.content ||
+                              u?.post_content ||
+                              ""}
                           </div>
                         </div>
                         <div className="whitespace-nowrap text-xs text-darklink">
-                          {fmtDate(u?.date_created || u?.created_at || u?.date || u?.post_date)}
+                          {fmtDate(
+                            u?.date_created ||
+                              u?.created_at ||
+                              u?.date ||
+                              u?.post_date
+                          )}
                         </div>
                       </div>
                     </button>
@@ -1813,7 +2554,9 @@ export default function AdminCampaignManager() {
                 </Button>
                 <div>
                   <h6 className="text-lg font-semibold">
-                    {selectedUpdate?.title || selectedUpdate?.post_title || "Campaign update"}
+                    {selectedUpdate?.title ||
+                      selectedUpdate?.post_title ||
+                      "Campaign update"}
                   </h6>
                   <div className="mt-1 text-xs text-darklink">
                     {fmtDate(
@@ -1833,24 +2576,36 @@ export default function AdminCampaignManager() {
                 <div className="border-t border-border pt-4">
                   <div className="mb-3 font-medium">Comments</div>
                   {commentsLoading ? (
-                    <div className="text-sm text-darklink">Loading comments…</div>
+                    <div className="text-sm text-darklink">
+                      Loading comments…
+                    </div>
                   ) : updateComments.length === 0 ? (
                     <div className="text-sm text-darklink">No comments yet.</div>
                   ) : (
                     <div className="space-y-3">
-                      {updateComments.map((c, i) => (
-                        <div key={c?.id || c?.comment_id || i} className="rounded-md border border-ld p-3">
-                          <div className="text-sm">
-                            {c?.content || c?.comment_content || c?.message || ""}
+                      {updateComments.map((c, i) => {
+                        const rawCommentDate =
+                          c?.date_created || c?.created_at || c?.date;
+                        return (
+                          <div
+                            key={c?.id || c?.comment_id || i}
+                            className="rounded-md border border-ld p-3"
+                          >
+                            <div className="text-sm">
+                              {c?.content ||
+                                c?.comment_content ||
+                                c?.message ||
+                                ""}
+                            </div>
+                            <div className="mt-1 text-xs text-darklink">
+                              {c?.author_name || c?.user?.name || c?.name || ""}
+                              {rawCommentDate
+                                ? " • " + fmtDate(rawCommentDate)
+                                : ""}
+                            </div>
                           </div>
-                          <div className="mt-1 text-xs text-darklink">
-                            {c?.author_name || c?.user?.name || c?.name || ""}
-                            {c?.date_created || c?.created_at || c?.date
-                              ? ` • ${fmtDate(c?.date_created || c?.created_at || c?.date)}`
-                              : ""}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                   <div className="mt-4 flex gap-2">

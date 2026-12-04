@@ -42,6 +42,8 @@ import {
   type DateRangeKey,
 } from "@/lib/dashboard/dateRanges";
 
+const USD_SIGN = String.fromCharCode(36);
+
 type SummaryKey = "all" | "completed" | "pending" | "failed";
 type DonationSummary = Record<SummaryKey, number | null>;
 
@@ -59,15 +61,226 @@ const EMPTY_SUMMARY: DonationSummary = {
   failed: null,
 };
 
+const COMPLETED_STATUS_SET = new Set([
+  "completed",
+  "complete",
+  "paid",
+  "approved",
+  "success",
+  "successful",
+]);
+
+/* -------------------------------------------------------------------------- */
+/*                         String & Parsing Utilities                         */
+/* -------------------------------------------------------------------------- */
+
+function isDigitsOnly(value: string): boolean {
+  if (!value) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function isIsoYmd(value: string): boolean {
+  if (value.length !== 10) return false;
+  for (let i = 0; i < 10; i += 1) {
+    if (i === 4 || i === 7) {
+      if (value[i] !== "-") return false;
+    } else {
+      const code = value.charCodeAt(i);
+      if (code < 48 || code > 57) return false;
+    }
+  }
+  return true;
+}
+
+function isThreeLetterAlpha(value: string): boolean {
+  if (value.length !== 3) return false;
+  const upper = value.toUpperCase();
+  for (let i = 0; i < 3; i += 1) {
+    const code = upper.charCodeAt(i);
+    if (code < 65 || code > 90) return false;
+  }
+  return true;
+}
+
+function isSimpleDecimal(input: string): boolean {
+  if (!input) return false;
+  let dotCount = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === ".") {
+      dotCount += 1;
+      if (dotCount > 1) return false;
+    } else {
+      const code = ch.charCodeAt(0);
+      if (code < 48 || code > 57) return false;
+    }
+  }
+  return input !== ".";
+}
+
+function parseJsonObject(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, any>;
+  }
+  return null;
+}
+
+function isTruthyFlag(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    return (
+      normalized === "1" ||
+      normalized === "true" ||
+      normalized === "yes"
+    );
+  }
+  return false;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                      Donation Status & Badge Styling                       */
+/* -------------------------------------------------------------------------- */
+
 function isTrashedStatus(s: string) {
   return s === "trash" || s === "trashed";
 }
 
-function statusOf(r: any) {
-  const rawStatus = String(r?.status || "").trim().toLowerCase();
+function statusOf(r: any): string {
+  const rawStatus = String(r?.status ?? r?.donation_status ?? "")
+    .trim()
+    .toLowerCase();
   if (isTrashedStatus(rawStatus)) return "trashed";
-  const paymentStatus = String(r?.payment_status || "").trim().toLowerCase();
-  return rawStatus || paymentStatus || "unknown";
+  if (rawStatus) return rawStatus;
+  const paymentStatus = String(r?.payment_status ?? "").trim().toLowerCase();
+  return paymentStatus || "unknown";
+}
+
+function getDonationStatusBadge(rawStatus: unknown): {
+  label: string;
+  className: string;
+} {
+  const normalized = String(rawStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (!normalized || normalized === "unknown") {
+    return {
+      label: "Unknown",
+      className:
+        "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  const prettyLabel = normalized
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  // Completed: light green bg + dark green text
+  if (COMPLETED_STATUS_SET.has(normalized)) {
+    return {
+      label: prettyLabel === "Paid" ? "Paid" : "Completed",
+      className:
+        "bg-[#dcfce7] text-[#166534] [.dark_&]:bg-[#22c55e]/20 [.dark_&]:text-[#86efac]",
+    };
+  }
+
+  // Pending: light grey bg + dark text
+  if (["pending", "unpaid", "awaiting"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  // Cancelled: light red bg + dark red text
+  if (["cancelled", "canceled"].includes(normalized)) {
+    return {
+      label: "Cancelled",
+      className:
+        "bg-[#fee2e2] text-[#991b1b] [.dark_&]:bg-[#ef4444]/20 [.dark_&]:text-[#fca5a5]",
+    };
+  }
+
+  // Failed: light orange/amber bg + dark orange text
+  if (["failed", "expired"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#ffedd5] text-[#9a3412] [.dark_&]:bg-[#f97316]/20 [.dark_&]:text-[#fdba74]",
+    };
+  }
+
+  // Trashed: light grey border + dark text (transparent bg)
+  if (["trash", "trashed"].includes(normalized)) {
+    return {
+      label: "Trashed",
+      className:
+        "border border-[#d1d5db] bg-transparent text-[#1f2937] [.dark_&]:border-[#4b5563] [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  // Declined / Rejected: light rose bg + dark rose text
+  if (["declined", "rejected", "denied"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#ffe4e6] text-[#9f1239] [.dark_&]:bg-[#f43f5e]/20 [.dark_&]:text-[#fda4af]",
+    };
+  }
+
+  // Refunded: light purple bg + dark purple text
+  if (["refunded", "reversed", "chargeback"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#f3e8ff] text-[#6b21a8] [.dark_&]:bg-[#a855f7]/20 [.dark_&]:text-[#d8b4fe]",
+    };
+  }
+
+  // Processing / Review: light blue bg + dark blue text
+  if (
+    [
+      "processing",
+      "review",
+      "in review",
+      "in_review",
+      "on-hold",
+      "on_hold",
+    ].includes(normalized)
+  ) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#dbeafe] text-[#1e40af] [.dark_&]:bg-[#3b82f6]/20 [.dark_&]:text-[#93c5fd]",
+    };
+  }
+
+  return {
+    label: prettyLabel,
+    className:
+      "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+  };
 }
 
 function backendStatusParam(uiStatus: string): string | null {
@@ -76,8 +289,10 @@ function backendStatusParam(uiStatus: string): string | null {
       return null;
     case "paid":
       return "paid,completed";
+    case "cancelled":
+      return "cancelled,canceled";
     case "declined":
-      return "declined,cancelled,canceled";
+      return "declined,rejected,denied";
     default:
       return uiStatus;
   }
@@ -103,94 +318,128 @@ function statusMatchesClient(row: any, wanted: string): boolean {
       rawSt === "complete"
     );
   }
+  if (wanted === "cancelled") {
+    return rawSt === "cancelled" || rawSt === "canceled";
+  }
   if (wanted === "declined") {
-    return ["declined", "cancelled", "canceled", "rejected"].includes(rawSt);
+    return ["declined", "rejected", "denied"].includes(rawSt);
   }
   return rawSt === wanted || paySt === wanted;
 }
 
-function normalizeIdSearch(raw: string): string {
-  const trimmed = raw.trim();
-  return /^#\d+$/.test(trimmed) ? trimmed.slice(1) : trimmed;
+/* -------------------------------------------------------------------------- */
+/*                     Admin Donor Name & Row Helpers                         */
+/* -------------------------------------------------------------------------- */
+
+function cleanText(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  const trimmed = String(val).trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (lower === "null" || lower === "undefined") return "";
+  return trimmed;
 }
 
-function normalizeCampaignIdInput(raw: string): string {
-  return raw.trim().replace(/^#/, "").trim();
+function isPlaceholderName(val: string): boolean {
+  const lower = val.trim().toLowerCase();
+  return (
+    !lower ||
+    lower === "anonymous" ||
+    lower === "guest" ||
+    lower === "guest donor" ||
+    lower === "unknown" ||
+    lower === "—"
+  );
 }
 
-function parseLocalTimestamp(raw: unknown): number {
-  if (!raw) return Number.NaN;
-  const str = String(raw).trim();
-  if (!str) return Number.NaN;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    return new Date(`${str}T00:00:00`).getTime();
+/**
+ * Admin Donor Name resolution:
+ * Always prioritizes `[donor.first_name, donor.last_name]` from the D1 `donor` column
+ * or WP API `donor` object—even when `is_anonymous` is true or `donor.id` is `"0"`.
+ */
+function adminDonorName(r: any): string {
+  const d = parseJsonObject(r?.donor) ?? parseJsonObject(r?.user) ?? {};
+
+  // 1. Prioritize `first_name` + `last_name` inside `r.donor`
+  const donorFirst = cleanText(d.first_name);
+  const donorLast = cleanText(d.last_name);
+  const combinedFromDonor = [donorFirst, donorLast]
+    .filter((part) => part && !isPlaceholderName(part))
+    .join(" ")
+    .trim();
+
+  if (combinedFromDonor) {
+    return combinedFromDonor;
   }
-  const normalized =
-    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
-  return new Date(normalized).getTime();
+
+  // 2. Non-placeholder display_name / name inside `r.donor`
+  for (const candidate of [d.display_name, d.full_name, d.name]) {
+    const cleaned = cleanText(candidate);
+    if (cleaned && !isPlaceholderName(cleaned)) {
+      return cleaned;
+    }
+  }
+
+  // 3. Top-level first_name + last_name fields on the donation row
+  const rowFirst = cleanText(r?.donor_first_name ?? r?.first_name);
+  const rowLast = cleanText(r?.donor_last_name ?? r?.last_name);
+  const combinedFromRow = [rowFirst, rowLast]
+    .filter((part) => part && !isPlaceholderName(part))
+    .join(" ")
+    .trim();
+
+  if (combinedFromRow) {
+    return combinedFromRow;
+  }
+
+  // 4. Top-level donor_name / display_name / full_name
+  for (const candidate of [
+    r?.donor_name,
+    r?.full_name,
+    r?.display_name,
+    r?.name,
+  ]) {
+    const cleaned = cleanText(candidate);
+    if (cleaned && !isPlaceholderName(cleaned)) {
+      return cleaned;
+    }
+  }
+
+  // 5. Username or email fallback
+  for (const candidate of [
+    d.username,
+    d.email,
+    d.user_email,
+    r?.donor_email,
+    r?.email,
+    r?.user_email,
+  ]) {
+    const cleaned = cleanText(candidate);
+    if (cleaned) {
+      return cleaned;
+    }
+  }
+
+  return isTruthyFlag(r?.is_anonymous) ? "Anonymous" : "Guest";
 }
 
-function campaignIdOf(r: any) {
-  const v = r?.campaign_id ?? r?.campaign?.id;
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-function campaignName(r: any) {
-  return (
-    r?.campaign?.title ??
-    r?.campaign_title ??
-    r?.campaign_name ??
-    (campaignIdOf(r) ? `Campaign #${campaignIdOf(r)}` : "—")
-  );
-}
-
-function donorName(r: any) {
-  const d = r?.donor ?? r?.user ?? {};
-  const combined = [d?.first_name, d?.last_name].filter(Boolean).join(" ");
-  return (
-    (r?.is_anonymous
-      ? "Anonymous"
-      : d?.display_name ||
-        d?.name ||
-        combined ||
-        r?.donor_name ||
-        r?.display_name ||
-        r?.name ||
-        d?.email ||
-        r?.email) || "Anonymous"
-  );
-}
-
-function donorFirstName(r: any) {
-  if (r?.is_anonymous) return "Anonymous";
-  const d = r?.donor ?? r?.user ?? {};
-  return (
-    String(d?.first_name ?? r?.first_name ?? donorName(r))
-      .trim()
-      .split(/\s+/)[0] || "Anonymous"
-  );
-}
-
-function donorType(r: any) {
-  const explicitType =
-    r?.donor_type ?? r?.user_type ?? r?.donor?.type ?? r?.user?.type;
+function donorType(r: any): "Guest" | "Registered" {
+  const d = parseJsonObject(r?.donor) ?? parseJsonObject(r?.user) ?? {};
+  const explicitType = cleanText(r?.donor_type ?? r?.user_type ?? d.type).toLowerCase();
 
   if (explicitType) {
-    const value = String(explicitType).toLowerCase();
-    if (value === "guest" || value === "anonymous") {
+    if (explicitType === "guest" || explicitType === "anonymous") {
       return "Guest";
     }
     return "Registered";
   }
 
   const registeredId =
-    r?.user_id ??
+    d.id ??
+    d.ID ??
+    d.user_id ??
     r?.donor_id ??
-    r?.donor?.id ??
-    r?.user?.id ??
-    r?.donor?.user_id ??
-    r?.user?.user_id;
+    r?.user_id;
 
   if (
     registeredId !== undefined &&
@@ -201,6 +450,50 @@ function donorType(r: any) {
   }
 
   return "Guest";
+}
+
+function normalizeIdSearch(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("#") && isDigitsOnly(trimmed.slice(1))) {
+    return trimmed.slice(1);
+  }
+  return trimmed;
+}
+
+function normalizeCampaignIdInput(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith("#") ? trimmed.slice(1).trim() : trimmed;
+}
+
+function parseLocalTimestamp(raw: unknown): number {
+  if (!raw) return Number.NaN;
+  const str = String(raw).trim();
+  if (!str) return Number.NaN;
+  if (isIsoYmd(str)) {
+    return new Date(str + "T00:00:00").getTime();
+  }
+  const normalized =
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
+  return new Date(normalized).getTime();
+}
+
+function campaignIdOf(r: any) {
+  const parsedCamp = parseJsonObject(r?.campaign);
+  const v = r?.campaign_id ?? parsedCamp?.id ?? r?.campaign?.id;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function campaignName(r: any) {
+  const parsedCamp = parseJsonObject(r?.campaign);
+  const cid = campaignIdOf(r);
+  return (
+    parsedCamp?.title ??
+    r?.campaign?.title ??
+    r?.campaign_title ??
+    r?.campaign_name ??
+    (cid ? "Campaign #" + String(cid) : "—")
+  );
 }
 
 function dateOf(r: any) {
@@ -214,60 +507,65 @@ function dateOf(r: any) {
 function decimalToScaledInt(value: unknown, decimals: number): number {
   if (value === null || value === undefined || value === "") return 0;
 
-  let str: string;
+  let str = "";
   if (typeof value === "string") {
     const trimmed = value.trim().replace(/^[-+]/, "");
     if (!trimmed) return 0;
-    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    if (isSimpleDecimal(trimmed)) {
       str = trimmed;
     } else {
       const n = Number(value);
       if (!Number.isFinite(n) || n === 0) return 0;
-      str = Math.abs(n).toFixed(9);
+      const abs = Math.abs(n);
+      const plain = String(abs);
+      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
     }
   } else {
     const n = Number(value);
     if (!Number.isFinite(n) || n === 0) return 0;
-    str = Math.abs(n).toFixed(9);
+    const abs = Math.abs(n);
+    const plain = String(abs);
+    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
   }
 
-  const [wholePart = "0", fracPart = ""] = str.split(".");
+  const parts = str.split(".");
+  const wholePart = parts[0] || "0";
+  const fracPart = parts[1] || "";
   const scaledFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
   return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
 }
 
-/** Major currency units (e.g. $0.96) -> integer units of 0.00001 */
 function dollarsToMicro5(value: unknown): number {
   return decimalToScaledInt(value, 5);
 }
 
-/** Minor currency units / cents (e.g. 0.576 cents = $0.00576) -> integer units of 0.00001 */
 function centsToMicro5(value: unknown): number {
   return decimalToScaledInt(value, 3);
 }
 
 function getCurrencyPrefix(rawCurrency?: string): string {
-  const trimmed = String(rawCurrency ?? "$").trim();
+  const trimmed = String(rawCurrency ?? USD_SIGN).trim();
+  const upper = trimmed.toUpperCase();
   if (
     !trimmed ||
-    trimmed === "$" ||
-    trimmed.toUpperCase() === "USD" ||
-    trimmed.toUpperCase() === "US$"
+    trimmed === USD_SIGN ||
+    upper === "USD" ||
+    upper === "US" + USD_SIGN
   ) {
-    return "$";
+    return USD_SIGN;
   }
-  if (/^[A-Z]{3}$/i.test(trimmed)) {
+  if (isThreeLetterAlpha(trimmed)) {
     try {
       const parts = new Intl.NumberFormat(undefined, {
         style: "currency",
-        currency: trimmed.toUpperCase(),
+        currency: upper,
       }).formatToParts(0);
       const sym = parts.find((p) => p.type === "currency")?.value;
       if (sym) {
-        return /^[A-Z]{2,3}$/i.test(sym) ? `${sym} ` : sym;
+        return isThreeLetterAlpha(sym) ? sym + " " : sym;
       }
     } catch {
-      return `${trimmed.toUpperCase()} `;
+      return upper + " ";
     }
   }
   return trimmed;
@@ -277,7 +575,12 @@ function formatMicro5(micro5: number, rawCurrency?: string): string {
   const safe = Math.max(0, Math.trunc(micro5));
   const whole = Math.floor(safe / 100_000);
   const frac = String(safe % 100_000).padStart(5, "0");
-  return `${getCurrencyPrefix(rawCurrency)}${whole.toLocaleString("en-US")}.${frac}`;
+  return (
+    getCurrencyPrefix(rawCurrency) +
+    whole.toLocaleString("en-US") +
+    "." +
+    frac
+  );
 }
 
 function amountMicro5Of(r: any): number {
@@ -408,8 +711,7 @@ export default function AdminDonationManager() {
     [visible]
   );
 
-  // Resolve active API date bounds; when picking a custom range on the calendar,
-  // wait until BOTH startDate and endDate are selected before firing SWR.
+  // Resolve active API date bounds; wait until BOTH custom dates are picked before firing SWR
   const queryDates = useMemo(() => {
     if (dateRange === "all") {
       const next = { start: "", end: "" };
@@ -510,7 +812,7 @@ export default function AdminDonationManager() {
     ]) => {
       if (
         currentCampaignId &&
-        (!/^\d+$/.test(currentCampaignId) || Number(currentCampaignId) <= 0)
+        (!isDigitsOnly(currentCampaignId) || Number(currentCampaignId) <= 0)
       ) {
         return {
           rows: [] as any[],
@@ -541,7 +843,7 @@ export default function AdminDonationManager() {
       if (currentStart) q.set("start_date", currentStart);
       if (currentEnd) q.set("end_date", currentEnd);
 
-      const data: any = await adminApi(`donations/paginated?${q.toString()}`);
+      const data: any = await adminApi("donations/paginated?" + q.toString());
       const list: any[] = rowsFrom(data);
       const hasServerSummary = Boolean(
         data?.summary && typeof data.summary === "object"
@@ -619,7 +921,7 @@ export default function AdminDonationManager() {
             if (currentEnd) q.set("end_date", currentEnd);
 
             const data: any = await adminApi(
-              `donations/paginated?${q.toString()}`
+              "donations/paginated?" + q.toString()
             );
             const candidates = [
               data?.data?.total,
@@ -654,10 +956,10 @@ export default function AdminDonationManager() {
     if (isD1Source) return rows;
 
     const startMs = queryDates.start
-      ? new Date(`${queryDates.start}T00:00:00`).getTime()
+      ? new Date(queryDates.start + "T00:00:00").getTime()
       : null;
     const endMs = queryDates.end
-      ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
+      ? new Date(queryDates.end + "T23:59:59.999").getTime()
       : null;
     const wantedCid = debouncedCampaignId ? Number(debouncedCampaignId) : 0;
 
@@ -731,7 +1033,7 @@ export default function AdminDonationManager() {
     if (confirm("Move this donation to trash?")) {
       await act(
         id,
-        `donation/${id}/delete`,
+        "donation/" + String(id) + "/delete",
         { is_permanent: false },
         "Donation moved to trash."
       );
@@ -1057,6 +1359,7 @@ export default function AdminDonationManager() {
           <option value="completed">Completed</option>
           <option value="paid">Paid</option>
           <option value="pending">Pending</option>
+          <option value="cancelled">Cancelled</option>
           <option value="failed">Failed</option>
           <option value="declined">Declined</option>
           <option value="trash">Trash</option>
@@ -1163,8 +1466,11 @@ export default function AdminDonationManager() {
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
             >
               {dateRange === "custom"
-                ? `Date: ${startDate || "…"} – ${endDate || "Select end"}`
-                : `Date: ${dateRange.replaceAll("_", " ")}`}{" "}
+                ? "Date: " +
+                  (startDate || "…") +
+                  " – " +
+                  (endDate || "Select end")
+                : "Date: " + dateRange.replaceAll("_", " ")}{" "}
               ×
             </button>
           )}
@@ -1248,7 +1554,12 @@ export default function AdminDonationManager() {
                 const id = idOf(r);
                 const st = statusOf(r);
                 const trashed = isTrashedStatus(st);
-                const currency = r?.currency_symbol || r?.currency || "$";
+                const statusBadge = getDonationStatusBadge(st);
+                const statusPillClasses =
+                  "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap " +
+                  statusBadge.className;
+                const currency = r?.currency_symbol || r?.currency || USD_SIGN;
+                const detailPath = "/dashboard/donations/" + String(id);
 
                 return (
                   <TableRow key={id}>
@@ -1256,13 +1567,13 @@ export default function AdminDonationManager() {
                       <Checkbox
                         checked={selected.includes(id)}
                         onCheckedChange={() => toggle(id)}
-                        aria-label={`Select donation ${id}`}
+                        aria-label={"Select donation " + String(id)}
                       />
                     </TableCell>
 
                     {visible.donationId && (
                       <TableCell className="font-medium">
-                        {id ? `#${id}` : "—"}
+                        {id ? "#" + String(id) : "—"}
                       </TableCell>
                     )}
 
@@ -1270,10 +1581,8 @@ export default function AdminDonationManager() {
                       <TableCell>
                         <button
                           type="button"
-                          onClick={() =>
-                            router.push(`/dashboard/donations/${id}`)
-                          }
-                          className="font-medium text-success hover:underline"
+                          onClick={() => router.push(detailPath)}
+                          className="font-medium tabular-nums text-success hover:underline"
                         >
                           {money(r?.amount, currency)}
                         </button>
@@ -1284,9 +1593,7 @@ export default function AdminDonationManager() {
                       <TableCell className="max-w-80">
                         <button
                           type="button"
-                          onClick={() =>
-                            router.push(`/dashboard/donations/${id}`)
-                          }
+                          onClick={() => router.push(detailPath)}
                           className="flex max-w-full items-center gap-3 text-left hover:text-primary"
                         >
                           {campaignImage(r) ? (
@@ -1308,10 +1615,8 @@ export default function AdminDonationManager() {
                       <TableCell>
                         <button
                           type="button"
-                          onClick={() =>
-                            router.push(`/dashboard/donations/${id}`)
-                          }
-                          className="flex items-center gap-2 hover:text-primary"
+                          onClick={() => router.push(detailPath)}
+                          className="flex items-center gap-2 text-left hover:text-primary"
                         >
                           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-lightprimary text-primary">
                             <Icon
@@ -1319,7 +1624,9 @@ export default function AdminDonationManager() {
                               height={18}
                             />
                           </span>
-                          <span>{donorFirstName(r)}</span>
+                          <span className="whitespace-nowrap">
+                            {adminDonorName(r)}
+                          </span>
                         </button>
                       </TableCell>
                     )}
@@ -1334,23 +1641,9 @@ export default function AdminDonationManager() {
 
                     {visible.status && (
                       <TableCell>
-                        <Badge
-                          variant={
-                            ["completed", "approved", "paid"].includes(st)
-                              ? "lightSuccess"
-                              : trashed ||
-                                  [
-                                    "declined",
-                                    "failed",
-                                    "cancelled",
-                                    "canceled",
-                                  ].includes(st)
-                                ? "lightError"
-                                : "lightWarning"
-                          }
-                        >
-                          {st}
-                        </Badge>
+                        <span className={statusPillClasses}>
+                          {statusBadge.label}
+                        </span>
                       </TableCell>
                     )}
 
@@ -1392,9 +1685,7 @@ export default function AdminDonationManager() {
 
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem
-                            onClick={() =>
-                              router.push(`/dashboard/donations/${id}`)
-                            }
+                            onClick={() => router.push(detailPath)}
                           >
                             <Icon icon="solar:eye-line-duotone" />
                             View donation

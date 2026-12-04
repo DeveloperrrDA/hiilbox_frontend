@@ -10,6 +10,17 @@ import useSWR from "swr";
 import { adminApi, dataFrom, fmtDate, money, rowsFrom } from "./adminApi";
 import { campaignImage as campaignImageUrl } from "@/lib/dashboard/campaignMedia";
 
+const USD_SIGN = String.fromCharCode(36);
+
+const COMPLETED_STATUS_SET = new Set([
+  "completed",
+  "complete",
+  "paid",
+  "approved",
+  "success",
+  "successful",
+]);
+
 function deepValue(input: any, keys: string[]): any {
   if (!input || typeof input !== "object") return undefined;
   for (const key of keys) {
@@ -40,6 +51,32 @@ function parseJsonValue(value: any): any {
   return value;
 }
 
+function isThreeLetterAlpha(value: string): boolean {
+  if (value.length !== 3) return false;
+  const upper = value.toUpperCase();
+  for (let i = 0; i < 3; i += 1) {
+    const code = upper.charCodeAt(i);
+    if (code < 65 || code > 90) return false;
+  }
+  return true;
+}
+
+function isSimpleDecimal(input: string): boolean {
+  if (!input) return false;
+  let dotCount = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === ".") {
+      dotCount += 1;
+      if (dotCount > 1) return false;
+    } else {
+      const code = ch.charCodeAt(0);
+      if (code < 48 || code > 57) return false;
+    }
+  }
+  return input !== ".";
+}
+
 function isTruthyFlag(value: unknown): boolean {
   if (value === true || value === 1) return true;
   if (typeof value === "string") {
@@ -52,6 +89,86 @@ function isTruthyFlag(value: unknown): boolean {
     );
   }
   return false;
+}
+
+function cleanText(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  const trimmed = String(val).trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (lower === "null" || lower === "undefined") return "";
+  return trimmed;
+}
+
+function isPlaceholderName(val: string): boolean {
+  const lower = val.trim().toLowerCase();
+  return (
+    !lower ||
+    lower === "anonymous" ||
+    lower === "guest" ||
+    lower === "guest donor" ||
+    lower === "unknown" ||
+    lower === "—"
+  );
+}
+
+function resolveAdminDonorName(
+  donorObj: Record<string, any>,
+  donation: Record<string, any>
+): string {
+  // 1. Prioritize `first_name` + `last_name` from `donation.donor`
+  const dFirst = cleanText(donorObj?.first_name);
+  const dLast = cleanText(donorObj?.last_name);
+  const combinedDonor = [dFirst, dLast]
+    .filter((part) => part && !isPlaceholderName(part))
+    .join(" ")
+    .trim();
+
+  if (combinedDonor) return combinedDonor;
+
+  // 2. Non-placeholder display_name / name from `donation.donor`
+  for (const candidate of [
+    donorObj?.display_name,
+    donorObj?.full_name,
+    donorObj?.name,
+  ]) {
+    const cleaned = cleanText(candidate);
+    if (cleaned && !isPlaceholderName(cleaned)) return cleaned;
+  }
+
+  // 3. Top-level first_name + last_name on the donation record
+  const rFirst = cleanText(donation?.donor_first_name ?? donation?.first_name);
+  const rLast = cleanText(donation?.donor_last_name ?? donation?.last_name);
+  const combinedRow = [rFirst, rLast]
+    .filter((part) => part && !isPlaceholderName(part))
+    .join(" ")
+    .trim();
+
+  if (combinedRow) return combinedRow;
+
+  // 4. Top-level donor_name / full_name
+  for (const candidate of [
+    donation?.donor_name,
+    donation?.full_name,
+    donation?.display_name,
+  ]) {
+    const cleaned = cleanText(candidate);
+    if (cleaned && !isPlaceholderName(cleaned)) return cleaned;
+  }
+
+  // 5. Username / email fallback
+  for (const candidate of [
+    donorObj?.username,
+    donorObj?.email,
+    donorObj?.user_email,
+    donation?.donor_email,
+    donation?.email,
+  ]) {
+    const cleaned = cleanText(candidate);
+    if (cleaned) return cleaned;
+  }
+
+  return isTruthyFlag(donation?.is_anonymous) ? "Anonymous" : "Guest";
 }
 
 function formatBillingAddress(raw: any): string {
@@ -122,43 +239,111 @@ function statusOf(row: any) {
   if (rawStatus === "trash" || rawStatus === "trashed") {
     return "trashed";
   }
+  if (rawStatus) return rawStatus;
   const paymentStatus = String(row?.payment_status ?? "")
     .trim()
     .toLowerCase();
-  return rawStatus || paymentStatus || "unknown";
+  return paymentStatus || "unknown";
 }
 
-function badgeVariant(
-  status: string
-): "lightSuccess" | "lightError" | "lightWarning" | "lightPrimary" {
+function getDonationStatusBadge(rawStatus: unknown): {
+  label: string;
+  className: string;
+} {
+  const normalized = String(rawStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (!normalized || normalized === "unknown") {
+    return {
+      label: "Unknown",
+      className:
+        "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  const prettyLabel = normalized
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  if (COMPLETED_STATUS_SET.has(normalized)) {
+    return {
+      label: prettyLabel === "Paid" ? "Paid" : "Completed",
+      className:
+        "bg-[#dcfce7] text-[#166534] [.dark_&]:bg-[#22c55e]/20 [.dark_&]:text-[#86efac]",
+    };
+  }
+
+  if (["pending", "unpaid", "awaiting"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  if (["cancelled", "canceled"].includes(normalized)) {
+    return {
+      label: "Cancelled",
+      className:
+        "bg-[#fee2e2] text-[#991b1b] [.dark_&]:bg-[#ef4444]/20 [.dark_&]:text-[#fca5a5]",
+    };
+  }
+
+  if (["failed", "expired"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#ffedd5] text-[#9a3412] [.dark_&]:bg-[#f97316]/20 [.dark_&]:text-[#fdba74]",
+    };
+  }
+
+  if (["trash", "trashed"].includes(normalized)) {
+    return {
+      label: "Trashed",
+      className:
+        "border border-[#d1d5db] bg-transparent text-[#1f2937] [.dark_&]:border-[#4b5563] [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  if (["declined", "rejected", "denied"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#ffe4e6] text-[#9f1239] [.dark_&]:bg-[#f43f5e]/20 [.dark_&]:text-[#fda4af]",
+    };
+  }
+
+  if (["refunded", "reversed", "chargeback"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#f3e8ff] text-[#6b21a8] [.dark_&]:bg-[#a855f7]/20 [.dark_&]:text-[#d8b4fe]",
+    };
+  }
+
   if (
     [
-      "completed",
-      "complete",
-      "paid",
-      "approved",
-      "success",
-      "successful",
-    ].includes(status)
+      "processing",
+      "review",
+      "in review",
+      "in_review",
+      "on-hold",
+      "on_hold",
+    ].includes(normalized)
   ) {
-    return "lightSuccess";
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#dbeafe] text-[#1e40af] [.dark_&]:bg-[#3b82f6]/20 [.dark_&]:text-[#93c5fd]",
+    };
   }
-  if (
-    [
-      "failed",
-      "declined",
-      "cancelled",
-      "canceled",
-      "trash",
-      "trashed",
-    ].includes(status)
-  ) {
-    return "lightError";
-  }
-  if (["pending", "processing", "review"].includes(status)) {
-    return "lightWarning";
-  }
-  return "lightPrimary";
+
+  return {
+    label: prettyLabel,
+    className:
+      "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -168,24 +353,30 @@ function badgeVariant(
 function decimalToScaledInt(value: unknown, decimals: number): number {
   if (value === null || value === undefined || value === "") return 0;
 
-  let str: string;
+  let str = "";
   if (typeof value === "string") {
     const trimmed = value.trim().replace(/^[-+]/, "");
     if (!trimmed) return 0;
-    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    if (isSimpleDecimal(trimmed)) {
       str = trimmed;
     } else {
       const n = Number(value);
       if (!Number.isFinite(n) || n === 0) return 0;
-      str = Math.abs(n).toFixed(9);
+      const abs = Math.abs(n);
+      const plain = String(abs);
+      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
     }
   } else {
     const n = Number(value);
     if (!Number.isFinite(n) || n === 0) return 0;
-    str = Math.abs(n).toFixed(9);
+    const abs = Math.abs(n);
+    const plain = String(abs);
+    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
   }
 
-  const [wholePart = "0", fracPart = ""] = str.split(".");
+  const parts = str.split(".");
+  const wholePart = parts[0] || "0";
+  const fracPart = parts[1] || "";
   const scaledFrac = fracPart.slice(0, decimals).padEnd(decimals, "0");
   return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
 }
@@ -199,27 +390,28 @@ function centsToMicro5(value: unknown): number {
 }
 
 function getCurrencyPrefix(rawCurrency?: string): string {
-  const trimmed = String(rawCurrency ?? "$").trim();
+  const trimmed = String(rawCurrency ?? USD_SIGN).trim();
+  const upper = trimmed.toUpperCase();
   if (
     !trimmed ||
-    trimmed === "$" ||
-    trimmed.toUpperCase() === "USD" ||
-    trimmed.toUpperCase() === "US$"
+    trimmed === USD_SIGN ||
+    upper === "USD" ||
+    upper === "US" + USD_SIGN
   ) {
-    return "$";
+    return USD_SIGN;
   }
-  if (/^[A-Z]{3}$/i.test(trimmed)) {
+  if (isThreeLetterAlpha(trimmed)) {
     try {
       const parts = new Intl.NumberFormat(undefined, {
         style: "currency",
-        currency: trimmed.toUpperCase(),
+        currency: upper,
       }).formatToParts(0);
       const sym = parts.find((p) => p.type === "currency")?.value;
       if (sym) {
-        return /^[A-Z]{2,3}$/i.test(sym) ? `${sym} ` : sym;
+        return isThreeLetterAlpha(sym) ? sym + " " : sym;
       }
     } catch {
-      return `${trimmed.toUpperCase()} `;
+      return upper + " ";
     }
   }
   return trimmed;
@@ -229,7 +421,12 @@ function formatMicro5(micro5: number, rawCurrency?: string): string {
   const safe = Math.max(0, Math.trunc(micro5));
   const whole = Math.floor(safe / 100_000);
   const frac = String(safe % 100_000).padStart(5, "0");
-  return `${getCurrencyPrefix(rawCurrency)}${whole.toLocaleString("en-US")}.${frac}`;
+  return (
+    getCurrencyPrefix(rawCurrency) +
+    whole.toLocaleString("en-US") +
+    "." +
+    frac
+  );
 }
 
 function activityTitle(activity: any) {
@@ -285,7 +482,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
     donationId > 0 ? (["admin_donation_detail", donationId] as const) : null,
     async ([, targetDonationId]) => {
       const detailResponse: any = await adminApi(
-        `donations/${targetDonationId}`
+        "donations/" + String(targetDonationId)
       );
       const detail = dataFrom(detailResponse);
       const donationDetail = detail?.donation ?? detail ?? {};
@@ -322,11 +519,12 @@ export default function AdminDonationDetail({ donationId }: Props) {
       const [fallbackActivityRes, fallbackCampaignRes] = await Promise.all([
         embeddedActivities === null
           ? adminApi(
-              `donation/activities?page=1&per_page=100&donation_id=${targetDonationId}`
+              "donation/activities?page=1&per_page=100&donation_id=" +
+                String(targetDonationId)
             ).catch(() => null)
           : Promise.resolve(null),
         campaignId > 0 && !hasEmbeddedCampaignDetails
-          ? adminApi(`campaigns/${campaignId}`).catch(() => null)
+          ? adminApi("campaigns/" + String(campaignId)).catch(() => null)
           : Promise.resolve(null),
       ]);
 
@@ -369,6 +567,11 @@ export default function AdminDonationDetail({ donationId }: Props) {
         : "");
 
   const status = statusOf(donation);
+  const statusBadge = getDonationStatusBadge(status);
+  const statusPillClasses =
+    "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap " +
+    statusBadge.className;
+
   const rawCurrency = String(
     donation?.currency_code ??
       donation?.currency ??
@@ -379,8 +582,8 @@ export default function AdminDonationDetail({ donationId }: Props) {
     .toUpperCase();
 
   const currencySymbolMap: Record<string, string> = {
-    $: "USD",
-    US$: "USD",
+    [USD_SIGN]: "USD",
+    ["US" + USD_SIGN]: "USD",
     "€": "EUR",
     "£": "GBP",
     KSH: "KES",
@@ -388,7 +591,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
   };
 
   const normalizedCurrency = currencySymbolMap[rawCurrency] ?? rawCurrency;
-  const currency = /^[A-Z]{3}$/.test(normalizedCurrency)
+  const currency = isThreeLetterAlpha(normalizedCurrency)
     ? normalizedCurrency
     : "USD";
 
@@ -398,7 +601,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
       donation?.campaign_title ??
       donation?.campaign_name ??
       (donation?.campaign_id
-        ? `Campaign #${donation.campaign_id}`
+        ? "Campaign #" + String(donation.campaign_id)
         : "Campaign")
   );
 
@@ -449,7 +652,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
   );
 
   // =========================================================================
-  // DONOR CARD RESOLUTION (Scoped strictly to `donation.donor` / donor fields)
+  // DONOR CARD RESOLUTION (Always shows `first_name` + `last_name` for Admin)
   // =========================================================================
   const parsedDonor = parseJsonValue(donation?.donor ?? donation?.user);
   const donorObj: Record<string, any> =
@@ -463,27 +666,11 @@ export default function AdminDonationDetail({ donationId }: Props) {
       donation?.user_id ??
       0
   );
-  const isGuestDonor = !Number.isFinite(resolvedDonorId) || resolvedDonorId <= 0;
+  const isGuestDonor =
+    !Number.isFinite(resolvedDonorId) || resolvedDonorId <= 0;
   const isAnonymous = isTruthyFlag(donation?.is_anonymous);
 
-  const combinedDonorName = [donorObj?.first_name, donorObj?.last_name]
-    .map((part) =>
-      part !== null && part !== undefined ? String(part).trim() : ""
-    )
-    .filter(Boolean)
-    .join(" ");
-
-  const rawDonorName =
-    donorObj?.display_name ||
-    donorObj?.name ||
-    combinedDonorName ||
-    donation?.donor_name ||
-    donation?.full_name ||
-    "";
-
-  const donorName = isAnonymous
-    ? "Anonymous"
-    : String(rawDonorName).trim() || "Anonymous";
+  const donorName = resolveAdminDonorName(donorObj, donation);
 
   const rawDonorEmail =
     donorObj?.email ??
@@ -492,11 +679,11 @@ export default function AdminDonationDetail({ donationId }: Props) {
     donation?.email ??
     donation?.user_email ??
     "";
-  const donorEmail = String(rawDonorEmail || "").trim() || "—";
+  const donorEmail = cleanText(rawDonorEmail) || "—";
 
   const rawDonorPhone =
     donorObj?.phone ?? donation?.donor_phone ?? donation?.phone ?? "";
-  const donorPhone = String(rawDonorPhone || "").trim();
+  const donorPhone = cleanText(rawDonorPhone);
 
   const donorVerifiedCandidate =
     donorObj?.is_verified ??
@@ -573,7 +760,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
     if (!donationId) return [];
     return [
       {
-        id: `created-${donationId}`,
+        id: "created-" + String(donationId),
         title: "Created donation",
         description: "Donation was created.",
         date: createdAt,
@@ -586,7 +773,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
     setDeleting(true);
     setActionError("");
     try {
-      await adminApi(`donation/${donationId}/delete`, {
+      await adminApi("donation/" + String(donationId) + "/delete", {
         method: "POST",
         body: JSON.stringify({ is_permanent: false }),
       });
@@ -609,6 +796,11 @@ export default function AdminDonationDetail({ donationId }: Props) {
       </CardBox>
     );
   }
+
+  const progressWidth =
+    campaignGoal > 0
+      ? String(Math.min(100, (campaignRaised / campaignGoal) * 100)) + "%"
+      : "0%";
 
   return (
     <div className="space-y-5">
@@ -677,12 +869,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
                     <div className="mt-4 h-2 overflow-hidden rounded-full bg-lightgray">
                       <div
                         className="h-full rounded-full bg-primary"
-                        style={{
-                          width: `${Math.min(
-                            100,
-                            (campaignRaised / campaignGoal) * 100
-                          )}%`,
-                        }}
+                        style={{ width: progressWidth }}
                       />
                     </div>
                     <p className="mt-2 font-medium">
@@ -697,7 +884,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
           <CardBox>
             <div className="mb-5 flex items-center justify-between">
               <h3 className="text-lg font-semibold">Payment</h3>
-              <Badge variant={badgeVariant(status)}>{status}</Badge>
+              <span className={statusPillClasses}>{statusBadge.label}</span>
             </div>
             <div className="rounded-md border border-ld">
               <div className="flex items-center justify-between border-b border-ld px-4 py-3">
@@ -749,11 +936,20 @@ export default function AdminDonationDetail({ donationId }: Props) {
         </div>
         <div className="space-y-5">
           <CardBox>
-            <div className="mb-5 flex items-center justify-between">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-lg font-semibold">Donor</h3>
-              <Badge variant={isGuestDonor ? "lightSecondary" : "lightPrimary"}>
-                {isGuestDonor ? "Guest" : `Donor #${resolvedDonorId}`}
-              </Badge>
+              <div className="flex items-center gap-1.5">
+                {isAnonymous && (
+                  <Badge variant="lightWarning">Anonymous</Badge>
+                )}
+                <Badge
+                  variant={isGuestDonor ? "lightSecondary" : "lightPrimary"}
+                >
+                  {isGuestDonor
+                    ? "Guest"
+                    : "Donor #" + String(resolvedDonorId)}
+                </Badge>
+              </div>
             </div>
 
             <div className="flex items-center gap-3">
@@ -763,7 +959,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
                   .filter(Boolean)
                   .slice(0, 2)
                   .map((x) => x[0]?.toUpperCase())
-                  .join("") || "AN"}
+                  .join("") || "GD"}
               </div>
               <div className="min-w-0">
                 <p className="truncate font-medium">{donorName}</p>

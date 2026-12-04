@@ -169,22 +169,19 @@ function isTruthyFlag(value: unknown): boolean {
 function effectiveCampaignStatus(campaign: any): string {
   const normalize = (val: unknown) => String(val ?? "").trim().toLowerCase();
   const primaryStatus =
-    [campaign?.status, campaign?.campaign_status, campaign?.post_status]
+    [
+      campaign?.status,
+      campaign?.campaign_status,
+      campaign?.post_status,
+      campaign?.campaign?.status,
+    ]
       .map(normalize)
       .find(Boolean) || "unknown";
 
   if (primaryStatus === "trash" || primaryStatus === "trashed") {
     return "trashed";
   }
-  if (["declined", "denied", "rejected"].includes(primaryStatus)) {
-    return "declined";
-  }
-  if (["cancelled", "canceled"].includes(primaryStatus)) {
-    return "cancelled";
-  }
-  if (primaryStatus === "draft") {
-    return "draft";
-  }
+
   if (
     ["pending", "review", "submitted", "awaiting_review", "inactive"].includes(
       primaryStatus
@@ -192,45 +189,79 @@ function effectiveCampaignStatus(campaign: any): string {
   ) {
     return "pending";
   }
-  if (primaryStatus === "completed" || primaryStatus === "complete") {
-    return "completed";
-  }
-  if (primaryStatus === "funded") {
-    return "funded";
+
+  if (["declined", "denied", "rejected"].includes(primaryStatus)) {
+    return "declined";
   }
 
-  if (isTruthyFlag(campaign?.is_ended) || primaryStatus === "ended") {
-    return "ended";
+  if (["cancelled", "canceled"].includes(primaryStatus)) {
+    return "cancelled";
   }
-  if (
-    isTruthyFlag(campaign?.is_paused) ||
-    primaryStatus === "paused" ||
-    primaryStatus === "pause"
-  ) {
-    return "paused";
-  }
-  if (isTruthyFlag(campaign?.is_hidden) || primaryStatus === "hidden") {
-    return "hidden";
+
+  if (primaryStatus === "draft") {
+    return "draft";
   }
 
   const secondaryStatus = [
     campaign?.secondary_status,
     campaign?.campaign_secondary_status,
+    campaign?.campaign?.secondary_status,
   ]
     .map(normalize)
     .find(Boolean);
+
+  if (
+    isTruthyFlag(campaign?.is_ended ?? campaign?.campaign?.is_ended) ||
+    primaryStatus === "ended" ||
+    secondaryStatus === "ended"
+  ) {
+    return "ended";
+  }
+
+  if (
+    isTruthyFlag(campaign?.is_paused ?? campaign?.campaign?.is_paused) ||
+    primaryStatus === "paused" ||
+    primaryStatus === "pause" ||
+    secondaryStatus === "paused"
+  ) {
+    return "paused";
+  }
+
+  if (
+    isTruthyFlag(campaign?.is_hidden ?? campaign?.campaign?.is_hidden) ||
+    primaryStatus === "hidden" ||
+    secondaryStatus === "hidden"
+  ) {
+    return "hidden";
+  }
+
   if (
     secondaryStatus &&
-    !["", "none", "null", "default"].includes(secondaryStatus)
+    !["", "none", "null", "default", "false", "0", "visible"].includes(
+      secondaryStatus
+    )
   ) {
     return secondaryStatus;
   }
 
+  if (primaryStatus === "completed" || primaryStatus === "complete") {
+    return "completed";
+  }
+
+  if (primaryStatus === "funded") {
+    return "funded";
+  }
+
+  const hasGoalFlag =
+    campaign?.has_goal === undefined || campaign?.has_goal === null
+      ? true
+      : isTruthyFlag(campaign?.has_goal);
   const goalAmount = Number(campaign?.goal_amount ?? campaign?.goal ?? 0);
   const raisedAmount = Number(
     campaign?.fund_raised ?? campaign?.raised_amount ?? 0
   );
   if (
+    hasGoalFlag &&
     Number.isFinite(goalAmount) &&
     goalAmount > 0 &&
     Number.isFinite(raisedAmount) &&
