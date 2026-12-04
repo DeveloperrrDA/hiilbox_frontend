@@ -1,4 +1,5 @@
 "use client";
+
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { Icon } from "@iconify/react";
@@ -14,6 +15,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { dashboardRole, savedDashboardUser } from "@/lib/dashboard/roles";
+
+const USD_SIGN = String.fromCharCode(36);
 
 /* -------------------------------------------------------------------------- */
 /*                              Activity Constants                            */
@@ -82,6 +85,450 @@ const TONE_STYLES: Record<
   },
 };
 
+/* -------------------------------------------------------------------------- */
+/*                      Currency & 5-Decimal Fee Helpers                      */
+/* -------------------------------------------------------------------------- */
+
+function formatUsd(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return (
+    USD_SIGN +
+    safe.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })
+  );
+}
+
+function isSimpleDecimal(input: string): boolean {
+  if (!input) return false;
+  let dotCount = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === ".") {
+      dotCount += 1;
+      if (dotCount > 1) return false;
+    } else {
+      const code = ch.charCodeAt(0);
+      if (code < 48 || code > 57) return false;
+    }
+  }
+  return input !== ".";
+}
+
+function centsToMicro5(value: unknown): number {
+  if (value === null || value === undefined || value === "") return 0;
+
+  let str = "";
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(/^[-+]/, "");
+    if (!trimmed) return 0;
+    if (isSimpleDecimal(trimmed)) {
+      str = trimmed;
+    } else {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n === 0) return 0;
+      const abs = Math.abs(n);
+      const plain = String(abs);
+      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+    }
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return 0;
+    const abs = Math.abs(n);
+    const plain = String(abs);
+    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+  }
+
+  const parts = str.split(".");
+  const wholePart = parts[0] || "0";
+  const fracPart = (parts[1] || "").slice(0, 3).padEnd(3, "0");
+  return Number(wholePart) * 1000 + Number(fracPart);
+}
+
+function formatMicro5Usd(micro5: number): string {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return USD_SIGN + whole.toLocaleString("en-US") + "." + frac;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                    Campaign Status Icons & Text Styling                    */
+/* -------------------------------------------------------------------------- */
+
+function isTruthyFlag(value: unknown): boolean {
+  return (
+    value === true ||
+    value === 1 ||
+    String(value ?? "").trim().toLowerCase() === "true" ||
+    String(value ?? "").trim() === "1"
+  );
+}
+
+function effectiveCampaignStatus(campaign: any): string {
+  const normalize = (val: unknown) => String(val ?? "").trim().toLowerCase();
+  const primaryStatus =
+    [campaign?.status, campaign?.campaign_status, campaign?.post_status]
+      .map(normalize)
+      .find(Boolean) || "unknown";
+
+  if (primaryStatus === "trash" || primaryStatus === "trashed") {
+    return "trashed";
+  }
+  if (["declined", "denied", "rejected"].includes(primaryStatus)) {
+    return "declined";
+  }
+  if (["cancelled", "canceled"].includes(primaryStatus)) {
+    return "cancelled";
+  }
+  if (primaryStatus === "draft") {
+    return "draft";
+  }
+  if (
+    ["pending", "review", "submitted", "awaiting_review", "inactive"].includes(
+      primaryStatus
+    )
+  ) {
+    return "pending";
+  }
+  if (primaryStatus === "completed" || primaryStatus === "complete") {
+    return "completed";
+  }
+  if (primaryStatus === "funded") {
+    return "funded";
+  }
+
+  if (isTruthyFlag(campaign?.is_ended) || primaryStatus === "ended") {
+    return "ended";
+  }
+  if (
+    isTruthyFlag(campaign?.is_paused) ||
+    primaryStatus === "paused" ||
+    primaryStatus === "pause"
+  ) {
+    return "paused";
+  }
+  if (isTruthyFlag(campaign?.is_hidden) || primaryStatus === "hidden") {
+    return "hidden";
+  }
+
+  const secondaryStatus = [
+    campaign?.secondary_status,
+    campaign?.campaign_secondary_status,
+  ]
+    .map(normalize)
+    .find(Boolean);
+  if (
+    secondaryStatus &&
+    !["", "none", "null", "default"].includes(secondaryStatus)
+  ) {
+    return secondaryStatus;
+  }
+
+  const goalAmount = Number(campaign?.goal_amount ?? campaign?.goal ?? 0);
+  const raisedAmount = Number(
+    campaign?.fund_raised ?? campaign?.raised_amount ?? 0
+  );
+  if (
+    Number.isFinite(goalAmount) &&
+    goalAmount > 0 &&
+    Number.isFinite(raisedAmount) &&
+    raisedAmount >= goalAmount
+  ) {
+    return "funded";
+  }
+
+  return primaryStatus;
+}
+
+function getCampaignStatusVisual(rawStatus: unknown): {
+  label: string;
+  icon: string;
+  iconClassName: string;
+} {
+  const normalized = String(rawStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (!normalized || normalized === "unknown" || normalized === "—") {
+    return {
+      label: "Unknown",
+      icon: "solar:question-circle-outline",
+      iconClassName: "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+    };
+  }
+
+  const prettyLabel = normalized
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  // Published / Active / Approved: green check-circle-outline
+  if (["published", "active", "approved"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      icon: "solar:check-circle-outline",
+      iconClassName: "text-[#16a34a] dark:text-[#4ade80] [.dark_&]:text-[#4ade80]",
+    };
+  }
+
+  // Funded: green confetti-outline
+  if (normalized === "funded") {
+    return {
+      label: "Funded",
+      icon: "solar:confetti-outline",
+      iconClassName: "text-[#16a34a] dark:text-[#4ade80] [.dark_&]:text-[#4ade80]",
+    };
+  }
+
+  // Ended: red close-circle-outline
+  if (normalized === "ended") {
+    return {
+      label: "Ended",
+      icon: "solar:close-circle-outline",
+      iconClassName: "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
+    };
+  }
+
+  // Launched: blue rocket-outline
+  if (normalized === "launched") {
+    return {
+      label: "Launched",
+      icon: "solar:rocket-outline",
+      iconClassName: "text-[#2563eb] dark:text-[#60a5fa] [.dark_&]:text-[#60a5fa]",
+    };
+  }
+
+  // Completed: teal flag-2-outline
+  if (normalized === "completed" || normalized === "complete") {
+    return {
+      label: "Completed",
+      icon: "solar:flag-2-outline",
+      iconClassName: "text-[#0d9488] dark:text-[#2dd4bf] [.dark_&]:text-[#2dd4bf]",
+    };
+  }
+
+  // Pending / Review / Submitted: amber clock-circle-outline
+  if (
+    ["pending", "review", "submitted", "awaiting review", "awaiting_review", "inactive"].includes(
+      normalized
+    )
+  ) {
+    return {
+      label: normalized === "inactive" ? "Pending" : prettyLabel,
+      icon: "solar:clock-circle-outline",
+      iconClassName: "text-[#d97706] dark:text-[#fbbf24] [.dark_&]:text-[#fbbf24]",
+    };
+  }
+
+  // Paused: amber pause-circle-outline
+  if (normalized === "paused" || normalized === "pause") {
+    return {
+      label: "Paused",
+      icon: "solar:pause-circle-outline",
+      iconClassName: "text-[#d97706] dark:text-[#fbbf24] [.dark_&]:text-[#fbbf24]",
+    };
+  }
+
+  // Draft: slate grey document-text-outline
+  if (normalized === "draft") {
+    return {
+      label: "Draft",
+      icon: "solar:document-text-outline",
+      iconClassName: "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+    };
+  }
+
+  // Hidden: slate grey eye-closed-outline
+  if (normalized === "hidden") {
+    return {
+      label: "Hidden",
+      icon: "solar:eye-closed-outline",
+      iconClassName: "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+    };
+  }
+
+  // Declined / Denied / Rejected: red forbidden-circle-outline
+  if (["declined", "denied", "rejected"].includes(normalized)) {
+    return {
+      label: "Declined",
+      icon: "solar:forbidden-circle-outline",
+      iconClassName: "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
+    };
+  }
+
+  // Cancelled: red close-square-outline
+  if (["cancelled", "canceled"].includes(normalized)) {
+    return {
+      label: "Cancelled",
+      icon: "solar:close-square-outline",
+      iconClassName: "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
+    };
+  }
+
+  // Trashed: rose red trash-bin-trash-outline
+  if (["trash", "trashed"].includes(normalized)) {
+    return {
+      label: "Trashed",
+      icon: "solar:trash-bin-trash-outline",
+      iconClassName: "text-[#e11d48] dark:text-[#fb7185] [.dark_&]:text-[#fb7185]",
+    };
+  }
+
+  return {
+    label: prettyLabel,
+    icon: "solar:info-circle-outline",
+    iconClassName: "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                      Donation Status Badge Styling                         */
+/* -------------------------------------------------------------------------- */
+
+const COMPLETED_STATUS_SET = new Set([
+  "completed",
+  "complete",
+  "paid",
+  "approved",
+  "success",
+  "successful",
+]);
+
+const NON_COMPLETED_PAYMENT_SET = new Set([
+  "pending",
+  "unpaid",
+  "failed",
+  "cancelled",
+  "canceled",
+  "declined",
+  "rejected",
+  "refunded",
+  "trash",
+  "trashed",
+]);
+
+function effectiveDonationStatus(d: any): string {
+  const primary = String(d?.status ?? d?.donation_status ?? "")
+    .trim()
+    .toLowerCase();
+  if (primary === "trash" || primary === "trashed") return "trashed";
+  if (primary) return primary;
+  return String(d?.payment_status ?? "").trim().toLowerCase();
+}
+
+function getDonationStatusBadge(rawStatus: unknown): {
+  label: string;
+  className: string;
+} {
+  const normalized = String(rawStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (!normalized) {
+    return {
+      label: "Unknown",
+      className:
+        "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  const prettyLabel = normalized
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  // Completed: light green bg + dark green text
+  if (COMPLETED_STATUS_SET.has(normalized)) {
+    return {
+      label: prettyLabel === "Paid" ? "Paid" : "Completed",
+      className:
+        "bg-[#dcfce7] text-[#166534] [.dark_&]:bg-[#22c55e]/20 [.dark_&]:text-[#86efac]",
+    };
+  }
+
+  // Pending: light grey bg + dark text
+  if (["pending", "unpaid", "awaiting"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  // Cancelled: light red bg + dark red text
+  if (["cancelled", "canceled"].includes(normalized)) {
+    return {
+      label: "Cancelled",
+      className:
+        "bg-[#fee2e2] text-[#991b1b] [.dark_&]:bg-[#ef4444]/20 [.dark_&]:text-[#fca5a5]",
+    };
+  }
+
+  // Failed: light orange/amber bg + dark orange text
+  if (["failed", "expired"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#ffedd5] text-[#9a3412] [.dark_&]:bg-[#f97316]/20 [.dark_&]:text-[#fdba74]",
+    };
+  }
+
+  // Trashed: light grey border + dark text (transparent bg)
+  if (["trash", "trashed"].includes(normalized)) {
+    return {
+      label: "Trashed",
+      className:
+        "border border-[#d1d5db] bg-transparent text-[#1f2937] [.dark_&]:border-[#4b5563] [.dark_&]:text-[#e5e7eb]",
+    };
+  }
+
+  // Declined / Rejected: light rose bg + dark rose text
+  if (["declined", "rejected", "denied"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#ffe4e6] text-[#9f1239] [.dark_&]:bg-[#f43f5e]/20 [.dark_&]:text-[#fda4af]",
+    };
+  }
+
+  // Refunded: light purple bg + dark purple text
+  if (["refunded", "reversed", "chargeback"].includes(normalized)) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#f3e8ff] text-[#6b21a8] [.dark_&]:bg-[#a855f7]/20 [.dark_&]:text-[#d8b4fe]",
+    };
+  }
+
+  // Processing / Review: light blue bg + dark blue text
+  if (
+    [
+      "processing",
+      "review",
+      "in review",
+      "in_review",
+      "on-hold",
+      "on_hold",
+    ].includes(normalized)
+  ) {
+    return {
+      label: prettyLabel,
+      className:
+        "bg-[#dbeafe] text-[#1e40af] [.dark_&]:bg-[#3b82f6]/20 [.dark_&]:text-[#93c5fd]",
+    };
+  }
+
+  return {
+    label: prettyLabel,
+    className:
+      "bg-[#f3f4f6] text-[#1f2937] [.dark_&]:bg-white/10 [.dark_&]:text-[#e5e7eb]",
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            Timeline Visuals                                */
+/* -------------------------------------------------------------------------- */
+
 function parseActivityDate(raw?: string | null): Date | null {
   if (!raw) return null;
   const normalized = raw.includes(" ") ? raw.replace(" ", "T") : raw;
@@ -124,11 +571,7 @@ function formatReadableDate(raw?: string | null): string {
 function formatCentsUsd(rawCents: any): string | null {
   const num = Number(rawCents);
   if (!Number.isFinite(num) || num <= 0) return null;
-  const dollars = num / 100;
-  return `$${dollars.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatUsd(num / 100);
 }
 
 function buildActivityVisual(
@@ -149,11 +592,12 @@ function buildActivityVisual(
       : activity?.data ?? {};
 
   const cid = Number(activity?.campaign_id ?? 0);
+  const fallbackCampLabel = cid > 0 ? "Campaign #" + String(cid) : "a campaign";
   const campaignTitle =
     activity?.campaign_title ||
     payload?.campaign_title ||
     (cid > 0 ? campaignTitleMap.get(cid) : null) ||
-    (cid > 0 ? `Campaign #${cid}` : "a campaign");
+    fallbackCampLabel;
 
   const quotedCampaign = (
     <span className="font-semibold text-foreground">“{campaignTitle}”</span>
@@ -396,7 +840,7 @@ function buildActivityVisual(
         message: (
           <>
             Donation
-            {formattedAmount ? ` of ${formattedAmount}` : ""} for{" "}
+            {formattedAmount ? " of " + formattedAmount : ""} for{" "}
             {quotedCampaign} was{" "}
             <span className={TONE_STYLES.warning.highlight}>cancelled</span>
           </>
@@ -411,7 +855,7 @@ function buildActivityVisual(
         message: (
           <>
             Donation
-            {formattedAmount ? ` of ${formattedAmount}` : ""} for{" "}
+            {formattedAmount ? " of " + formattedAmount : ""} for{" "}
             {quotedCampaign}{" "}
             <span className={TONE_STYLES.error.highlight}>failed</span>
           </>
@@ -441,25 +885,51 @@ function buildActivityVisual(
 /*                               Data Helpers                                 */
 /* -------------------------------------------------------------------------- */
 
-function donorId(d: any) {
+function parsedDonorObject(d: any): any {
+  const raw = d?.donor ?? d?.user;
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  return typeof raw === "object" ? raw : null;
+}
+
+function isAnonymousDonation(d: any): boolean {
+  const v = d?.is_anonymous ?? d?.anonymous;
+  return (
+    v === true ||
+    v === 1 ||
+    v === "1" ||
+    String(v ?? "").trim().toLowerCase() === "true"
+  );
+}
+
+function donorId(d: any): number {
+  const parsed = parsedDonorObject(d);
   return Number(
-    d?.donor?.id ??
-      d?.donor?.ID ??
-      d?.donor?.user_id ??
-      d?.user?.id ??
-      d?.user?.ID ??
+    parsed?.id ??
+      parsed?.ID ??
+      parsed?.user_id ??
       d?.donor_id ??
       d?.user_id ??
       0
   );
 }
 
-function donorEmail(d: any) {
+function donorEmail(d: any): string {
+  const parsed = parsedDonorObject(d);
   return String(
-    d?.donor?.email ??
-      d?.donor?.user_email ??
-      d?.user?.email ??
-      d?.user?.user_email ??
+    parsed?.email ??
+      parsed?.user_email ??
+      d?.donor_email ??
       d?.email ??
       d?.user_email ??
       ""
@@ -468,13 +938,13 @@ function donorEmail(d: any) {
     .toLowerCase();
 }
 
-function personEmail(d: any) {
+function personEmail(d: any): string {
   return String(d?.email ?? d?.user_email ?? "")
     .trim()
     .toLowerCase();
 }
 
-function campaignFundraiserId(c: any) {
+function campaignFundraiserId(c: any): number {
   return Number(
     c?.fundraiser?.id ??
       c?.fundraiser_id ??
@@ -487,35 +957,37 @@ function campaignFundraiserId(c: any) {
   );
 }
 
-const DONATION_STATUSES = {
-  PENDING: "pending",
-  COMPLETED: "completed",
-  FAILED: "failed",
-  CANCELLED: "cancelled",
-  REFUNDED: "refunded",
-  TRASHED: "trashed",
-} as const;
+function completed(d: any): boolean {
+  const s = String(d?.status ?? d?.donation_status ?? "")
+    .trim()
+    .toLowerCase();
+  const pay = String(d?.payment_status ?? "")
+    .trim()
+    .toLowerCase();
 
-function donationStatus(d: any) {
-  return String(d?.status ?? "").trim().toLowerCase();
+  if (s === "trash" || s === "trashed") return false;
+  if (pay && NON_COMPLETED_PAYMENT_SET.has(pay)) return false;
+  if (s) return COMPLETED_STATUS_SET.has(s);
+  return COMPLETED_STATUS_SET.has(pay);
 }
 
-function completed(d: any) {
-  const s = donationStatus(d);
-  if (!s || s === DONATION_STATUSES.TRASHED || s === "trash") return false;
-  return s === DONATION_STATUSES.COMPLETED;
-}
-
-function completedOrPending(d: any) {
-  const s = donationStatus(d);
-  return s === DONATION_STATUSES.COMPLETED || s === DONATION_STATUSES.PENDING;
+function activityTypeForDonation(d: any): string {
+  const st = effectiveDonationStatus(d);
+  if (completed(d)) return ACTIVITY_TYPES.DONATION_COMPLETED;
+  if (st === "cancelled" || st === "canceled") {
+    return ACTIVITY_TYPES.DONATION_CANCELLED;
+  }
+  if (["failed", "declined", "rejected", "denied", "expired"].includes(st)) {
+    return ACTIVITY_TYPES.DONATION_FAILED;
+  }
+  return ACTIVITY_TYPES.DONATION_CREATION;
 }
 
 function matchesDonorIdOrEmail(
   d: any,
   targetDonorId: number,
   targetEmail: string
-) {
+): boolean {
   const rowDonorId = donorId(d);
   const rowEmail = donorEmail(d);
 
@@ -524,14 +996,19 @@ function matchesDonorIdOrEmail(
   return false;
 }
 
-function donationAmount(d: any) {
-  return Number(d?.amount ?? d?.donation_amount ?? d?.total ?? 0);
+function donationAmount(d: any): number {
+  const n = Number(d?.amount ?? d?.donation_amount ?? d?.total ?? 0);
+  return Number.isFinite(n) ? n : 0;
 }
 
-function donationDate(d: any) {
+function donationDate(d: any): Date | null {
   const raw = d?.created_at ?? d?.date_created ?? d?.date;
-  const date = raw ? new Date(raw) : null;
-  return date && !Number.isNaN(date.getTime()) ? date : null;
+  if (!raw) return null;
+  const str = String(raw).trim();
+  const normalized =
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
+  const date = new Date(normalized);
+  return !Number.isNaN(date.getTime()) ? date : null;
 }
 
 async function fetchAllPages(
@@ -544,9 +1021,14 @@ async function fetchAllPages(
 
   while (hasMore) {
     const sep = baseEndpoint.includes("?") ? "&" : "?";
-    const res: any = await adminApi(
-      `${baseEndpoint}${sep}page=${currentPage}&per_page=${perPage}`
-    );
+    const endpoint =
+      baseEndpoint +
+      sep +
+      "page=" +
+      String(currentPage) +
+      "&per_page=" +
+      String(perPage);
+    const res: any = await adminApi(endpoint);
     const pageRows = rowsFrom(res);
     allRows.push(...pageRows);
 
@@ -591,6 +1073,7 @@ export default function PersonDetail({
   );
   const [don, setDon] = useState<any[]>([]);
   const [campaigns, setCampaigns] = useState<any[]>([]);
+  const [trashedCampaigns, setTrashedCampaigns] = useState<any[]>([]);
   const [activities, setActivities] = useState<any[]>([]);
   const [showAllActivities, setShowAllActivities] = useState(false);
 
@@ -614,6 +1097,7 @@ export default function PersonDetail({
   }, []);
 
   const isAdminViewer = viewerRole === "admin";
+  const isFundraiserViewer = viewerRole === "fundraiser";
 
   const [tab, setTab] = useState<"overview" | "campaigns" | "donations">(
     "overview"
@@ -627,6 +1111,7 @@ export default function PersonDetail({
       setLoading(true);
       setError("");
       setCampaigns([]);
+      setTrashedCampaigns([]);
       setDon([]);
       setActivities([]);
       setShowAllActivities(false);
@@ -637,7 +1122,7 @@ export default function PersonDetail({
 
         if (kind === "donor" && role === "fundraiser") {
           const token = localStorage.getItem("access_token") || "";
-          const headers = { Authorization: `Bearer ${token}` };
+          const headers = { Authorization: "Bearer " + token };
           const [dr, rr] = await Promise.all([
             fetch("/api/dashboard/fundraiser-donors", {
               headers,
@@ -649,8 +1134,10 @@ export default function PersonDetail({
             }),
           ]);
           const dj: any = await dr.json();
-          const rj: any = await rr.json();
-          if (!dr.ok) throw new Error(dj?.message || "Unable to load donor.");
+          const rj: any = await rr.json().catch(() => ({ data: [] }));
+          if (!dr.ok) {
+            throw new Error(dj?.message || "Unable to load donor.");
+          }
 
           const donors = Array.isArray(dj?.data) ? dj.data : [];
           const person = donors.find(
@@ -665,39 +1152,76 @@ export default function PersonDetail({
           if (!active) return;
           setP(person);
 
+          if (Array.isArray(dj?.campaigns)) {
+            setCampaigns(dj.campaigns);
+          }
+
           const all = Array.isArray(rj?.data) ? rj.data : [];
           const selectedId = Number(
             person?.id ?? person?.user_id ?? person?.donor_id ?? targetId
           );
           const selectedEmail = personEmail(person);
 
-          const matchedDonations = all.filter(
-            (x: any) =>
-              completedOrPending(x) &&
-              matchesDonorIdOrEmail(x, selectedId, selectedEmail)
-          );
+          const seenIds = new Set<number>();
+          const matchedDonations = all.filter((x: any) => {
+            if (isAnonymousDonation(x)) return false;
+            const did = Number(x?.id ?? x?.donation_id ?? 0);
+            if (did > 0 && seenIds.has(did)) return false;
+            if (did > 0) seenIds.add(did);
+            return matchesDonorIdOrEmail(x, selectedId, selectedEmail);
+          });
           setDon(matchedDonations);
 
-          setActivities(
-            matchedDonations.map((d: any) => ({
-              id: d.id ?? d.donation_id,
-              type: completed(d)
-                ? ACTIVITY_TYPES.DONATION_COMPLETED
-                : ACTIVITY_TYPES.DONATION_CREATION,
-              campaign_id: d.campaign?.id ?? d.campaign_id,
-              campaign_title: d.campaign?.title ?? d.campaign_title,
-              donation_id: d.id ?? d.donation_id,
-              data: { donation_amount: Math.round(donationAmount(d) * 100) },
-              user_id: selectedId,
-              created_at: d.created_at ?? d.date_created ?? d.date,
-            }))
-          );
+          // Fundraiser Donor Activities: ONLY completed donations
+          const matchedCompleted = matchedDonations.filter(completed);
+          if (matchedCompleted.length > 0) {
+            setActivities(
+              matchedCompleted.map((d: any) => ({
+                id: d.id ?? d.donation_id,
+                type: ACTIVITY_TYPES.DONATION_COMPLETED,
+                campaign_id: d.campaign?.id ?? d.campaign_id,
+                campaign_title: d.campaign?.title ?? d.campaign_title,
+                donation_id: d.id ?? d.donation_id,
+                data: { donation_amount: Math.round(donationAmount(d) * 100) },
+                user_id: selectedId,
+                created_at: d.created_at ?? d.date_created ?? d.date,
+              }))
+            );
+          } else if (
+            Number(person?.donations_count ?? 0) > 0 &&
+            person?.latest_donation
+          ) {
+            setActivities([
+              {
+                id: "latest-" + String(selectedId),
+                type: ACTIVITY_TYPES.DONATION_COMPLETED,
+                campaign_id: 0,
+                campaign_title: "your campaign",
+                donation_id: null,
+                data: {
+                  donation_amount: Math.round(
+                    Number(person.latest_donation.amount ?? 0) * 100
+                  ),
+                },
+                user_id: selectedId,
+                created_at: person.latest_donation.date,
+              },
+            ]);
+          } else {
+            setActivities([]);
+          }
         } else if (kind === "donor") {
-          // 1. Fire Overview, Donor Donations, and Donor Activities in ONE parallel wave
-          // (D1 automatically resolves the donor's email in SQL when user_id is passed)
-          const donorQuery = new URLSearchParams({
+          const donorAllQuery = new URLSearchParams({
             user_id: String(targetId),
-            status: "completed,pending",
+            status: "all",
+            orderby: "id",
+            order: "desc",
+            include_summary: "0",
+          });
+
+          const donorTrashQuery = new URLSearchParams({
+            user_id: String(targetId),
+            status: "trash",
             orderby: "id",
             order: "desc",
             include_summary: "0",
@@ -709,17 +1233,25 @@ export default function PersonDetail({
             user_id: String(targetId),
           });
 
-          const [overviewRaw, donorRowsByIdOrD1, donorActivityRowsRaw] =
-            await Promise.all([
-              adminApi(`donor/${targetId}/overview`),
-              fetchAllPages(
-                `donations/paginated?${donorQuery.toString()}`,
-                200
-              ).catch(() => [] as any[]),
-              adminApi(`activities/paginated?${actQuery.toString()}`)
-                .then(rowsFrom)
-                .catch(() => [] as any[]),
-            ]);
+          const [
+            overviewRaw,
+            donorActiveRows,
+            donorTrashRows,
+            donorActivityRowsRaw,
+          ] = await Promise.all([
+            adminApi("donor/" + String(targetId) + "/overview"),
+            fetchAllPages(
+              "donations/paginated?" + donorAllQuery.toString(),
+              200
+            ).catch(() => [] as any[]),
+            fetchAllPages(
+              "donations/paginated?" + donorTrashQuery.toString(),
+              100
+            ).catch(() => [] as any[]),
+            adminApi("activities/paginated?" + actQuery.toString())
+              .then(rowsFrom)
+              .catch(() => [] as any[]),
+          ]);
 
           if (!active) return;
 
@@ -743,10 +1275,9 @@ export default function PersonDetail({
             resolvedPerson;
           const resolvedEmail = personEmail(uObj);
 
-          let combinedDonorRows = [...donorRowsByIdOrD1];
+          const combinedDonorRows = [...donorActiveRows, ...donorTrashRows];
 
-          // WordPress Fallback for Guest Donations:
-          // If D1 was bypassed (`!hasD1Meta`) and resolvedEmail exists, query WP by email
+          // WordPress Fallback for Guest Donations
           if (resolvedEmail && !hasD1Meta) {
             const guestSearchQuery = new URLSearchParams({
               search: resolvedEmail,
@@ -756,7 +1287,7 @@ export default function PersonDetail({
               include_summary: "0",
             });
             const guestRows = await fetchAllPages(
-              `donations/paginated?${guestSearchQuery.toString()}`,
+              "donations/paginated?" + guestSearchQuery.toString(),
               200
             ).catch(() => [] as any[]);
             if (!active) return;
@@ -769,10 +1300,7 @@ export default function PersonDetail({
             if (did && seenDonorDonations.has(did)) return false;
             if (did) seenDonorDonations.add(did);
 
-            return (
-              completedOrPending(d) &&
-              matchesDonorIdOrEmail(d, targetId, resolvedEmail)
-            );
+            return matchesDonorIdOrEmail(d, targetId, resolvedEmail);
           });
 
           setDon(validDonorDonations);
@@ -803,16 +1331,19 @@ export default function PersonDetail({
             }
           );
 
+          const nonTrashedDonations = validDonorDonations.filter((d: any) => {
+            const st = effectiveDonationStatus(d);
+            return st !== "trash" && st !== "trashed";
+          });
+
           if (
             filteredDonorActivities.length === 0 &&
-            validDonorDonations.length > 0
+            nonTrashedDonations.length > 0
           ) {
             setActivities(
-              validDonorDonations.map((d: any) => ({
+              nonTrashedDonations.map((d: any) => ({
                 id: d.id ?? d.donation_id,
-                type: completed(d)
-                  ? ACTIVITY_TYPES.DONATION_COMPLETED
-                  : ACTIVITY_TYPES.DONATION_CREATION,
+                type: activityTypeForDonation(d),
                 campaign_id: d.campaign?.id ?? d.campaign_id,
                 campaign_title: d.campaign?.title ?? d.campaign_title,
                 donation_id: d.id ?? d.donation_id,
@@ -827,25 +1358,38 @@ export default function PersonDetail({
             setActivities(filteredDonorActivities);
           }
         } else {
-          // 1. Fire Overview, Owned Campaigns, Fundraiser Donations, and Fundraiser Activities
-          // in ONE parallel wave (D1 natively supports `fundraiser_id` across all 3 list endpoints)
+          // Admin Fundraiser Detail: fetch overview, active + trashed campaigns, donations, and activities
           const [
             overviewRaw,
             campaignRows,
-            rawDonationsInit,
+            trashCampaignRows,
+            rawActiveDonationsInit,
+            rawTrashDonationsInit,
             fundraiserActivitiesRaw,
           ] = await Promise.all([
-            adminApi(`fundraiser/${targetId}/overview`),
+            adminApi("fundraiser/" + String(targetId) + "/overview"),
             fetchAllPages(
-              `campaigns?status=all&fundraiser_id=${targetId}`,
+              "campaigns?status=all&fundraiser_id=" + String(targetId),
               200
             ).catch(() => [] as any[]),
             fetchAllPages(
-              `donations/paginated?status=completed&fundraiser_id=${targetId}&orderby=id&order=desc&include_summary=0`,
+              "campaigns?status=trash&fundraiser_id=" + String(targetId),
+              100
+            ).catch(() => [] as any[]),
+            fetchAllPages(
+              "donations/paginated?status=all&fundraiser_id=" +
+                String(targetId) +
+                "&orderby=id&order=desc&include_summary=0",
               500
             ).catch(() => [] as any[]),
             fetchAllPages(
-              `activities/paginated?fundraiser_id=${targetId}`,
+              "donations/paginated?status=trash&fundraiser_id=" +
+                String(targetId) +
+                "&orderby=id&order=desc&include_summary=0",
+              200
+            ).catch(() => [] as any[]),
+            fetchAllPages(
+              "activities/paginated?fundraiser_id=" + String(targetId),
               100
             ).catch(() => [] as any[]),
           ]);
@@ -865,28 +1409,40 @@ export default function PersonDetail({
             setMetaStats(overviewData.meta);
           }
 
-          const owned = campaignRows.filter((c: any) => {
+          const seenCampIds = new Set<number>();
+          const owned: any[] = [];
+          const ownedTrashed: any[] = [];
+
+          for (const c of [...campaignRows, ...trashCampaignRows]) {
+            if (campaignFundraiserId(c) !== targetId) continue;
+            const cid = Number(c?.id ?? 0);
+            if (cid > 0 && seenCampIds.has(cid)) continue;
+            if (cid > 0) seenCampIds.add(cid);
+
             const st = String(c?.status ?? "").trim().toLowerCase();
-            if (st === "trash" || st === "trashed") return false;
-            return campaignFundraiserId(c) === targetId;
-          });
+            if (st === "trash" || st === "trashed") {
+              ownedTrashed.push(c);
+            } else {
+              owned.push(c);
+            }
+          }
 
           setCampaigns(owned);
+          setTrashedCampaigns(ownedTrashed);
 
-          const campaignIds = owned
+          const allOwnedIds = [...owned, ...ownedTrashed]
             .map((c: any) => Number(c?.id ?? 0))
             .filter((cid: number) => cid > 0);
 
-          if (campaignIds.length === 0) {
+          if (allOwnedIds.length === 0) {
             setDon([]);
             setActivities([]);
           } else {
-            const campaignIdSet = new Set<number>(campaignIds);
+            const campaignIdSet = new Set<number>(allOwnedIds);
 
-            // Detect WordPress fallback: if D1 was bypassed, WP ignores `fundraiser_id`
             const isWpFallback =
               !hasD1Meta ||
-              rawDonationsInit.some((d: any) => {
+              rawActiveDonationsInit.some((d: any) => {
                 const cid = Number(d?.campaign?.id ?? d?.campaign_id ?? 0);
                 return cid > 0 && !campaignIdSet.has(cid);
               }) ||
@@ -895,22 +1451,27 @@ export default function PersonDetail({
                 return cid > 0 && !campaignIdSet.has(cid);
               });
 
-            let rawDonations = rawDonationsInit;
+            let rawDonations = [
+              ...rawActiveDonationsInit,
+              ...rawTrashDonationsInit,
+            ];
             let rawActivities = fundraiserActivitiesRaw;
 
             if (isWpFallback) {
-              const idsParam = campaignIds.join(",");
+              const idsParam = allOwnedIds.join(",");
               const [batches, wpActivities] = await Promise.all([
                 Promise.all(
-                  campaignIds.map((cid: number) =>
+                  allOwnedIds.map((cid: number) =>
                     fetchAllPages(
-                      `donations/paginated?status=completed&campaign_id=${cid}&orderby=id&order=desc&include_summary=0`,
+                      "donations/paginated?status=all&campaign_id=" +
+                        String(cid) +
+                        "&orderby=id&order=desc&include_summary=0",
                       100
                     ).catch(() => [] as any[])
                   )
                 ),
                 fetchAllPages(
-                  `activities/paginated?campaign_ids=${idsParam}`,
+                  "activities/paginated?campaign_ids=" + idsParam,
                   100
                 ).catch(() => [] as any[]),
               ]);
@@ -926,7 +1487,7 @@ export default function PersonDetail({
             );
 
             const seen = new Set<number>();
-            const onlyCompleted = rawDonations.filter((d: any) => {
+            const ownedDonations = rawDonations.filter((d: any) => {
               const donationId = Number(d?.id ?? d?.donation_id ?? 0);
               if (donationId && seen.has(donationId)) return false;
               if (donationId) seen.add(donationId);
@@ -934,10 +1495,10 @@ export default function PersonDetail({
               const dCampaignId = Number(
                 d?.campaign?.id ?? d?.campaign_id ?? 0
               );
-              return campaignIdSet.has(dCampaignId) && completed(d);
+              return campaignIdSet.has(dCampaignId);
             });
 
-            setDon(onlyCompleted);
+            setDon(ownedDonations);
           }
         }
       } catch (e) {
@@ -958,9 +1519,14 @@ export default function PersonDetail({
     };
   }, [targetId, kind]);
 
+  const tableCampaigns = useMemo(
+    () => [...campaigns, ...trashedCampaigns],
+    [campaigns, trashedCampaigns]
+  );
+
   const campaignTitleMap = useMemo(() => {
     const map = new Map<number, string>();
-    for (const c of campaigns) {
+    for (const c of tableCampaigns) {
       const cid = Number(c?.id ?? 0);
       if (cid > 0 && c?.title) {
         map.set(cid, String(c.title));
@@ -974,26 +1540,22 @@ export default function PersonDetail({
       }
     }
     return map;
-  }, [campaigns, don]);
+  }, [tableCampaigns, don]);
 
+  // Strictly completed donations drive all Summary Cards
   const completedDonations = useMemo(() => don.filter(completed), [don]);
 
-  const tableSourceDonations = useMemo(
-    () =>
-      kind === "donor" ? don.filter(completedOrPending) : completedDonations,
-    [don, kind, completedDonations]
-  );
-
+  // Donations tab displays all matched donations with styled status pills
   const sorted = useMemo(
     () =>
-      [...tableSourceDonations].sort(
+      [...don].sort(
         (a, b) =>
           (donationDate(b)?.getTime() || 0) -
             (donationDate(a)?.getTime() || 0) ||
           Number(b?.id ?? b?.donation_id ?? 0) -
             Number(a?.id ?? a?.donation_id ?? 0)
       ),
-    [tableSourceDonations]
+    [don]
   );
 
   const timelineItems = useMemo(() => {
@@ -1023,79 +1585,107 @@ export default function PersonDetail({
   }
 
   const u = p?.user ?? p?.donor ?? p?.fundraiser ?? p?.profile ?? p;
+  const fallbackEntityLabel =
+    (kind === "fundraiser" ? "Fundraiser" : "Donor") + " #" + String(id);
   const name =
-    [u.first_name, u.last_name].filter(Boolean).join(" ") ||
-    u.display_name ||
-    u.name ||
-    `${kind} #${id}`;
+    [u?.first_name, u?.last_name].filter(Boolean).join(" ") ||
+    u?.display_name ||
+    u?.name ||
+    fallbackEntityLabel;
 
   const scopedTotal = completedDonations.reduce(
     (s, d) => s + donationAmount(d),
     0
   );
-  const computedTotal =
-    kind === "fundraiser"
-      ? scopedTotal
-      : completedDonations.length
-        ? scopedTotal
-        : Number(p.total_given ?? p.total_contributions ?? 0);
-  const computedCount = completedDonations.length;
-  const computedAvg = computedCount > 0 ? computedTotal / computedCount : 0;
-  const computedCamps =
-    kind === "fundraiser"
-      ? campaigns.length
-      : new Set(
-          completedDonations
-            .map((d) => d?.campaign?.id ?? d?.campaign_id)
-            .filter(Boolean)
-        ).size;
+  const uniqueCompletedCampaigns = new Set(
+    completedDonations
+      .map((d) => d?.campaign?.id ?? d?.campaign_id)
+      .filter(Boolean)
+  ).size;
 
-  const total =
-    kind === "fundraiser"
-      ? metaStats?.total_raised !== undefined && completedDonations.length === 0
+  let total = 0;
+  let count = 0;
+  let avg = 0;
+  let camps = 0;
+
+  if (kind === "donor" && isFundraiserViewer) {
+    const listCompletedCount = Number(p?.donations_count ?? 0);
+    const listCompletedTotal = Number(p?.total_given ?? 0);
+
+    if (
+      completedDonations.length >= listCompletedCount &&
+      completedDonations.length > 0
+    ) {
+      total = scopedTotal;
+      count = completedDonations.length;
+    } else {
+      total = listCompletedCount > 0 ? listCompletedTotal : scopedTotal;
+      count =
+        listCompletedCount > 0
+          ? listCompletedCount
+          : completedDonations.length;
+    }
+
+    avg = count > 0 ? total / count : 0;
+    camps =
+      uniqueCompletedCampaigns > 0
+        ? uniqueCompletedCampaigns
+        : count > 0
+          ? 1
+          : 0;
+  } else if (kind === "fundraiser") {
+    const useMetaFallback = don.length === 0 && metaStats !== null;
+    total =
+      useMetaFallback && metaStats?.total_raised !== undefined
         ? Number(metaStats.total_raised)
-        : computedTotal
-      : metaStats?.total_donated !== undefined && completedDonations.length === 0
-        ? Number(metaStats.total_donated)
-        : computedTotal;
-
-  const count =
-    kind === "fundraiser"
-      ? metaStats?.donations_received !== undefined &&
-        completedDonations.length === 0
+        : scopedTotal;
+    count =
+      useMetaFallback && metaStats?.donations_received !== undefined
         ? Number(metaStats.donations_received)
-        : computedCount
-      : metaStats?.total_donations !== undefined &&
-          completedDonations.length === 0
-        ? Number(metaStats.total_donations)
-        : computedCount;
-
-  const avg =
-    metaStats?.average_donation !== undefined && completedDonations.length === 0
-      ? Number(metaStats.average_donation)
-      : count > 0
-        ? total / count
-        : computedAvg;
-
-  const camps =
-    kind === "fundraiser"
-      ? metaStats?.total_campaigns !== undefined && campaigns.length === 0
+        : completedDonations.length;
+    avg =
+      useMetaFallback && metaStats?.average_donation !== undefined
+        ? Number(metaStats.average_donation)
+        : count > 0
+          ? total / count
+          : 0;
+    camps =
+      campaigns.length === 0 && metaStats?.total_campaigns !== undefined
         ? Number(metaStats.total_campaigns)
-        : computedCamps
-      : metaStats?.donated_campaigns !== undefined &&
-          completedDonations.length === 0
+        : campaigns.length;
+  } else {
+    const useMetaFallback = don.length === 0 && metaStats !== null;
+    total =
+      useMetaFallback && metaStats?.total_donated !== undefined
+        ? Number(metaStats.total_donated)
+        : don.length > 0
+          ? scopedTotal
+          : Number(p?.total_given ?? p?.total_contributions ?? 0);
+    count =
+      useMetaFallback && metaStats?.total_donations !== undefined
+        ? Number(metaStats.total_donations)
+        : completedDonations.length;
+    avg =
+      useMetaFallback && metaStats?.average_donation !== undefined
+        ? Number(metaStats.average_donation)
+        : count > 0
+          ? total / count
+          : 0;
+    camps =
+      useMetaFallback && metaStats?.donated_campaigns !== undefined
         ? Number(metaStats.donated_campaigns)
-        : computedCamps;
+        : uniqueCompletedCampaigns;
+  }
 
   function openEditProfile() {
     const personObj = p?.user ?? p?.donor ?? p?.profile ?? p;
 
     setProfile({
-      first_name: String(personObj.first_name ?? ""),
-      last_name: String(personObj.last_name ?? ""),
-      email: String(personObj.email ?? personObj.user_email ?? ""),
-      username: String(personObj.username ?? personObj.user_login ?? ""),
-      phone: String(personObj.phone ?? ""),
+      first_name: String(personObj?.first_name ?? ""),
+      last_name: String(personObj?.last_name ?? ""),
+      email: String(personObj?.email ?? personObj?.user_email ?? ""),
+      username: String(personObj?.username ?? personObj?.user_login ?? ""),
+      phone: String(personObj?.phone ?? ""),
     });
 
     setEditOpen(true);
@@ -1107,7 +1697,7 @@ export default function PersonDetail({
     setError("");
 
     try {
-      await adminApi(`donor/${id}/update`, {
+      await adminApi("donor/" + String(id) + "/update", {
         method: "POST",
         body: JSON.stringify(profile),
       });
@@ -1149,6 +1739,12 @@ export default function PersonDetail({
     }
   }
 
+  const tabBtnClass = (targetTab: "overview" | "campaigns" | "donations") =>
+    "px-4 py-3 text-sm font-medium " +
+    (tab === targetTab
+      ? "border-b-2 border-primary text-primary"
+      : "text-darklink");
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1177,11 +1773,7 @@ export default function PersonDetail({
 
       <div className="flex gap-2 border-b border-ld">
         <button
-          className={`px-4 py-3 text-sm font-medium ${
-            tab === "overview"
-              ? "border-b-2 border-primary text-primary"
-              : "text-darklink"
-          }`}
+          className={tabBtnClass("overview")}
           onClick={() => {
             setTab("overview");
             setPage(1);
@@ -1192,11 +1784,7 @@ export default function PersonDetail({
 
         {kind === "fundraiser" && (
           <button
-            className={`px-4 py-3 text-sm font-medium ${
-              tab === "campaigns"
-                ? "border-b-2 border-primary text-primary"
-                : "text-darklink"
-            }`}
+            className={tabBtnClass("campaigns")}
             onClick={() => {
               setTab("campaigns");
               setPage(1);
@@ -1207,11 +1795,7 @@ export default function PersonDetail({
         )}
 
         <button
-          className={`px-4 py-3 text-sm font-medium ${
-            tab === "donations"
-              ? "border-b-2 border-primary text-primary"
-              : "text-darklink"
-          }`}
+          className={tabBtnClass("donations")}
           onClick={() => {
             setTab("donations");
             setPage(1);
@@ -1278,9 +1862,9 @@ export default function PersonDetail({
             {[
               [
                 kind === "fundraiser" ? "Total Raised" : "Total Donated",
-                `$${total.toFixed(2)}`,
+                formatUsd(total),
               ],
-              ["Average Donation", `$${avg.toFixed(2)}`],
+              ["Average Donation", formatUsd(avg)],
               [
                 kind === "fundraiser" ? "Total Campaigns" : "Donated Campaigns",
                 camps,
@@ -1294,7 +1878,9 @@ export default function PersonDetail({
             ].map(([a, b]) => (
               <CardBox key={String(a)}>
                 <p className="text-darklink">{a}</p>
-                <h3 className="mt-3 text-2xl font-semibold">{b}</h3>
+                <h3 className="mt-3 text-2xl font-semibold tabular-nums">
+                  {b}
+                </h3>
               </CardBox>
             ))}
           </div>
@@ -1302,13 +1888,18 @@ export default function PersonDetail({
           <div className="grid gap-5 lg:grid-cols-[430px_1fr]">
             <CardBox>
               <div className="flex items-center gap-4">
-                {u.avatar_url || u.profile_image || u.image || u.avatar ? (
+                {u?.avatar_url ||
+                u?.profile_image ||
+                u?.image?.url ||
+                (typeof u?.image === "string" && u.image) ||
+                u?.avatar ? (
                   <img
                     src={
-                      u.avatar_url ??
-                      u.profile_image ??
-                      u.image?.url ??
-                      u.avatar
+                      u?.avatar_url ??
+                      u?.profile_image ??
+                      u?.image?.url ??
+                      (typeof u?.image === "string" ? u.image : undefined) ??
+                      u?.avatar
                     }
                     alt={name}
                     className="h-16 w-16 rounded-full object-cover"
@@ -1335,7 +1926,7 @@ export default function PersonDetail({
                   </p>
 
                   <p className="mt-1 break-all font-medium">
-                    {u.email ?? u.user_email ?? "—"}
+                    {u?.email ?? u?.user_email ?? "—"}
                   </p>
                 </div>
 
@@ -1347,25 +1938,25 @@ export default function PersonDetail({
                   <div className="mt-2">
                     {[true, 1, "1", "true", "verified", "yes"].includes(
                       typeof (
-                        u.is_verified ??
-                        u.verified ??
-                        u.email_verified ??
-                        u.is_email_verified ??
-                        u.verification_status
+                        u?.is_verified ??
+                        u?.verified ??
+                        u?.email_verified ??
+                        u?.is_email_verified ??
+                        u?.verification_status
                       ) === "string"
                         ? (
-                            u.is_verified ??
-                            u.verified ??
-                            u.email_verified ??
-                            u.is_email_verified ??
-                            u.verification_status
+                            u?.is_verified ??
+                            u?.verified ??
+                            u?.email_verified ??
+                            u?.is_email_verified ??
+                            u?.verification_status
                           ).toLowerCase()
                         : (
-                            u.is_verified ??
-                            u.verified ??
-                            u.email_verified ??
-                            u.is_email_verified ??
-                            u.verification_status
+                            u?.is_verified ??
+                            u?.verified ??
+                            u?.email_verified ??
+                            u?.is_email_verified ??
+                            u?.verification_status
                           )
                     ) ? (
                       <span className="inline-flex rounded-full bg-lightsuccess px-3 py-1 text-xs font-medium text-success">
@@ -1385,15 +1976,15 @@ export default function PersonDetail({
                   </p>
 
                   <p className="mt-1 font-medium">
-                    {u.joined_at ||
-                    u.user_registered ||
-                    u.date_created ||
-                    u.created_at
+                    {u?.joined_at ||
+                    u?.user_registered ||
+                    u?.date_created ||
+                    u?.created_at
                       ? new Date(
-                          u.joined_at ??
-                            u.user_registered ??
-                            u.date_created ??
-                            u.created_at
+                          u?.joined_at ??
+                            u?.user_registered ??
+                            u?.date_created ??
+                            u?.created_at
                         ).toLocaleDateString()
                       : "—"}
                   </p>
@@ -1416,9 +2007,11 @@ export default function PersonDetail({
                       {kind === "donor" ? "Donor Activities" : "Activity Logs"}
                     </h3>
                     <p className="text-xs text-darklink">
-                      {kind === "donor"
-                        ? "Recent contribution history across campaigns"
-                        : "Real-time milestones and events across owned campaigns"}
+                      {kind === "donor" && isFundraiserViewer
+                        ? "Completed contributions to your campaigns"
+                        : kind === "donor"
+                          ? "Recent contribution history across campaigns"
+                          : "Real-time milestones and events across owned campaigns"}
                     </p>
                   </div>
                 </div>
@@ -1443,10 +2036,18 @@ export default function PersonDetail({
                       const styles = TONE_STYLES[visual.tone];
                       const dt = parseActivityDate(item?.created_at);
                       const isLast = idx === visibleActivities.length - 1;
+                      const itemKey =
+                        item?.id ?? String(item?.type ?? "act") + "-" + String(idx);
+                      const ringClasses =
+                        "relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 transition-transform duration-200 group-hover:scale-105 " +
+                        styles.ring;
+                      const badgeClasses =
+                        "shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium " +
+                        styles.badge;
 
                       return (
                         <li
-                          key={item?.id ?? `${item?.type}-${idx}`}
+                          key={itemKey}
                           className="group relative flex gap-4 pb-5 last:pb-0"
                         >
                           {!isLast && (
@@ -1456,9 +2057,7 @@ export default function PersonDetail({
                             />
                           )}
 
-                          <div
-                            className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 transition-transform duration-200 group-hover:scale-105 ${styles.ring}`}
-                          >
+                          <div className={ringClasses}>
                             <Icon icon={visual.icon} className="text-xl" />
                           </div>
 
@@ -1468,9 +2067,7 @@ export default function PersonDetail({
                                 {visual.message}
                               </p>
 
-                              <span
-                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${styles.badge}`}
-                              >
+                              <span className={badgeClasses}>
                                 {visual.badgeLabel}
                               </span>
                             </div>
@@ -1521,7 +2118,9 @@ export default function PersonDetail({
                       >
                         {showAllActivities
                           ? "Show fewer activities"
-                          : `View all ${timelineItems.length} activities`}
+                          : "View all " +
+                            String(timelineItems.length) +
+                            " activities"}
                         <Icon
                           icon={
                             showAllActivities
@@ -1546,9 +2145,11 @@ export default function PersonDetail({
                     No activity logs yet
                   </p>
                   <p className="mt-1 text-xs text-darklink">
-                    {kind === "donor"
-                      ? "Donations made by this donor will appear here."
-                      : "Campaign reviews, updates, deadlines, and donations will appear here."}
+                    {kind === "donor" && isFundraiserViewer
+                      ? "Completed donations made by this donor will appear here."
+                      : kind === "donor"
+                        ? "Donations made by this donor will appear here."
+                        : "Campaign reviews, updates, deadlines, and donations will appear here."}
                   </p>
                 </div>
               )}
@@ -1564,8 +2165,11 @@ export default function PersonDetail({
               <h3 className="text-lg font-semibold">Campaigns</h3>
 
               <p className="mt-1 text-sm text-darklink">
-                {campaigns.length} total campaign
+                {campaigns.length} active campaign
                 {campaigns.length === 1 ? "" : "s"}
+                {trashedCampaigns.length > 0
+                  ? " · " + String(trashedCampaigns.length) + " trashed"
+                  : ""}
               </p>
             </div>
           </div>
@@ -1585,14 +2189,18 @@ export default function PersonDetail({
               </TableHeader>
 
               <TableBody>
-                {campaigns.length ? (
-                  campaigns.map((campaign: any) => {
+                {tableCampaigns.length ? (
+                  tableCampaigns.map((campaign: any) => {
                     const campaignId = campaign?.id ?? "—";
                     const title =
                       campaign?.title ??
                       campaign?.name ??
-                      `Campaign #${campaignId}`;
-                    const status = campaign?.status ?? "—";
+                      "Campaign #" + String(campaignId);
+                    const statusVisual = getCampaignStatusVisual(
+                      effectiveCampaignStatus(campaign)
+                    );
+                    const statusIconClasses =
+                      "shrink-0 text-lg " + statusVisual.iconClassName;
                     const goal = Number(
                       campaign?.goal_amount ?? campaign?.goal ?? 0
                     );
@@ -1618,18 +2226,28 @@ export default function PersonDetail({
                           </div>
                         </TableCell>
 
-                        <TableCell className="capitalize">
-                          {String(status)
-                            .replace(/-/g, " ")
-                            .replace(/_/g, " ")}
+                        <TableCell>
+                          <div className="inline-flex items-center gap-2 whitespace-nowrap">
+                            <Icon
+                              icon={statusVisual.icon}
+                              className={statusIconClasses}
+                            />
+                            <span className="text-sm text-dark dark:text-white [.dark_&]:text-white">
+                              {statusVisual.label}
+                            </span>
+                          </div>
                         </TableCell>
 
-                        <TableCell>${goal.toFixed(2)}</TableCell>
+                        <TableCell className="tabular-nums">
+                          {formatUsd(goal)}
+                        </TableCell>
 
-                        <TableCell>${raised.toFixed(2)}</TableCell>
+                        <TableCell className="tabular-nums">
+                          {formatUsd(raised)}
+                        </TableCell>
 
                         {isAdminViewer && (
-                          <TableCell>
+                          <TableCell className="tabular-nums">
                             {Number(
                               campaign?.paid_donations_count ??
                                 campaign?.donations_count ??
@@ -1693,80 +2311,75 @@ export default function PersonDetail({
 
               <TableBody>
                 {pageRows.length ? (
-                  pageRows.map((d: any, i: number) => (
-                    <TableRow key={d.id || d.donation_id || i}>
-                      <TableCell>#{d.id || d.donation_id || "—"}</TableCell>
+                  pageRows.map((d: any, i: number) => {
+                    const statusBadge = getDonationStatusBadge(
+                      effectiveDonationStatus(d)
+                    );
+                    const statusPillClasses =
+                      "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap " +
+                      statusBadge.className;
+                    const campTitle =
+                      d.campaign?.title ||
+                      d.campaign_title ||
+                      "#" + String(d.campaign?.id || d.campaign_id || "—");
 
-                      <TableCell>
-                        {d.campaign?.title ||
-                          d.campaign_title ||
-                          `#${d.campaign?.id || d.campaign_id || "—"}`}
-                      </TableCell>
+                    return (
+                      <TableRow key={d.id || d.donation_id || i}>
+                        <TableCell className="font-medium">
+                          #{d.id || d.donation_id || "—"}
+                        </TableCell>
 
-                      <TableCell>${donationAmount(d).toFixed(2)}</TableCell>
-                      <TableCell className="capitalize">
-                        {String(d?.status ?? "—")
-                          .replace(/-/g, " ")
-                          .replace(/_/g, " ")}
-                      </TableCell>
+                        <TableCell>{campTitle}</TableCell>
 
-                      {isAdminViewer && (
-                        <>
-                          <TableCell>
-                            $
-                            {(
-                              Number(d.gateway_fee ?? 0) / 100
-                            ).toLocaleString(undefined, {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 4,
-                            })}
-                          </TableCell>
+                        <TableCell className="tabular-nums">
+                          {formatUsd(donationAmount(d))}
+                        </TableCell>
 
-                          <TableCell>
-                            $
-                            {(
-                              Number(d.platform_fee ?? 0) / 100
-                            ).toLocaleString(undefined, {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 4,
-                            })}
-                          </TableCell>
+                        <TableCell>
+                          <span className={statusPillClasses}>
+                            {statusBadge.label}
+                          </span>
+                        </TableCell>
 
-                          <TableCell>
-                            $
-                            {(Number(d.tip_amount ?? 0) / 100).toLocaleString(
-                              undefined,
-                              {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 4,
-                              }
-                            )}
-                          </TableCell>
+                        {isAdminViewer && (
+                          <>
+                            <TableCell className="tabular-nums">
+                              {formatMicro5Usd(centsToMicro5(d.gateway_fee))}
+                            </TableCell>
 
-                          <TableCell>
-                            {typeof d.payment_method === "object" &&
-                            d.payment_method !== null
-                              ? d.payment_method.label ??
-                                d.payment_method.name ??
-                                d.payment_method.type ??
-                                "—"
-                              : d.payment_method ??
-                                (typeof d.gateway === "object" &&
-                                d.gateway !== null
-                                  ? d.gateway.label ??
-                                    d.gateway.name ??
-                                    d.gateway.type ??
-                                    "—"
-                                  : d.gateway ?? d.gateway_id ?? "—")}
-                          </TableCell>
-                        </>
-                      )}
+                            <TableCell className="tabular-nums">
+                              {formatMicro5Usd(centsToMicro5(d.platform_fee))}
+                            </TableCell>
 
-                      <TableCell>
-                        {donationDate(d)?.toLocaleDateString() || "—"}
-                      </TableCell>
-                    </TableRow>
-                  ))
+                            <TableCell className="tabular-nums">
+                              {formatMicro5Usd(centsToMicro5(d.tip_amount))}
+                            </TableCell>
+
+                            <TableCell>
+                              {typeof d.payment_method === "object" &&
+                              d.payment_method !== null
+                                ? d.payment_method.label ??
+                                  d.payment_method.name ??
+                                  d.payment_method.type ??
+                                  "—"
+                                : d.payment_method ??
+                                  (typeof d.gateway === "object" &&
+                                  d.gateway !== null
+                                    ? d.gateway.label ??
+                                      d.gateway.name ??
+                                      d.gateway.type ??
+                                      "—"
+                                    : d.gateway ?? d.gateway_id ?? "—")}
+                            </TableCell>
+                          </>
+                        )}
+
+                        <TableCell>
+                          {donationDate(d)?.toLocaleDateString() || "—"}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
                 ) : (
                   <TableRow>
                     <TableCell

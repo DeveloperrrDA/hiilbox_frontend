@@ -16,7 +16,7 @@
 @import "./pages/dashboards.css";
 @import "./theme/default-theme.css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
   --color-background: var(--background);
