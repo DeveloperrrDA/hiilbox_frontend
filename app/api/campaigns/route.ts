@@ -2,6 +2,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import {
   apiBase,
+  bearer,
   combinedHeaders,
   getSystemToken,
   growfundJson,
@@ -12,6 +13,7 @@ import {
   isListedAsFundraiser,
   ownedCampaigns,
 } from "../dashboard/_owned";
+import { getD1Campaigns } from "@/lib/server/campaigns-d1";
 
 const WP_TIMEOUT_MS = 8_000;
 const JSON_ROOT = String.fromCharCode(36);
@@ -364,6 +366,105 @@ async function getD1Database(): Promise<any> {
 }
 
 export async function GET(req: NextRequest) {
+  // =========================================================================
+  // 0. PUBLIC FRONTEND (No User Token -> D1 First, WP System Token Fallback)
+  // =========================================================================
+  if (!bearer(req)) {
+    const sp = req.nextUrl.searchParams;
+    const page = Math.max(1, Number(sp.get("page") || 1));
+    const perPage = Math.min(100, Math.max(1, Number(sp.get("per_page") || 15)));
+    const search = sp.get("search")?.trim() || undefined;
+    const categorySlug = sp.get("category_slug")?.trim() || undefined;
+    const status = sp.get("status")?.trim() || undefined;
+    const orderby = sp.get("orderby")?.trim() || undefined;
+    const rawOrder = sp.get("order")?.trim().toLowerCase();
+    const order: "asc" | "desc" | undefined =
+      rawOrder === "asc" || rawOrder === "desc" ? rawOrder : undefined;
+    const rawFeatured = sp.get("is_featured")?.trim().toLowerCase();
+    const isFeatured =
+      rawFeatured === "true" || rawFeatured === "1"
+        ? true
+        : rawFeatured === "false" || rawFeatured === "0"
+          ? false
+          : undefined;
+
+    // 0A. D1 Edge First
+    try {
+      const d1Result = await getD1Campaigns({
+        page,
+        per_page: perPage,
+        search,
+        category_slug: categorySlug,
+        status,
+        is_featured: isFeatured,
+        orderby,
+        order,
+      });
+
+      if (d1Result && Array.isArray(d1Result.data) && d1Result.data.length > 0) {
+        return NextResponse.json(d1Result, {
+          status: 200,
+          headers: {
+            "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=60",
+            "X-Hiilbox-Source": "D1-Edge",
+          },
+        });
+      }
+    } catch (err) {
+      console.error("PUBLIC D1 CAMPAIGNS FAILED, FALLING BACK TO WP:", err);
+    }
+
+    // 0B. WordPress Fallback using System Token (no user required)
+    try {
+      const wpQuery = new URLSearchParams();
+      sp.forEach((value, key) => {
+        if (value !== "") wpQuery.set(key, value);
+      });
+      if (!wpQuery.has("page")) wpQuery.set("page", String(page));
+      if (!wpQuery.has("per_page")) wpQuery.set("per_page", String(perPage));
+
+      let systemToken = await getSystemToken(req.nextUrl.origin);
+      let { response, data } = await growfundJson(
+        `${apiBase}/campaigns?${wpQuery.toString()}`,
+        {
+          method: "GET",
+          headers: combinedHeaders(systemToken),
+        },
+        WP_TIMEOUT_MS
+      );
+
+      if (response.status === 401 || response.status === 403) {
+        systemToken = await getSystemToken(req.nextUrl.origin, {
+          forceRefresh: true,
+        });
+        ({ response, data } = await growfundJson(
+          `${apiBase}/campaigns?${wpQuery.toString()}`,
+          {
+            method: "GET",
+            headers: combinedHeaders(systemToken),
+          },
+          WP_TIMEOUT_MS
+        ));
+      }
+
+      return NextResponse.json(data, {
+        status: response.status,
+        headers: {
+          "Cache-Control": "public, max-age=0, s-maxage=30, stale-while-revalidate=60",
+          "X-Hiilbox-Source": "WP-SystemToken",
+        },
+      });
+    } catch (error) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            error instanceof Error ? error.message : "Failed to load campaigns.",
+        },
+        { status: 500 }
+      );
+    }
+  }
   const auth = await requireUser(req);
   if ("error" in auth) return auth.error;
 

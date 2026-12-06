@@ -16,6 +16,11 @@ const D1_EDGE_HEADERS = {
   "X-Hiilbox-Source": "D1-Edge",
 } as const;
 
+const WP_FALLBACK_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "X-Hiilbox-Source": "WP-Fallback",
+} as const;
+
 const COMPLETED_STATUSES = new Set([
   "completed",
   "complete",
@@ -72,6 +77,52 @@ function safeParse(val: unknown): any {
   }
 }
 
+function isIsoYmd(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function nextDayIso(dateStr: string): string | null {
+  if (!isIsoYmd(dateStr)) return null;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  return Number.isNaN(dt.getTime()) ? null : dt.toISOString().slice(0, 10);
+}
+
+function appendDateRange(
+  conditions: string[],
+  bindings: any[],
+  column: string,
+  startDate?: string | null,
+  endDate?: string | null
+) {
+  const start = startDate?.trim() || "";
+  const end = endDate?.trim() || "";
+
+  if (start) {
+    if (isIsoYmd(start)) {
+      conditions.push(`${column} >= ?`);
+      bindings.push(start);
+    } else {
+      conditions.push(`DATE(${column}) >= DATE(?)`);
+      bindings.push(start);
+    }
+  }
+
+  if (end) {
+    const nextDay = nextDayIso(end);
+    if (nextDay) {
+      if (!start) {
+        conditions.push(`${column} >= '0000-01-01'`);
+      }
+      conditions.push(`${column} < ?`);
+      bindings.push(nextDay);
+    } else {
+      conditions.push(`DATE(${column}) <= DATE(?)`);
+      bindings.push(end);
+    }
+  }
+}
+
 function extractRows(data: any): any[] {
   if (Array.isArray(data)) return data;
   if (Array.isArray(data?.data?.results)) return data.data.results;
@@ -80,6 +131,8 @@ function extractRows(data: any): any[] {
   if (Array.isArray(data?.data?.data)) return data.data.data;
   if (Array.isArray(data?.data)) return data.data;
   if (Array.isArray(data?.donations)) return data.donations;
+  if (Array.isArray(data?.requests)) return data.requests;
+  if (Array.isArray(data?.withdrawals)) return data.withdrawals;
   if (Array.isArray(data?.items)) return data.items;
   return [];
 }
@@ -341,6 +394,46 @@ function buildStrictFundraiserSql(col: string): string {
   );
 }
 
+function hydrateWithdrawalRow(row: any, fallbackFundraiserId: number): any {
+  const parsedFundraiser = safeParse(row?.fundraiser);
+  const parsedMethod = safeParse(row?.method ?? row?.payment_method);
+  const methodLabel =
+    parsedMethod && typeof parsedMethod === "object"
+      ? String(
+          parsedMethod.label ??
+            parsedMethod.title ??
+            parsedMethod.name ??
+            parsedMethod.payment_method ??
+            parsedMethod.method ??
+            ""
+        ).trim()
+      : String(parsedMethod ?? "").trim();
+
+  const extractedFundraiserId = Number(
+    row?.fundraiser_id ??
+      parsedFundraiser?.id ??
+      parsedFundraiser?.ID ??
+      parsedFundraiser?.user_id ??
+      fallbackFundraiserId
+  );
+
+  return {
+    ...row,
+    id: Number(row?.id ?? row?.withdrawal_request_id ?? 0),
+    fundraiser: parsedFundraiser,
+    fundraiser_id: Number.isFinite(extractedFundraiserId)
+      ? extractedFundraiserId
+      : fallbackFundraiserId,
+    amount: Number(row?.amount ?? row?.withdrawal_amount ?? 0),
+    method: methodLabel || null,
+    status: String(row?.status ?? row?.request_status ?? "pending").trim(),
+    note: row?.note ?? row?.admin_note ?? null,
+    has_attachment: Boolean(row?.has_attachment),
+    created_at: row?.created_at ?? row?.date_created ?? null,
+    updated_at: row?.updated_at ?? null,
+  };
+}
+
 async function proxy(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
@@ -359,39 +452,45 @@ async function proxy(
     );
   }
 
+  const sp = req.nextUrl.searchParams;
+  const bypassD1 = sp.get("bypass_d1") === "1";
+
   // =========================================================
   // ⚡ 1. D1 INTERCEPT: GET fundraiser/kyc (Scoped to userId)
   // =========================================================
   if (method === "GET" && backendPath === "fundraiser/kyc") {
-    try {
-      const { env } = await getCloudflareContext({ async: true });
-      const db = (env as any).growfund_db;
+    if (!bypassD1) {
+      try {
+        const { env } = await getCloudflareContext({ async: true });
+        const db = (env as any)?.growfund_db;
 
-      if (db) {
-        const row = await db
-          .prepare(`SELECT * FROM fundraiser_kyc WHERE user_id = ? LIMIT 1`)
-          .bind(auth.userId)
-          .first();
+        if (db) {
+          const row = await db
+            .prepare(`SELECT * FROM fundraiser_kyc WHERE user_id = ? LIMIT 1`)
+            .bind(auth.userId)
+            .first();
 
-        if (row) {
-          return NextResponse.json(
-            { success: true, data: row },
-            { status: 200, headers: D1_EDGE_HEADERS }
-          );
+          if (row) {
+            return NextResponse.json(
+              { success: true, data: row },
+              { status: 200, headers: D1_EDGE_HEADERS }
+            );
+          }
         }
+      } catch (err) {
+        console.error("🔥 D1 dashboard fundraiser/kyc intercept error:", err);
       }
-    } catch (err) {
-      console.error("🔥 D1 dashboard fundraiser/kyc intercept error:", err);
     }
 
     try {
-      const sysToken = await getSystemToken();
+      const sysToken = await getSystemToken(req.nextUrl.origin);
       const { response, data } = await growfundJson(
         `${apiBase}/fundraiser/kyc?page=1&per_page=200`,
         {
           method: "GET",
           headers: combinedHeaders(sysToken),
-        }
+        },
+        WP_TIMEOUT_MS
       );
 
       if (response.ok && Array.isArray((data as any)?.data)) {
@@ -403,7 +502,10 @@ async function proxy(
             kyc_status: "pending",
             growfund_status: "pending",
           };
-        return NextResponse.json({ success: true, data: match }, { status: 200 });
+        return NextResponse.json(
+          { success: true, data: match },
+          { status: 200, headers: WP_FALLBACK_HEADERS }
+        );
       }
     } catch (err) {
       console.error("🔥 WP fallback fundraiser/kyc error:", err);
@@ -422,8 +524,355 @@ async function proxy(
     );
   }
 
+  // =========================================================================
+  // ⚡ 2. D1 INTERCEPT + WP FALLBACK: GET fundraiser/wallet/info (Primary Key)
+  // =========================================================================
+  if (method === "GET" && backendPath === "fundraiser/wallet/info") {
+    const requestedFundraiserId = Number(
+      sp.get("fundraiser_id") || auth.userId
+    );
+    if (requestedFundraiserId !== auth.userId) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden." },
+        { status: 403 }
+      );
+    }
+
+    if (!bypassD1) {
+      try {
+        const { env } = await getCloudflareContext({ async: true });
+        const db = (env as any)?.growfund_db;
+
+        if (db) {
+          const walletRow = await db
+            .prepare(
+              `SELECT
+                 available_withdraw_amount,
+                 net_balance,
+                 pending_amount,
+                 total_withdrawal_amount
+               FROM fundraiser_wallets
+               WHERE fundraiser_id = ?
+               LIMIT 1`
+            )
+            .bind(auth.userId)
+            .first();
+
+          if (walletRow) {
+            return NextResponse.json(
+              {
+                success: true,
+                data: {
+                  available_withdraw_amount: Number(
+                    walletRow.available_withdraw_amount ?? 0
+                  ),
+                  net_balance: Number(walletRow.net_balance ?? 0),
+                  pending_amount: Number(walletRow.pending_amount ?? 0),
+                  total_withdrawal_amount: Number(
+                    walletRow.total_withdrawal_amount ?? 0
+                  ),
+                },
+              },
+              { status: 200, headers: D1_EDGE_HEADERS }
+            );
+          }
+        }
+      } catch (err) {
+        console.error(
+          "🔥 D1 fundraiser/wallet/info intercept failed, falling back to WP:",
+          err
+        );
+      }
+    }
+
+    // WordPress Fallback: user token -> `/fundraiser/wallet/info`, system token -> `/wallet/info`
+    try {
+      const apiKey =
+        process.env.GROWFUND_CLIENT_API_KEY ||
+        process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+        "";
+
+      let { response, data } = await growfundJson(
+        `${apiBase}/fundraiser/wallet/info?fundraiser_id=${auth.userId}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            Authorization: auth.authorization,
+            ...(apiKey ? { "X-API-Key": apiKey } : {}),
+          },
+        },
+        WP_TIMEOUT_MS
+      );
+
+      if (response.status === 401 || response.status === 403) {
+        try {
+          const sysToken = await getSystemToken(req.nextUrl.origin);
+          ({ response, data } = await growfundJson(
+            `${apiBase}/wallet/info?fundraiser_id=${auth.userId}`,
+            { method: "GET", headers: combinedHeaders(sysToken) },
+            WP_TIMEOUT_MS
+          ));
+        } catch {
+          // Keep initial response if system token fails
+        }
+      }
+
+      if (response.status === 404) {
+        return NextResponse.json(
+          {
+            success: true,
+            data: {
+              available_withdraw_amount: 0,
+              net_balance: 0,
+              pending_amount: 0,
+              total_withdrawal_amount: 0,
+            },
+          },
+          { status: 200, headers: WP_FALLBACK_HEADERS }
+        );
+      }
+
+      const safeStatus = response.status === 401 ? 403 : response.status;
+      return NextResponse.json(data, {
+        status: safeStatus,
+        headers: WP_FALLBACK_HEADERS,
+      });
+    } catch (wpErr) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            wpErr instanceof Error ? wpErr.message : "Unable to load wallet.",
+        },
+        { status: 500 }
+      );
+    }
+  }
+
+  // ================================================================================
+  // ⚡ 3. D1 INTERCEPT + WP FALLBACK: GET fundraiser/withdrawal/requests/paginated
+  // ================================================================================
+  if (
+    method === "GET" &&
+    backendPath === "fundraiser/withdrawal/requests/paginated"
+  ) {
+    const requestedFundraiserId = Number(
+      sp.get("fundraiser_id") || auth.userId
+    );
+    if (requestedFundraiserId !== auth.userId) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden." },
+        { status: 403 }
+      );
+    }
+
+    const page = Math.max(1, Number(sp.get("page") || 1));
+    const perPage = Math.min(500, Math.max(1, Number(sp.get("per_page") || 100)));
+    const offset = (page - 1) * perPage;
+    const startDate = sp.get("start_date")?.trim() || "";
+    const endDate = sp.get("end_date")?.trim() || "";
+    const statusFilter = sp.get("status")?.trim().toLowerCase() || "";
+
+    if (!bypassD1) {
+      try {
+        const { env } = await getCloudflareContext({ async: true });
+        const db = (env as any)?.growfund_db;
+
+        if (db) {
+          const pathId = "'" + JSON_ROOT + ".id'";
+          const pathUpperId = "'" + JSON_ROOT + ".ID'";
+          const pathUserId = "'" + JSON_ROOT + ".user_id'";
+
+          const conds: string[] = [
+            "(w.fundraiser_id = ? OR (w.fundraiser_id = 0 AND json_valid(w.fundraiser) AND CAST(COALESCE(" +
+              "NULLIF(json_extract(w.fundraiser, " + pathId + "), ''), " +
+              "NULLIF(json_extract(w.fundraiser, " + pathUpperId + "), ''), " +
+              "NULLIF(json_extract(w.fundraiser, " + pathUserId + "), '')" +
+              ") AS INTEGER) = ?))",
+            "LOWER(TRIM(COALESCE(w.status, ''))) NOT IN ('trash', 'trashed')",
+          ];
+          const binds: any[] = [auth.userId, auth.userId];
+
+          if (statusFilter && statusFilter !== "all") {
+            conds.push("LOWER(TRIM(COALESCE(w.status, ''))) = ?");
+            binds.push(statusFilter);
+          }
+
+          appendDateRange(conds, binds, "w.created_at", startDate, endDate);
+          const whereSql = "WHERE " + conds.join(" AND ");
+
+          const [probeRes, countRes, rowsRes] = await db.batch([
+            db.prepare("SELECT 1 AS has_any FROM campaigns LIMIT 1"),
+            db
+              .prepare(
+                `SELECT COUNT(*) AS total FROM withdrawal_requests w ${whereSql}`
+              )
+              .bind(...binds),
+            db
+              .prepare(
+                `SELECT
+                   w.id,
+                   w.fundraiser,
+                   w.fundraiser_id,
+                   w.amount,
+                   w.method,
+                   w.status,
+                   w.note,
+                   w.has_attachment,
+                   w.created_at,
+                   w.updated_by,
+                   w.updated_at
+                 FROM withdrawal_requests w
+                 ${whereSql}
+                 ORDER BY w.created_at DESC, w.id DESC
+                 LIMIT ? OFFSET ?`
+              )
+              .bind(...binds, perPage, offset),
+          ]);
+
+          if (probeRes?.results?.length) {
+            const hydrated = (rowsRes?.results || []).map((row: any) =>
+              hydrateWithdrawalRow(row, auth.userId)
+            );
+            const total = Math.max(
+              hydrated.length,
+              Number(countRes?.results?.[0]?.total || 0)
+            );
+            const pageMeta = {
+              page,
+              current_page: page,
+              per_page: perPage,
+              total,
+              total_pages: Math.max(1, Math.ceil(total / perPage)),
+              last_page: Math.max(1, Math.ceil(total / perPage)),
+            };
+
+            return NextResponse.json(
+              {
+                success: true,
+                data: hydrated,
+                total,
+                pagination: pageMeta,
+                paginated: pageMeta,
+              },
+              { status: 200, headers: D1_EDGE_HEADERS }
+            );
+          }
+        }
+      } catch (err) {
+        console.error(
+          "🔥 D1 fundraiser/withdrawal/requests/paginated failed, falling back to WP:",
+          err
+        );
+      }
+    }
+
+    // WordPress Fallback
+    try {
+      const apiKey =
+        process.env.GROWFUND_CLIENT_API_KEY ||
+        process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+        "";
+
+      const wpQuery = new URLSearchParams({
+        fundraiser_id: String(auth.userId),
+        page: String(page),
+        per_page: String(Math.min(100, perPage)),
+        orderby: sp.get("orderby") || "id",
+        order: sp.get("order") || "desc",
+      });
+      if (startDate) wpQuery.set("start_date", startDate);
+      if (endDate) wpQuery.set("end_date", endDate);
+      if (statusFilter && statusFilter !== "all") {
+        wpQuery.set("status", statusFilter);
+      }
+
+      let usedSystemFallback = false;
+      let { response, data } = await growfundJson(
+        `${apiBase}/fundraiser/withdrawal/requests/paginated?${wpQuery.toString()}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            Authorization: auth.authorization,
+            ...(apiKey ? { "X-API-Key": apiKey } : {}),
+          },
+        },
+        WP_TIMEOUT_MS
+      );
+
+      if (response.status === 401 || response.status === 403) {
+        try {
+          const sysToken = await getSystemToken(req.nextUrl.origin);
+          usedSystemFallback = true;
+          ({ response, data } = await growfundJson(
+            `${apiBase}/fundraiser/withdrawal/requests?${wpQuery.toString()}`,
+            { method: "GET", headers: combinedHeaders(sysToken) },
+            WP_TIMEOUT_MS
+          ));
+        } catch {
+          // Keep initial response
+        }
+      }
+
+      if (!response.ok) {
+        const safeStatus = response.status === 401 ? 403 : response.status;
+        return NextResponse.json(data, {
+          status: safeStatus,
+          headers: WP_FALLBACK_HEADERS,
+        });
+      }
+
+      // Strictly lock rows to auth.userId
+      const scopedRows = extractRows(data)
+        .map((r: any) =>
+          hydrateWithdrawalRow(r, usedSystemFallback ? 0 : auth.userId)
+        )
+        .filter((r: any) => r.fundraiser_id === auth.userId);
+
+      const total = usedSystemFallback
+        ? scopedRows.length
+        : Number(
+            (data as any)?.total ??
+              (data as any)?.data?.total ??
+              scopedRows.length
+          );
+      const pageMeta = {
+        page,
+        current_page: page,
+        per_page: perPage,
+        total,
+        total_pages: Math.max(1, Math.ceil(total / perPage)),
+        last_page: Math.max(1, Math.ceil(total / perPage)),
+      };
+
+      return NextResponse.json(
+        {
+          success: true,
+          data: scopedRows,
+          total,
+          pagination: pageMeta,
+          paginated: pageMeta,
+        },
+        { status: 200, headers: WP_FALLBACK_HEADERS }
+      );
+    } catch (wpErr) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            wpErr instanceof Error
+              ? wpErr.message
+              : "Unable to load withdrawals.",
+        },
+        { status: 500 }
+      );
+    }
+  }
+
   // =====================================================================
-  // ⚡ 2. D1 INTERCEPT: GET fundraiser/:id/activities & donor/:id/activities
+  // ⚡ 4. D1 INTERCEPT: GET fundraiser/:id/activities & donor/:id/activities
   // =====================================================================
   const activitiesMatch = backendPath.match(/^(fundraiser|donor)\/(\d+)\/activities$/);
   if (method === "GET" && activitiesMatch) {
@@ -439,10 +888,9 @@ async function proxy(
 
     try {
       const { env } = await getCloudflareContext({ async: true });
-      const db = (env as any).growfund_db;
+      const db = (env as any)?.growfund_db;
 
       if (db) {
-        const sp = req.nextUrl.searchParams;
         const page = Math.max(1, Number(sp.get("page") || 1));
         const perPage = Math.min(100, Math.max(1, Number(sp.get("per_page") || 15)));
         const offset = (page - 1) * perPage;
@@ -526,7 +974,7 @@ async function proxy(
   }
 
   // ===========================================================================
-  // ⚡ 3. D1 INTERCEPT + WP FALLBACK: Personal "My Donations" (Donor + Fundraiser)
+  // ⚡ 5. D1 INTERCEPT + WP FALLBACK: Personal "My Donations" (Donor + Fundraiser)
   // ===========================================================================
   const donorDonationsMatch = backendPath.match(/^donor\/(\d+)\/donations$/);
   if (method === "GET" && (backendPath === "donations/paginated" || donorDonationsMatch)) {
@@ -537,7 +985,6 @@ async function proxy(
       );
     }
 
-    const sp = req.nextUrl.searchParams;
     const requestedCampaignId = Number(sp.get("campaign_id") || 0);
     const scopeParam = sp.get("scope")?.trim().toLowerCase() || "";
     const isCampaignOnlyLookup =
@@ -553,140 +1000,142 @@ async function proxy(
       const offset = (page - 1) * perPage;
       const sessionEmails = collectUserEmails(auth.user);
 
-      // 3A. Single-Batch D1 Fast Path (Combines Donor ID + JSON ID + Users/Donors/Fundraisers/Session Emails)
-      try {
-        const { env } = await getCloudflareContext({ async: true });
-        const db = (env as any).growfund_db;
+      // 5A. Single-Batch D1 Fast Path (Combines Donor ID + JSON ID + Users/Donors/Fundraisers/Session Emails)
+      if (!bypassD1) {
+        try {
+          const { env } = await getCloudflareContext({ async: true });
+          const db = (env as any)?.growfund_db;
 
-        if (db) {
-          const pathId = "'" + JSON_ROOT + ".id'";
-          const pathUpperId = "'" + JSON_ROOT + ".ID'";
-          const pathUserId = "'" + JSON_ROOT + ".user_id'";
-          const pathEmail = "'" + JSON_ROOT + ".email'";
-          const pathUserEmail = "'" + JSON_ROOT + ".user_email'";
+          if (db) {
+            const pathId = "'" + JSON_ROOT + ".id'";
+            const pathUpperId = "'" + JSON_ROOT + ".ID'";
+            const pathUserId = "'" + JSON_ROOT + ".user_id'";
+            const pathEmail = "'" + JSON_ROOT + ".email'";
+            const pathUserEmail = "'" + JSON_ROOT + ".user_email'";
 
-          const jsonEmailExpr =
-            "LOWER(TRIM(COALESCE(CASE WHEN json_valid(d.donor) THEN COALESCE(" +
-            "NULLIF(json_extract(d.donor, " + pathEmail + "), ''), " +
-            "NULLIF(json_extract(d.donor, " + pathUserEmail + "), '')" +
-            ") ELSE NULL END, '')))";
+            const jsonEmailExpr =
+              "LOWER(TRIM(COALESCE(CASE WHEN json_valid(d.donor) THEN COALESCE(" +
+              "NULLIF(json_extract(d.donor, " + pathEmail + "), ''), " +
+              "NULLIF(json_extract(d.donor, " + pathUserEmail + "), '')" +
+              ") ELSE NULL END, '')))";
 
-          const orParts: string[] = [
-            "d.donor_id = ?",
-            "(json_valid(d.donor) AND CAST(COALESCE(" +
-              "NULLIF(json_extract(d.donor, " + pathId + "), ''), " +
-              "NULLIF(json_extract(d.donor, " + pathUpperId + "), ''), " +
-              "NULLIF(json_extract(d.donor, " + pathUserId + "), '')" +
-              ") AS INTEGER) = ?)",
-            "(" +
-              jsonEmailExpr +
-              " != '' AND " +
-              jsonEmailExpr +
-              " IN (" +
-              "SELECT LOWER(TRIM(email)) FROM users WHERE id = ? AND COALESCE(TRIM(email), '') != '' " +
-              "UNION " +
-              "SELECT LOWER(TRIM(email)) FROM donors WHERE id = ? AND COALESCE(TRIM(email), '') != '' " +
-              "UNION " +
-              "SELECT LOWER(TRIM(email)) FROM fundraisers WHERE id = ? AND COALESCE(TRIM(email), '') != ''" +
-              "))",
-          ];
+            const orParts: string[] = [
+              "d.donor_id = ?",
+              "(json_valid(d.donor) AND CAST(COALESCE(" +
+                "NULLIF(json_extract(d.donor, " + pathId + "), ''), " +
+                "NULLIF(json_extract(d.donor, " + pathUpperId + "), ''), " +
+                "NULLIF(json_extract(d.donor, " + pathUserId + "), '')" +
+                ") AS INTEGER) = ?)",
+              "(" +
+                jsonEmailExpr +
+                " != '' AND " +
+                jsonEmailExpr +
+                " IN (" +
+                "SELECT LOWER(TRIM(email)) FROM users WHERE id = ? AND COALESCE(TRIM(email), '') != '' " +
+                "UNION " +
+                "SELECT LOWER(TRIM(email)) FROM donors WHERE id = ? AND COALESCE(TRIM(email), '') != '' " +
+                "UNION " +
+                "SELECT LOWER(TRIM(email)) FROM fundraisers WHERE id = ? AND COALESCE(TRIM(email), '') != ''" +
+                "))",
+            ];
 
-          const bindings: any[] = [
-            auth.userId,
-            auth.userId,
-            auth.userId,
-            auth.userId,
-            auth.userId,
-          ];
+            const bindings: any[] = [
+              auth.userId,
+              auth.userId,
+              auth.userId,
+              auth.userId,
+              auth.userId,
+            ];
 
-          const emailArr = Array.from(sessionEmails);
-          if (emailArr.length > 0) {
-            orParts.push(
-              jsonEmailExpr + " IN (" + emailArr.map(() => "?").join(",") + ")"
-            );
-            bindings.push(...emailArr);
-          }
-
-          const whereConds: string[] = [
-            "LOWER(TRIM(COALESCE(d.status, ''))) NOT IN ('trash', 'trashed')",
-            "(" + orParts.join(" OR ") + ")",
-          ];
-
-          if (requestedCampaignId > 0) {
-            whereConds.push("d.campaign_id = ?");
-            bindings.push(requestedCampaignId);
-          }
-
-          const whereSql = "WHERE " + whereConds.join(" AND ");
-
-          const [probeRes, countRes, rowsRes] = await db.batch([
-            db.prepare("SELECT 1 AS has_any FROM campaigns LIMIT 1"),
-            db
-              .prepare("SELECT COUNT(*) AS total FROM donations d " + whereSql)
-              .bind(...bindings),
-            db
-              .prepare(
-                "SELECT " +
-                  "d.*, " +
-                  "c.title AS joined_campaign_title, " +
-                  "c.slug AS joined_campaign_slug, " +
-                  "c.status AS joined_campaign_status, " +
-                  "c.images AS joined_campaign_images, " +
-                  "c.fundraiser AS joined_campaign_fundraiser, " +
-                  "c.author AS joined_campaign_author " +
-                  "FROM donations d " +
-                  "LEFT JOIN campaigns c ON d.campaign_id = c.id " +
-                  whereSql +
-                  " ORDER BY d.created_at DESC, d.id DESC LIMIT ? OFFSET ?"
-              )
-              .bind(...bindings, perPage, offset),
-          ]);
-
-          if (probeRes?.results?.length) {
-            const seenIds = new Set<string>();
-            const hydrated: any[] = [];
-
-            for (const row of rowsRes?.results || []) {
-              const item = hydratePersonalDonationRow(row);
-              const key = String(item.id ?? item.uid ?? hydrated.length);
-              if (seenIds.has(key)) continue;
-              seenIds.add(key);
-              hydrated.push(item);
+            const emailArr = Array.from(sessionEmails);
+            if (emailArr.length > 0) {
+              orParts.push(
+                jsonEmailExpr + " IN (" + emailArr.map(() => "?").join(",") + ")"
+              );
+              bindings.push(...emailArr);
             }
 
-            const total = Math.max(
-              hydrated.length,
-              Number(countRes?.results?.[0]?.total || 0)
-            );
-            const pageMeta = {
-              page,
-              current_page: page,
-              per_page: perPage,
-              total,
-              total_pages: Math.max(1, Math.ceil(total / perPage)),
-              last_page: Math.max(1, Math.ceil(total / perPage)),
-            };
+            const whereConds: string[] = [
+              "LOWER(TRIM(COALESCE(d.status, ''))) NOT IN ('trash', 'trashed')",
+              "(" + orParts.join(" OR ") + ")",
+            ];
 
-            return NextResponse.json(
-              {
-                success: true,
-                data: hydrated,
+            if (requestedCampaignId > 0) {
+              whereConds.push("d.campaign_id = ?");
+              bindings.push(requestedCampaignId);
+            }
+
+            const whereSql = "WHERE " + whereConds.join(" AND ");
+
+            const [probeRes, countRes, rowsRes] = await db.batch([
+              db.prepare("SELECT 1 AS has_any FROM campaigns LIMIT 1"),
+              db
+                .prepare("SELECT COUNT(*) AS total FROM donations d " + whereSql)
+                .bind(...bindings),
+              db
+                .prepare(
+                  "SELECT " +
+                    "d.*, " +
+                    "c.title AS joined_campaign_title, " +
+                    "c.slug AS joined_campaign_slug, " +
+                    "c.status AS joined_campaign_status, " +
+                    "c.images AS joined_campaign_images, " +
+                    "c.fundraiser AS joined_campaign_fundraiser, " +
+                    "c.author AS joined_campaign_author " +
+                    "FROM donations d " +
+                    "LEFT JOIN campaigns c ON d.campaign_id = c.id " +
+                    whereSql +
+                    " ORDER BY d.created_at DESC, d.id DESC LIMIT ? OFFSET ?"
+                )
+                .bind(...bindings, perPage, offset),
+            ]);
+
+            if (probeRes?.results?.length) {
+              const seenIds = new Set<string>();
+              const hydrated: any[] = [];
+
+              for (const row of rowsRes?.results || []) {
+                const item = hydratePersonalDonationRow(row);
+                const key = String(item.id ?? item.uid ?? hydrated.length);
+                if (seenIds.has(key)) continue;
+                seenIds.add(key);
+                hydrated.push(item);
+              }
+
+              const total = Math.max(
+                hydrated.length,
+                Number(countRes?.results?.[0]?.total || 0)
+              );
+              const pageMeta = {
+                page,
+                current_page: page,
+                per_page: perPage,
                 total,
-                pagination: pageMeta,
-                paginated: pageMeta,
-              },
-              { status: 200, headers: D1_EDGE_HEADERS }
-            );
+                total_pages: Math.max(1, Math.ceil(total / perPage)),
+                last_page: Math.max(1, Math.ceil(total / perPage)),
+              };
+
+              return NextResponse.json(
+                {
+                  success: true,
+                  data: hydrated,
+                  total,
+                  pagination: pageMeta,
+                  paginated: pageMeta,
+                },
+                { status: 200, headers: D1_EDGE_HEADERS }
+              );
+            }
           }
+        } catch (d1Err) {
+          console.error(
+            "🔥 D1 MyGivingDonations intercept failed, falling back to WP:",
+            d1Err
+          );
         }
-      } catch (d1Err) {
-        console.error(
-          "🔥 D1 MyGivingDonations intercept failed, falling back to WP:",
-          d1Err
-        );
       }
 
-      // 3B. Automatic WordPress API Fallback (Combines User ID + Email & Rejects Stranger Campaign Donations)
+      // 5B. Automatic WordPress API Fallback (Combines User ID + Email & Rejects Stranger Campaign Donations)
       try {
         let wpHeaders: Record<string, string> | null = null;
         try {
@@ -704,7 +1153,6 @@ async function proxy(
           };
         }
 
-        // If `sessionEmails` was empty, check `/auth/me` once to grab the user's email
         if (sessionEmails.size === 0) {
           const meRes = await growfundJson(
             `${apiBase}/auth/me`,
@@ -750,7 +1198,6 @@ async function proxy(
           }
         }
 
-        // Last-resort user-token `/donations` fallback (strictly filtered by `isDonationMadeByUser`)
         if (mergedRaw.length === 0) {
           const fallbackUserDon = await growfundJson(
             `${apiBase}/donations?page=1&per_page=100&orderby=id&order=desc`,
@@ -817,13 +1264,7 @@ async function proxy(
             pagination: pageMeta,
             paginated: pageMeta,
           },
-          {
-            status: 200,
-            headers: {
-              "Cache-Control": "private, no-store",
-              "X-Hiilbox-Source": "WP-Fallback",
-            },
-          }
+          { status: 200, headers: WP_FALLBACK_HEADERS }
         );
       } catch (wpErr) {
         console.error("🔥 WP fallback MyGivingDonations error:", wpErr);
@@ -832,11 +1273,11 @@ async function proxy(
   }
 
   // =========================================================
-  // 4. PROXY TO WORDPRESS (With X-API-Key + 401 Session Guard)
+  // 6. PROXY TO WORDPRESS (With X-API-Key + 401 Session Guard)
   // =========================================================
   const target = new URL(`${apiBase}/${backendPath}`);
-  req.nextUrl.searchParams.forEach((value, key) => {
-    if (key === "scope") return;
+  sp.forEach((value, key) => {
+    if (key === "scope" || key === "bypass_d1") return;
     target.searchParams.append(key, value);
   });
 
