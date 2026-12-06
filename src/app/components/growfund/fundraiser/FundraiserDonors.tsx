@@ -23,7 +23,145 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@iconify/react";
 import useSWR from "swr";
 
+const USD_SIGN = String.fromCharCode(36);
+
+interface FundraiserDonorsBundle {
+  rows: any[];
+  donations: any[] | null;
+  campaigns: any[] | null;
+}
+
+interface ClientDonorAgg {
+  key: string;
+  id: number;
+  donor_id: number;
+  first_name: string;
+  last_name: string;
+  display_name: string;
+  email: string;
+  phone: string;
+  is_anonymous: boolean;
+  is_guest: boolean;
+  donations_count: number;
+  total_net_micro5: number;
+  currency: string;
+  latest_ts: number;
+  latest_id: number;
+  latest_donation: {
+    net_micro5: number;
+    currency: string;
+    date: string;
+  };
+  date_created: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/*       5-Decimal Exact Financial Helpers (10^-5 Units, No Rounding Up)      */
+/* -------------------------------------------------------------------------- */
+
+function isSimpleDecimal(input: string): boolean {
+  if (!input) return false;
+  let dotCount = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === ".") {
+      dotCount += 1;
+      if (dotCount > 1) return false;
+    } else {
+      const code = ch.charCodeAt(0);
+      if (code < 48 || code > 57) return false;
+    }
+  }
+  return input !== ".";
+}
+
+function decimalToScaledInt(value: unknown, decimals: number): number {
+  if (value === null || value === undefined || value === "") return 0;
+
+  let str = "";
+  if (typeof value === "string") {
+    const trimmed = value.trim().replace(/^[-+]/, "");
+    if (!trimmed) return 0;
+    if (isSimpleDecimal(trimmed)) {
+      str = trimmed;
+    } else {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n === 0) return 0;
+      const abs = Math.abs(n);
+      const plain = String(abs);
+      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+    }
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return 0;
+    const abs = Math.abs(n);
+    const plain = String(abs);
+    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+  }
+
+  const parts = str.split(".");
+  const wholePart = parts[0] || "0";
+  const rawFrac = parts[1] || "";
+  const scaledFrac: string = rawFrac.slice(0, decimals).padEnd(decimals, "0");
+  const wholeNum: number = Number(wholePart) || 0;
+  const fracNum: number = Number(scaledFrac) || 0;
+  return wholeNum * Math.pow(10, decimals) + fracNum;
+}
+
+function dollarsToMicro5(value: unknown): number {
+  return decimalToScaledInt(value, 5);
+}
+
+function getCurrencyPrefix(rawCurrency?: unknown): string {
+  const trimmed = String(rawCurrency ?? USD_SIGN).trim();
+  if (
+    !trimmed ||
+    trimmed === USD_SIGN ||
+    trimmed.toUpperCase() === "USD" ||
+    trimmed.toUpperCase() === "US" + USD_SIGN
+  ) {
+    return USD_SIGN;
+  }
+  if (/^[A-Z]{3}$/i.test(trimmed)) {
+    try {
+      const parts = new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: trimmed.toUpperCase(),
+      }).formatToParts(0);
+      const sym = parts.find((p) => p.type === "currency")?.value;
+      if (sym) return /^[A-Z]{2,3}$/i.test(sym) ? sym + " " : sym;
+    } catch {
+      return trimmed.toUpperCase() + " ";
+    }
+  }
+  return trimmed;
+}
+
+function formatMicro5Money(micro5: number, rawCurrency?: unknown): string {
+  const safe = Math.max(0, Math.trunc(micro5));
+  const whole = Math.floor(safe / 100_000);
+  const frac = String(safe % 100_000).padStart(5, "0");
+  return (
+    getCurrencyPrefix(rawCurrency) + whole.toLocaleString("en-US") + "." + frac
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                          Donor & Date Helpers                              */
+/* -------------------------------------------------------------------------- */
+
+function isAnonymousRow(r: any): boolean {
+  const v = r?.is_anonymous ?? r?.anonymous;
+  return (
+    v === true ||
+    v === 1 ||
+    String(v ?? "").trim().toLowerCase() === "true" ||
+    String(v ?? "").trim() === "1"
+  );
+}
+
 function idOf(r: any): number {
+  if (isAnonymousRow(r)) return 0;
   const n = Number(
     r?.donor?.id ??
       r?.donor?.ID ??
@@ -40,6 +178,7 @@ function idOf(r: any): number {
 }
 
 function nameOf(r: any): string {
+  if (isAnonymousRow(r)) return "Anonymous";
   return (
     [r?.first_name, r?.last_name].filter(Boolean).join(" ") ||
     r?.display_name ||
@@ -51,14 +190,14 @@ function nameOf(r: any): string {
 }
 
 function displayShortName(r: any, donorId: number): string {
-  if (r?.is_anonymous) return "Anonymous";
+  if (isAnonymousRow(r)) return "Anonymous";
   const raw = String(
     r?.first_name || nameOf(r) || (donorId > 0 ? `Donor #${donorId}` : "Guest")
   ).trim();
   return raw.split(/\s+/)[0] || "Guest";
 }
 
-function count(r: any): number {
+function countOf(r: any): number {
   return Number(
     r?.donations_count ??
       r?.donation_count ??
@@ -68,8 +207,17 @@ function count(r: any): number {
   );
 }
 
-function total(r: any): number {
-  return Number(
+function totalNetMicro5Of(r: any): number {
+  if (typeof r?.total_net_micro5 === "number") {
+    return r.total_net_micro5;
+  }
+  if (
+    typeof r?.total_given_exact === "string" &&
+    r.total_given_exact.trim() !== ""
+  ) {
+    return dollarsToMicro5(r.total_given_exact);
+  }
+  return dollarsToMicro5(
     r?.total_given ??
       r?.total_donated ??
       r?.donation_total ??
@@ -78,7 +226,7 @@ function total(r: any): number {
   );
 }
 
-function latest(r: any) {
+function latestOf(r: any) {
   return (
     r?.latest_donation ??
     r?.last_donation ??
@@ -87,7 +235,7 @@ function latest(r: any) {
   );
 }
 
-function created(r: any) {
+function createdOf(r: any) {
   return (
     r?.date_created ??
     r?.joined_at ??
@@ -97,35 +245,27 @@ function created(r: any) {
   );
 }
 
-function fmtDate(v: any): string {
-  if (!v) return "—";
-  const str = String(v).trim();
-  if (!str) return "—";
+function parseLocalDate(raw: unknown): Date | null {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const d = new Date(str + "T00:00:00");
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
   const normalized =
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
-  const d = new Date(
-    /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? `${normalized}T00:00:00` : normalized
-  );
-  return Number.isNaN(d.getTime()) ? str : d.toLocaleDateString();
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function money(v: any, currency: any = "$ "): string {
-  const n = Number(v ?? 0);
-  const c = String(currency || "");
-  if (/^[A-Z]{3}$/.test(c)) {
-    try {
-      return new Intl.NumberFormat(undefined, {
-        style: "currency",
-        currency: c,
-      }).format(n);
-    } catch {
-      // Fallback below
-    }
+function fmtDate(v: any): string {
+  const d = parseLocalDate(v);
+  if (!d) {
+    const fallback = String(v ?? "").trim();
+    return fallback || "—";
   }
-  return `${c || "$ "}${n.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return d.toLocaleDateString();
 }
 
 function normalizeIdSearch(raw: string): string {
@@ -190,46 +330,35 @@ export default function FundraiserDonors() {
     return next;
   }, [dateRange, startDate, endDate]);
 
-  const swrKey = useMemo(
-    () =>
-      [
-        "fundraiser_donors",
-        campaignFilter,
-        queryDates.start,
-        queryDates.end,
-      ] as const,
-    [campaignFilter, queryDates.start, queryDates.end]
-  );
-
+  // Single session SWR fetch: campaign & date filters run in 0ms in memory
   const {
     data: bundle,
     error: swrError,
     isLoading,
     isValidating,
     mutate,
-  } = useSWR(
-    swrKey,
-    async ([, selectedCampaign, currentStart, currentEnd]) => {
+  } = useSWR<FundraiserDonorsBundle>(
+    ["fundraiser_donors_bundle"],
+    async (): Promise<FundraiserDonorsBundle> => {
       const token = localStorage.getItem("access_token") || "";
-      const q = new URLSearchParams();
-      if (currentStart) q.set("start_date", currentStart);
-      if (currentEnd) q.set("end_date", currentEnd);
-      if (selectedCampaign) q.set("campaign_id", selectedCampaign);
+      if (!token) {
+        throw new Error("Please sign in to view your donors.");
+      }
 
-      const res = await fetch(
-        `/api/dashboard/fundraiser-donors${q.toString() ? `?${q.toString()}` : ""}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        }
-      );
+      const res = await fetch("/api/dashboard/fundraiser-donors", {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
       const json: any = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(json?.message || "Unable to load donors.");
       }
 
       return {
-        rows: (Array.isArray(json?.data) ? json.data : []) as any[],
+        rows: Array.isArray(json?.data) ? (json.data as any[]) : [],
+        donations: Array.isArray(json?.donations)
+          ? (json.donations as any[])
+          : null,
         campaigns: Array.isArray(json?.campaigns)
           ? (json.campaigns as any[])
           : null,
@@ -262,7 +391,6 @@ export default function FundraiserDonors() {
     }
   }, [bundle, cachedCampaigns.length]);
 
-  const rows: any[] = bundle?.rows || [];
   const campaigns = cachedCampaigns;
   const loading = isLoading;
   const error = swrError
@@ -271,11 +399,161 @@ export default function FundraiserDonors() {
       : "Unable to load donors."
     : "";
 
+  const allowedCampaignIds = useMemo(
+    () =>
+      new Set<number>(
+        campaigns
+          .map((c: any) => Number(c?.id ?? 0))
+          .filter((id: number) => Number.isSafeInteger(id) && id > 0)
+      ),
+    [campaigns]
+  );
+
+  // 0ms client-side aggregation by campaign & date range from sanitized donation events
+  const periodDonors: any[] = useMemo(() => {
+    if (!bundle) return [];
+
+    if (!Array.isArray(bundle.donations)) {
+      return bundle.rows;
+    }
+
+    if (bundle.donations.length === 0) return [];
+
+    const startBoundMs = queryDates.start
+      ? new Date(queryDates.start + "T00:00:00").getTime()
+      : null;
+    const endBoundMs = queryDates.end
+      ? new Date(queryDates.end + "T23:59:59.999").getTime()
+      : null;
+    const wantedCampId = campaignFilter ? Number(campaignFilter) : 0;
+
+    const groups = new Map<string, ClientDonorAgg>();
+    const seenDonations = new Set<string>();
+
+    for (let i = 0; i < bundle.donations.length; i += 1) {
+      const ev = bundle.donations[i];
+      const cid = Number(ev?.campaign_id ?? 0);
+      if (cid <= 0) continue;
+      if (allowedCampaignIds.size > 0 && !allowedCampaignIds.has(cid)) continue;
+      if (wantedCampId > 0 && cid !== wantedCampId) continue;
+
+      const dt = parseLocalDate(ev?.created_at);
+      const ts = dt ? dt.getTime() : 0;
+
+      if (startBoundMs !== null || endBoundMs !== null) {
+        if (!dt) continue;
+        if (startBoundMs !== null && ts < startBoundMs) continue;
+        if (endBoundMs !== null && ts > endBoundMs) continue;
+      }
+
+      const dKey = String(ev?.donation_key || ev?.donation_id || i);
+      if (seenDonations.has(dKey)) continue;
+      seenDonations.add(dKey);
+
+      const netMicro5 =
+        typeof ev?.net_amount_exact === "string" && ev.net_amount_exact
+          ? dollarsToMicro5(ev.net_amount_exact)
+          : dollarsToMicro5(ev?.net_amount ?? 0);
+
+      const anon = isAnonymousRow(ev);
+      const donorId = anon ? 0 : Number(ev?.donor_id ?? 0);
+      const groupKey = anon
+        ? "anon:" + dKey
+        : String(
+            ev?.donor_key ||
+              (donorId > 0
+                ? "id:" + String(donorId)
+                : ev?.email
+                  ? "email:" + String(ev.email).toLowerCase()
+                  : "guest:" + dKey)
+          );
+
+      const currency = String(ev?.currency || "USD");
+      const createdRaw = String(ev?.created_at || "");
+      const accountCreated = String(ev?.date_created || createdRaw);
+      const donationIdNum = Number(ev?.donation_id ?? 0);
+
+      const existing = groups.get(groupKey);
+      if (!existing) {
+        groups.set(groupKey, {
+          key: groupKey,
+          id: donorId,
+          donor_id: donorId,
+          first_name: anon ? "Anonymous" : String(ev?.first_name || ""),
+          last_name: anon ? "" : String(ev?.last_name || ""),
+          display_name: anon ? "Anonymous" : String(ev?.display_name || ""),
+          email: anon ? "" : String(ev?.email || ""),
+          phone: anon ? "" : String(ev?.phone || ""),
+          is_anonymous: anon,
+          is_guest: !anon && donorId === 0,
+          donations_count: 1,
+          total_net_micro5: netMicro5,
+          currency,
+          latest_ts: ts,
+          latest_id: donationIdNum,
+          latest_donation: {
+            net_micro5: netMicro5,
+            currency,
+            date: createdRaw,
+          },
+          date_created: anon ? createdRaw : accountCreated,
+        });
+        continue;
+      }
+
+      const isNewer =
+        ts > existing.latest_ts ||
+        (ts === existing.latest_ts && donationIdNum > existing.latest_id);
+      const mergedId = existing.id > 0 ? existing.id : donorId;
+
+      groups.set(groupKey, {
+        ...existing,
+        id: mergedId,
+        donor_id: mergedId,
+        is_guest: mergedId === 0,
+        first_name: existing.first_name || String(ev?.first_name || ""),
+        last_name: existing.last_name || String(ev?.last_name || ""),
+        display_name: existing.display_name || String(ev?.display_name || ""),
+        email: existing.email || String(ev?.email || ""),
+        phone: existing.phone || String(ev?.phone || ""),
+        donations_count: existing.donations_count + 1,
+        total_net_micro5: existing.total_net_micro5 + netMicro5,
+        latest_ts: isNewer ? ts : existing.latest_ts,
+        latest_id: isNewer ? donationIdNum : existing.latest_id,
+        latest_donation: isNewer
+          ? {
+              net_micro5: netMicro5,
+              currency,
+              date: createdRaw,
+            }
+          : existing.latest_donation,
+        date_created: existing.date_created || accountCreated,
+      });
+    }
+
+    return Array.from(groups.values()).sort(
+      (a, b) =>
+        b.total_net_micro5 - a.total_net_micro5 ||
+        b.donations_count - a.donations_count ||
+        b.latest_ts - a.latest_ts
+    );
+  }, [
+    bundle,
+    allowedCampaignIds,
+    campaignFilter,
+    queryDates.start,
+    queryDates.end,
+  ]);
+
   const filteredRows = useMemo(() => {
     const q = debouncedSearch.toLowerCase();
-    if (!q) return rows;
+    if (!q) return periodDonors;
 
-    return rows.filter((r: any) => {
+    return periodDonors.filter((r: any) => {
+      if (isAnonymousRow(r)) {
+        return "anonymous".includes(q);
+      }
+
       const donorId = idOf(r);
       const haystack = [
         donorId > 0 ? String(donorId) : "",
@@ -290,13 +568,18 @@ export default function FundraiserDonors() {
 
       return haystack.includes(q);
     });
-  }, [rows, debouncedSearch]);
+  }, [periodDonors, debouncedSearch]);
 
   useEffect(() => {
     setPage(1);
   }, [campaignFilter, debouncedSearch, queryDates.start, queryDates.end]);
 
   const pages = Math.max(1, Math.ceil(filteredRows.length / 10));
+
+  useEffect(() => {
+    setPage((cur) => Math.min(cur, pages));
+  }, [pages]);
+
   const visible = useMemo(
     () => filteredRows.slice((page - 1) * 10, page * 10),
     [filteredRows, page]
@@ -317,8 +600,8 @@ export default function FundraiserDonors() {
             )}
           </div>
           <p className="mt-1 text-sm text-darklink">
-            People with completed donations to your campaigns during the
-            selected period.
+            People with completed donations to campaigns where you are listed as
+            the fundraiser.
           </p>
         </div>
 
@@ -362,6 +645,10 @@ export default function FundraiserDonors() {
           value={dateRange}
           onChange={(nextValue) => {
             setDateRange(nextValue);
+            if (nextValue === "all") {
+              setStartDate("");
+              setEndDate("");
+            }
             if (nextValue !== "custom") {
               setPage(1);
             }
@@ -403,9 +690,8 @@ export default function FundraiserDonors() {
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
             >
               Campaign:{" "}
-              {campaigns.find(
-                (c: any) => String(c.id) === campaignFilter
-              )?.title || `Campaign #${campaignFilter}`}{" "}
+              {campaigns.find((c: any) => String(c.id) === campaignFilter)
+                ?.title || `Campaign #${campaignFilter}`}{" "}
               ×
             </button>
           )}
@@ -491,20 +777,43 @@ export default function FundraiserDonors() {
               </TableRow>
             ) : visible.length ? (
               visible.map((r: any, i: number) => {
+                const anon = isAnonymousRow(r);
                 const donorId = idOf(r);
-                const l = latest(r);
+                const l = latestOf(r);
                 const shortName = displayShortName(r, donorId);
+                const rowCurrency = r?.currency || USD_SIGN;
+
+                let latestText = "—";
+                if (l && typeof l === "object") {
+                  const latestMicro5 =
+                    typeof l.net_micro5 === "number"
+                      ? l.net_micro5
+                      : typeof l.net_amount_exact === "string" &&
+                          l.net_amount_exact
+                        ? dollarsToMicro5(l.net_amount_exact)
+                        : dollarsToMicro5(l.amount ?? 0);
+                  latestText = `${formatMicro5Money(
+                    latestMicro5,
+                    l.currency || rowCurrency
+                  )} · ${fmtDate(l.date || l.created_at)}`;
+                } else if (l != null) {
+                  latestText = formatMicro5Money(
+                    dollarsToMicro5(l),
+                    rowCurrency
+                  );
+                }
 
                 return (
                   <TableRow
                     key={
-                      donorId > 0
+                      r?.key ||
+                      (donorId > 0
                         ? `donor-${donorId}`
-                        : `guest-${r?.email || i}`
+                        : `guest-${r?.email || i}`)
                     }
                   >
-                    <TableCell className="font-medium">
-                      {donorId > 0 ? `#${donorId}` : "—"}
+                    <TableCell className="font-medium tabular-nums">
+                      {!anon && donorId > 0 ? `#${donorId}` : "—"}
                     </TableCell>
 
                     <TableCell>
@@ -517,7 +826,7 @@ export default function FundraiserDonors() {
                         </span>
 
                         <div>
-                          {donorId > 0 ? (
+                          {!anon && donorId > 0 ? (
                             <Link
                               href={`/dashboard/donors/${donorId}`}
                               className="font-medium hover:text-primary"
@@ -529,7 +838,7 @@ export default function FundraiserDonors() {
                           )}
 
                           <div className="text-xs text-darklink">
-                            {r?.is_anonymous
+                            {anon
                               ? "Anonymous donor"
                               : `${r?.email || r?.user_email || "—"}${
                                   r?.phone ? ` · ${r.phone}` : ""
@@ -539,24 +848,17 @@ export default function FundraiserDonors() {
                       </div>
                     </TableCell>
 
-                    <TableCell className="tabular-nums">{count(r)}</TableCell>
-
                     <TableCell className="tabular-nums">
-                      {money(total(r), r?.currency || "$ ")}
+                      {countOf(r).toLocaleString()}
                     </TableCell>
 
-                    <TableCell className="tabular-nums">
-                      {l && typeof l === "object"
-                        ? `${money(
-                            l.amount,
-                            l.currency || r?.currency || "$ "
-                          )} · ${fmtDate(l.date || l.created_at)}`
-                        : l != null
-                          ? money(l, r?.currency || "$ ")
-                          : "—"}
+                    <TableCell className="font-medium tabular-nums text-success">
+                      {formatMicro5Money(totalNetMicro5Of(r), rowCurrency)}
                     </TableCell>
 
-                    <TableCell>{fmtDate(created(r))}</TableCell>
+                    <TableCell className="tabular-nums">{latestText}</TableCell>
+
+                    <TableCell>{fmtDate(createdOf(r))}</TableCell>
                   </TableRow>
                 );
               })
