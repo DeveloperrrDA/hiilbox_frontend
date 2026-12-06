@@ -2,27 +2,92 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 
 const configuredApiBase = (process.env.NEXT_PUBLIC_WORDPRESS_API_URL || "").replace(/\/$/, "");
-const wordpressBase = (process.env.NEXT_PUBLIC_WORDPRESS_URL || "https://cms.hiilbox.com").replace(/\/$/, "");
+const wordpressBase = (
+  process.env.NEXT_PUBLIC_WORDPRESS_URL || "https://cms.hiilbox.com"
+).replace(/\/$/, "");
+
 // Accept either the full GFCM namespace URL or a WordPress/wp-json base URL.
 export const apiBase = configuredApiBase
-  ? (/\/growfund-currency-manager\/v1$/i.test(configuredApiBase)
-      ? configuredApiBase
-      : `${configuredApiBase.replace(/\/wp-json$/i, "")}/wp-json/growfund-currency-manager/v1`)
+  ? /\/growfund-currency-manager\/v1$/i.test(configuredApiBase)
+    ? configuredApiBase
+    : `${configuredApiBase.replace(/\/wp-json$/i, "")}/wp-json/growfund-currency-manager/v1`
   : `${wordpressBase}/wp-json/growfund-currency-manager/v1`;
 
-let runtimeEnvApiKey = "";
+const KV_CONTEXT_TIMEOUT_MS = 600;
+const KV_FAILURE_BACKOFF_MS = 15_000;
+const KV_GET_TIMEOUT_MS = 350;
+const AUTH_ME_TIMEOUT_MS = 12_000; // 12s cold timeout so fundraiser /auth/me doesn't cut off at 4s
+
+/* -------------------------------------------------------------------------- */
+/*                      Auth Session & System Token Types                     */
+/* -------------------------------------------------------------------------- */
+
+const AUTH_CACHE_TTL_SECONDS = 900; // 15 minutes
+const AUTH_CACHE_TTL_MS = AUTH_CACHE_TTL_SECONDS * 1000;
+const AUTH_SOFT_REFRESH_MS = 300_000; // Refresh in background once >= 5 minutes old
+const AUTH_STALE_TTL_SECONDS = 14_400; // 4 hours fallback window on upstream 503 timeouts
+const AUTH_STALE_TTL_MS = AUTH_STALE_TTL_SECONDS * 1000;
+const AUTH_CACHE_PREFIX = "auth:v1:";
+const AUTH_STALE_PREFIX = "auth:stale:v1:";
+const MAX_MEMORY_AUTH_ENTRIES = 500;
+
+interface CachedAuthEntry {
+  userId: number;
+  user: Record<string, unknown>;
+  cachedAt: number;
+}
+
+type VerifyAuthResult =
+  | { ok: true; userId: number; user: Record<string, unknown> }
+  | { ok: false; status: 401 | 503; message: string };
+
+interface CachedSystemTokenEntry {
+  token: string;
+  cachedAt: number;
+  expiresAt: number | null;
+}
+
+interface SharedServerState {
+  runtimeEnvApiKey: string;
+  kvBackoffUntil: number;
+  authCache: Map<string, CachedAuthEntry>;
+  staleAuthCache: Map<string, CachedAuthEntry>;
+  inflightRefreshes: Map<string, Promise<void>>;
+  inflightVerifications: Map<string, Promise<VerifyAuthResult>>;
+  memorySystemToken: CachedSystemTokenEntry | null;
+  lastSystemTokenKeepAliveAt: number;
+  inflightSystemTokenRefresh: Promise<CachedSystemTokenEntry> | null;
+}
+
+function getSharedState(): SharedServerState {
+  const g = globalThis as unknown as {
+    __hiilboxServerState?: SharedServerState;
+  };
+  if (!g.__hiilboxServerState) {
+    g.__hiilboxServerState = {
+      runtimeEnvApiKey: "",
+      kvBackoffUntil: 0,
+      authCache: new Map<string, CachedAuthEntry>(),
+      staleAuthCache: new Map<string, CachedAuthEntry>(),
+      inflightRefreshes: new Map<string, Promise<void>>(),
+      inflightVerifications: new Map<string, Promise<VerifyAuthResult>>(),
+      memorySystemToken: null,
+      lastSystemTokenKeepAliveAt: 0,
+      inflightSystemTokenRefresh: null,
+    };
+  }
+  return g.__hiilboxServerState;
+}
 
 function getApiKey(): string {
+  const state = getSharedState();
   return (
     process.env.GROWFUND_CLIENT_API_KEY ||
     process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
-    runtimeEnvApiKey ||
+    state.runtimeEnvApiKey ||
     ""
   );
 }
-
-const KV_GET_TIMEOUT_MS = 350;
-const AUTH_ME_TIMEOUT_MS = 4_000;
 
 export function bearer(req: NextRequest) {
   const value = req.headers.get("authorization") || "";
@@ -37,7 +102,10 @@ export async function growfundJson(url: string, init: RequestInit, timeoutMs = 0
         ? await Promise.race([
             fetchPromise,
             new Promise<Response>((_, reject) =>
-              setTimeout(() => reject(new Error(`Upstream timeout after ${timeoutMs}ms`)), timeoutMs)
+              setTimeout(
+                () => reject(new Error(`Upstream timeout after ${timeoutMs}ms`)),
+                timeoutMs
+              )
             ),
           ])
         : await fetchPromise;
@@ -53,51 +121,18 @@ export async function growfundJson(url: string, init: RequestInit, timeoutMs = 0
 }
 
 /* -------------------------------------------------------------------------- */
-/*                      Auth Session KV Cache Constants                       */
-/* -------------------------------------------------------------------------- */
-
-const AUTH_CACHE_TTL_SECONDS = 900; // 15 minutes (Cloudflare KV minimum expirationTtl is 60s)
-const AUTH_SOFT_REFRESH_MS = 300_000; // Refresh in background once entry is >= 5 minutes old
-const AUTH_STALE_TTL_SECONDS = 14_400; // 4 hours fallback window on upstream 503 timeouts
-const AUTH_CACHE_PREFIX = "auth:v1:";
-const AUTH_STALE_PREFIX = "auth:stale:v1:";
-
-interface CachedAuthEntry {
-  userId: number;
-  user: Record<string, unknown>;
-  cachedAt: number;
-}
-
-type VerifyAuthResult =
-  | { ok: true; userId: number; user: Record<string, unknown> }
-  | { ok: false; status: 401 | 503; message: string };
-
-const inflightRefreshes = new Map<string, Promise<void>>();
-const inflightVerifications = new Map<string, Promise<VerifyAuthResult>>();
-
-/* -------------------------------------------------------------------------- */
 /*              Session-Bound Non-Expiring System Token Manager               */
 /* -------------------------------------------------------------------------- */
 
 const SYSTEM_TOKEN_CACHE_KEY = "system:token:v2";
 const SYSTEM_TOKEN_STALE_KEY = "system:token:stale:v2";
-const SYSTEM_TOKEN_DEFAULT_TTL_SECONDS = 900; // 15m primary KV TTL (renewed every 4m while active)
-const SYSTEM_TOKEN_STALE_TTL_SECONDS = 86_400; // 24h emergency fallback on WP 503/timeouts
-const SYSTEM_TOKEN_SOFT_REFRESH_MS = 240_000; // Refresh in background once >= 4 minutes old
-const SYSTEM_TOKEN_EXPIRY_BUFFER_MS = 300_000; // Refresh 5 minutes before JWT exp / expires_in
-const SYSTEM_TOKEN_FG_TIMEOUT_MS = 12_000; // 12s cold timeout so slow WP handshakes don't cut off at 4s
-const SYSTEM_TOKEN_BG_TIMEOUT_MS = 15_000; // 15s background refresh timeout
-const SYSTEM_TOKEN_KEEPALIVE_THROTTLE_MS = 45_000; // Throttle KV keep-alive checks per isolate
-
-interface CachedSystemTokenEntry {
-  token: string;
-  cachedAt: number;
-  expiresAt: number | null;
-}
-
-let memorySystemToken: CachedSystemTokenEntry | null = null;
-let lastSystemTokenKeepAliveAt = 0;
-let inflightSystemTokenRefresh: Promise<CachedSystemTokenEntry> | null = null;
+const SYSTEM_TOKEN_DEFAULT_TTL_SECONDS = 900;
+const SYSTEM_TOKEN_STALE_TTL_SECONDS = 86_400;
+const SYSTEM_TOKEN_SOFT_REFRESH_MS = 240_000;
+const SYSTEM_TOKEN_EXPIRY_BUFFER_MS = 300_000;
+const SYSTEM_TOKEN_FG_TIMEOUT_MS = 12_000;
+const SYSTEM_TOKEN_BG_TIMEOUT_MS = 15_000;
+const SYSTEM_TOKEN_KEEPALIVE_THROTTLE_MS = 45_000;
 
 function decodeBase64Url(input: string): string {
   const base64 = input.replace(/-/g, "+").replace(/_/g, "/");
@@ -137,7 +172,6 @@ function shouldSoftRefreshSystemToken(entry: CachedSystemTokenEntry): boolean {
   if (entry.expiresAt) {
     const remainingMs = entry.expiresAt - now;
     const totalLifetimeMs = entry.expiresAt - Number(entry.cachedAt || now);
-    // Refresh when <= 5m left, or at half-life for short-lived tokens
     if (
       remainingMs <= SYSTEM_TOKEN_EXPIRY_BUFFER_MS ||
       (totalLifetimeMs > 0 && remainingMs <= totalLifetimeMs * 0.5)
@@ -152,7 +186,8 @@ async function writeSystemTokenEntries(
   kv: KVNamespace | null,
   entry: CachedSystemTokenEntry
 ) {
-  memorySystemToken = entry;
+  const state = getSharedState();
+  state.memorySystemToken = entry;
   if (!kv) return;
 
   const now = Date.now();
@@ -176,7 +211,8 @@ async function writeSystemTokenEntries(
 }
 
 async function clearSystemTokenEntries(kv: KVNamespace | null) {
-  memorySystemToken = null;
+  const state = getSharedState();
+  state.memorySystemToken = null;
   if (!kv) return;
   await Promise.all([
     kv.delete(SYSTEM_TOKEN_CACHE_KEY).catch(() => undefined),
@@ -247,31 +283,29 @@ async function fetchOriginSystemToken(timeoutMs: number): Promise<CachedSystemTo
   };
 }
 
-/**
- * Shared single-flight refresh used by both foreground `getSystemToken()` and
- * background session keep-alives so concurrent callers never duplicate POSTs.
- */
 function refreshSystemTokenSingleFlight(
   kv: KVNamespace | null,
   timeoutMs: number
 ): Promise<CachedSystemTokenEntry> {
-  if (!inflightSystemTokenRefresh) {
-    inflightSystemTokenRefresh = (async () => {
+  const state = getSharedState();
+  if (!state.inflightSystemTokenRefresh) {
+    state.inflightSystemTokenRefresh = (async () => {
       try {
         const targetKv = kv ?? (await getAuthKv());
         const fresh = await fetchOriginSystemToken(timeoutMs);
         await writeSystemTokenEntries(targetKv, fresh);
         return fresh;
       } finally {
-        inflightSystemTokenRefresh = null;
+        state.inflightSystemTokenRefresh = null;
       }
     })();
   }
-  return inflightSystemTokenRefresh;
+  return state.inflightSystemTokenRefresh;
 }
 
 function scheduleBackgroundSystemTokenRefresh(kv: KVNamespace | null) {
-  if (!getApiKey() || inflightSystemTokenRefresh) return;
+  const state = getSharedState();
+  if (!getApiKey() || state.inflightSystemTokenRefresh) return;
   const task = refreshSystemTokenSingleFlight(kv, SYSTEM_TOKEN_BG_TIMEOUT_MS)
     .then(() => undefined)
     .catch((err) => {
@@ -280,24 +314,38 @@ function scheduleBackgroundSystemTokenRefresh(kv: KVNamespace | null) {
   void runInBackground(task);
 }
 
-/**
- * Zero-latency keep-alive triggered on login and every authenticated `requireUser` call.
- * Ensures `system:token:v2` stays fresh in KV for as long as the user session is active.
- */
-function ensureSystemTokenFreshInBackground(kv: KVNamespace | null) {
+function isLikelyAdminUser(user: Record<string, unknown> | null | undefined): boolean {
+  if (!user || typeof user !== "object") return false;
+  const raw = user.roles ?? user.role ?? user.user_roles ?? [];
+  const roles = (Array.isArray(raw) ? raw : [raw]).map((r) =>
+    String(r ?? "").toLowerCase()
+  );
+  return roles.some((r) => ["administrator", "admin", "shop_manager"].includes(r));
+}
+
+function ensureSystemTokenFreshInBackground(
+  kv: KVNamespace | null,
+  user?: Record<string, unknown> | null
+) {
+  // Only pre-warm system token proactively for admin sessions so fundraiser logins don't compete for WP workers
+  if (user && !isLikelyAdminUser(user)) {
+    return;
+  }
+
+  const state = getSharedState();
   if (
-    memorySystemToken &&
-    !isSystemTokenExpired(memorySystemToken) &&
-    !shouldSoftRefreshSystemToken(memorySystemToken)
+    state.memorySystemToken &&
+    !isSystemTokenExpired(state.memorySystemToken) &&
+    !shouldSoftRefreshSystemToken(state.memorySystemToken)
   ) {
     return;
   }
 
   const now = Date.now();
-  if (now - lastSystemTokenKeepAliveAt < SYSTEM_TOKEN_KEEPALIVE_THROTTLE_MS) {
+  if (now - state.lastSystemTokenKeepAliveAt < SYSTEM_TOKEN_KEEPALIVE_THROTTLE_MS) {
     return;
   }
-  lastSystemTokenKeepAliveAt = now;
+  state.lastSystemTokenKeepAliveAt = now;
 
   const task = (async () => {
     try {
@@ -311,7 +359,7 @@ function ensureSystemTokenFreshInBackground(kv: KVNamespace | null) {
         ])) as CachedSystemTokenEntry | null;
 
         if (stored?.token && !isSystemTokenExpired(stored)) {
-          memorySystemToken = stored;
+          state.memorySystemToken = stored;
           if (!shouldSoftRefreshSystemToken(stored)) {
             return;
           }
@@ -331,6 +379,7 @@ export async function getSystemToken(
   _origin?: string,
   options?: { forceRefresh?: boolean; kvOverride?: KVNamespace | null }
 ): Promise<string> {
+  const state = getSharedState();
   const forceRefresh = Boolean(options?.forceRefresh);
   const kv = options?.kvOverride !== undefined ? options.kvOverride : await getAuthKv();
 
@@ -344,15 +393,13 @@ export async function getSystemToken(
     return fresh.token;
   }
 
-  // 1. 0ms isolate memory hit
-  if (memorySystemToken && !isSystemTokenExpired(memorySystemToken)) {
-    if (shouldSoftRefreshSystemToken(memorySystemToken)) {
+  if (state.memorySystemToken && !isSystemTokenExpired(state.memorySystemToken)) {
+    if (shouldSoftRefreshSystemToken(state.memorySystemToken)) {
       scheduleBackgroundSystemTokenRefresh(kv);
     }
-    return memorySystemToken.token;
+    return state.memorySystemToken.token;
   }
 
-  // 2. Fast Cloudflare KV hit
   if (kv) {
     try {
       const cached = (await Promise.race([
@@ -361,7 +408,7 @@ export async function getSystemToken(
       ])) as CachedSystemTokenEntry | null;
 
       if (cached?.token && !isSystemTokenExpired(cached)) {
-        memorySystemToken = cached;
+        state.memorySystemToken = cached;
         if (shouldSoftRefreshSystemToken(cached)) {
           scheduleBackgroundSystemTokenRefresh(kv);
         }
@@ -372,7 +419,6 @@ export async function getSystemToken(
     }
   }
 
-  // 3. Coalesced single-flight fetch from WordPress with stale fallback on 503/timeout
   try {
     const fresh = await refreshSystemTokenSingleFlight(kv, SYSTEM_TOKEN_FG_TIMEOUT_MS);
     return fresh.token;
@@ -384,7 +430,7 @@ export async function getSystemToken(
       ]).catch(() => null)) as CachedSystemTokenEntry | null;
 
       if (stale?.token && !isSystemTokenExpired(stale)) {
-        memorySystemToken = stale;
+        state.memorySystemToken = stale;
         scheduleBackgroundSystemTokenRefresh(kv);
         console.log("[_server][systemToken] STALE FALLBACK HIT");
         return stale.token;
@@ -395,7 +441,7 @@ export async function getSystemToken(
 }
 
 /* -------------------------------------------------------------------------- */
-/*                          Auth Session Functions                            */
+/*                  L1 Memory + KV Auth Session Cache Helpers                 */
 /* -------------------------------------------------------------------------- */
 
 function normalizeAuthorization(tokenOrBearer: string): string | null {
@@ -428,22 +474,83 @@ function staleKeyFromCacheKey(cacheKey: string): string {
     : `${AUTH_STALE_PREFIX}${cacheKey}`;
 }
 
+function trimMapCapacity<K, V>(map: Map<K, V>, maxEntries: number) {
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function writeMemoryAuthEntry(cacheKey: string, entry: CachedAuthEntry) {
+  const state = getSharedState();
+  const staleKey = staleKeyFromCacheKey(cacheKey);
+  state.authCache.set(cacheKey, entry);
+  state.staleAuthCache.set(staleKey, entry);
+  trimMapCapacity(state.authCache, MAX_MEMORY_AUTH_ENTRIES);
+  trimMapCapacity(state.staleAuthCache, MAX_MEMORY_AUTH_ENTRIES);
+}
+
+function readMemoryAuthEntry(
+  cacheKey: string,
+  allowStale = false
+): CachedAuthEntry | null {
+  const state = getSharedState();
+  const now = Date.now();
+
+  if (!allowStale) {
+    const fresh = state.authCache.get(cacheKey);
+    if (!fresh) return null;
+    if (now - Number(fresh.cachedAt || 0) >= AUTH_CACHE_TTL_MS) {
+      state.authCache.delete(cacheKey);
+      return null;
+    }
+    return fresh;
+  }
+
+  const staleKey = staleKeyFromCacheKey(cacheKey);
+  const stale = state.staleAuthCache.get(staleKey);
+  if (!stale) return null;
+  if (now - Number(stale.cachedAt || 0) >= AUTH_STALE_TTL_MS) {
+    state.staleAuthCache.delete(staleKey);
+    return null;
+  }
+  return stale;
+}
+
+function clearMemoryAuthEntry(cacheKey: string) {
+  const state = getSharedState();
+  const staleKey = staleKeyFromCacheKey(cacheKey);
+  state.inflightRefreshes.delete(cacheKey);
+  state.authCache.delete(cacheKey);
+  state.staleAuthCache.delete(staleKey);
+}
+
 async function writeAuthCacheEntries(
-  kv: KVNamespace,
+  kv: KVNamespace | null,
   cacheKey: string,
   entry: CachedAuthEntry
 ) {
+  writeMemoryAuthEntry(cacheKey, entry);
+  if (!kv) return;
+
   const staleKey = staleKeyFromCacheKey(cacheKey);
   const serialized = JSON.stringify(entry);
   await Promise.all([
-    kv.put(cacheKey, serialized, { expirationTtl: AUTH_CACHE_TTL_SECONDS }),
-    kv.put(staleKey, serialized, { expirationTtl: AUTH_STALE_TTL_SECONDS }),
+    kv
+      .put(cacheKey, serialized, { expirationTtl: AUTH_CACHE_TTL_SECONDS })
+      .catch(() => undefined),
+    kv
+      .put(staleKey, serialized, { expirationTtl: AUTH_STALE_TTL_SECONDS })
+      .catch(() => undefined),
   ]);
 }
 
-async function clearAuthCacheEntries(kv: KVNamespace, cacheKey: string) {
+async function clearAuthCacheEntries(kv: KVNamespace | null, cacheKey: string) {
+  clearMemoryAuthEntry(cacheKey);
+  if (!kv) return;
+
   const staleKey = staleKeyFromCacheKey(cacheKey);
-  inflightRefreshes.delete(cacheKey);
   await Promise.all([
     kv.delete(cacheKey).catch(() => undefined),
     kv.delete(staleKey).catch(() => undefined),
@@ -451,13 +558,21 @@ async function clearAuthCacheEntries(kv: KVNamespace, cacheKey: string) {
 }
 
 async function getAuthKv(): Promise<KVNamespace | null> {
-  const t0 = Date.now();
+  const state = getSharedState();
+  const now = Date.now();
+
+  // Skip 600ms timeout penalty during local dev when remote KV tunnel is offline
+  if (state.kvBackoffUntil > now) {
+    return null;
+  }
+
+  const t0 = now;
   try {
     const ctxPromise = Promise.resolve().then(() =>
       getCloudflareContext({ async: true })
     );
     const timeoutPromise = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), 1500)
+      setTimeout(() => resolve(null), KV_CONTEXT_TIMEOUT_MS)
     );
     const ctx = await Promise.race([ctxPromise, timeoutPromise]);
     const envObj =
@@ -468,17 +583,24 @@ async function getAuthKv(): Promise<KVNamespace | null> {
           })
         : null;
 
-    if (envObj?.GROWFUND_CLIENT_API_KEY && !runtimeEnvApiKey) {
-      runtimeEnvApiKey = String(envObj.GROWFUND_CLIENT_API_KEY);
+    if (envObj?.GROWFUND_CLIENT_API_KEY && !state.runtimeEnvApiKey) {
+      state.runtimeEnvApiKey = String(envObj.GROWFUND_CLIENT_API_KEY);
     }
 
     const kv = envObj?.HIILBOX_CACHE ?? null;
+    if (!kv) {
+      state.kvBackoffUntil = Date.now() + KV_FAILURE_BACKOFF_MS;
+    } else {
+      state.kvBackoffUntil = 0;
+    }
+
     console.log("[_server][KV] getAuthKv done", {
       hasKv: Boolean(kv),
       ms: Date.now() - t0,
     });
     return kv;
   } catch (err) {
+    state.kvBackoffUntil = Date.now() + KV_FAILURE_BACKOFF_MS;
     console.warn("[_server][KV] getAuthKv error", {
       ms: Date.now() - t0,
       error: err instanceof Error ? err.message : String(err),
@@ -500,41 +622,70 @@ async function runInBackground(task: Promise<void>) {
   void task;
 }
 
+function hasIdField(obj: Record<string, unknown> | null): boolean {
+  if (!obj) return false;
+  return "user_id" in obj || "id" in obj || "ID" in obj;
+}
+
+function readPositiveId(obj: Record<string, unknown> | null): number {
+  if (!obj) return 0;
+  const raw = obj.user_id ?? obj.id ?? obj.ID;
+  const n = Number(raw ?? 0);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
 function extractVerifiedUser(
   data: unknown
 ): { userId: number; user: Record<string, unknown> } | null {
   if (!data || typeof data !== "object") return null;
   const record = data as Record<string, unknown>;
-  const nestedData =
-    record.data && typeof record.data === "object"
-      ? (record.data as Record<string, unknown>)
-      : null;
+
   const nestedUser =
-    record.user && typeof record.user === "object"
+    record.user && typeof record.user === "object" && !Array.isArray(record.user)
       ? (record.user as Record<string, unknown>)
       : null;
 
-  const candidate =
-    nestedUser && ("user_id" in nestedUser || "id" in nestedUser)
-      ? nestedUser
-      : nestedData && ("user_id" in nestedData || "id" in nestedData)
-        ? nestedData
+  const nestedData =
+    record.data && typeof record.data === "object" && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>)
+      : null;
+
+  const nestedDataUser =
+    nestedData?.user &&
+    typeof nestedData.user === "object" &&
+    !Array.isArray(nestedData.user)
+      ? (nestedData.user as Record<string, unknown>)
+      : null;
+
+  const candidate = hasIdField(nestedUser)
+    ? nestedUser!
+    : hasIdField(nestedDataUser)
+      ? nestedDataUser!
+      : hasIdField(nestedData)
+        ? nestedData!
         : record;
 
-  const rawId = candidate.user_id ?? candidate.id ?? record.user_id ?? record.id;
-  const userId = Number(rawId ?? 0);
-  const successFlag =
-    record.success === true ||
-    nestedData?.success === true ||
-    (!("success" in record) && userId > 0);
+  const userId =
+    readPositiveId(candidate) ||
+    readPositiveId(nestedUser) ||
+    readPositiveId(nestedDataUser) ||
+    readPositiveId(nestedData) ||
+    readPositiveId(record);
 
-  if (!successFlag || !Number.isSafeInteger(userId) || userId <= 0) {
+  const explicitFailure =
+    record.success === false || nestedData?.success === false;
+
+  if (explicitFailure || userId <= 0) {
     return null;
   }
 
+  // Ensure standard lowercase `id` is always populated for downstream role/owner helpers
+  const normalizedUser: Record<string, unknown> =
+    "id" in candidate ? candidate : { ...candidate, id: userId };
+
   return {
     userId,
-    user: candidate,
+    user: normalizedUser,
   };
 }
 
@@ -545,12 +696,6 @@ export async function cacheAuthSession(
 ): Promise<boolean> {
   const authorization = normalizeAuthorization(tokenOrBearer);
   if (!authorization) return false;
-
-  const kv = kvOverride !== undefined ? kvOverride : await getAuthKv();
-  if (!kv) {
-    ensureSystemTokenFreshInBackground(null);
-    return false;
-  }
 
   try {
     let verified = extractVerifiedUser(payload);
@@ -580,14 +725,19 @@ export async function cacheAuthSession(
       cachedAt: Date.now(),
     };
 
-    await writeAuthCacheEntries(kv, cacheKey, entry);
+    // Always write to shared L1 memory first so next API call hits in <1ms even if KV is offline
+    writeMemoryAuthEntry(cacheKey, entry);
 
-    // Pre-warm system token in KV immediately when a session is cached
-    ensureSystemTokenFreshInBackground(kv);
+    const kv = kvOverride !== undefined ? kvOverride : await getAuthKv();
+    if (kv) {
+      await writeAuthCacheEntries(kv, cacheKey, entry);
+    }
+
+    ensureSystemTokenFreshInBackground(kv, verified.user);
 
     return true;
   } catch (err) {
-    console.warn("AUTH KV CACHE SESSION FAILED:", err);
+    console.warn("AUTH CACHE SESSION FAILED:", err);
     return false;
   }
 }
@@ -599,15 +749,17 @@ export async function invalidateAuthSession(
   const authorization = normalizeAuthorization(tokenOrBearer);
   if (!authorization) return false;
 
-  const kv = kvOverride !== undefined ? kvOverride : await getAuthKv();
-  if (!kv) return false;
-
   try {
     const { cacheKey } = await authCacheKeysFor(authorization);
-    await clearAuthCacheEntries(kv, cacheKey);
+    clearMemoryAuthEntry(cacheKey);
+
+    const kv = kvOverride !== undefined ? kvOverride : await getAuthKv();
+    if (kv) {
+      await clearAuthCacheEntries(kv, cacheKey);
+    }
     return true;
   } catch (err) {
-    console.warn("AUTH KV INVALIDATE SESSION FAILED:", err);
+    console.warn("AUTH INVALIDATE SESSION FAILED:", err);
     return false;
   }
 }
@@ -632,7 +784,7 @@ async function verifyAndCacheAuth(
     );
 
     if (!response.ok) {
-      if (kv && cacheKey && (response.status === 401 || response.status === 403)) {
+      if (cacheKey && (response.status === 401 || response.status === 403)) {
         await clearAuthCacheEntries(kv, cacheKey);
       }
       console.warn("[_server][verifyAndCacheAuth] failed", {
@@ -665,7 +817,7 @@ async function verifyAndCacheAuth(
       };
     }
 
-    if (kv && cacheKey) {
+    if (cacheKey) {
       const entry: CachedAuthEntry = {
         userId: verified.userId,
         user: verified.user,
@@ -691,9 +843,10 @@ async function verifyAndCacheAuth(
 function scheduleBackgroundAuthRefresh(
   authorization: string,
   cacheKey: string,
-  kv: KVNamespace
+  kv: KVNamespace | null
 ) {
-  if (inflightRefreshes.has(cacheKey)) return;
+  const state = getSharedState();
+  if (state.inflightRefreshes.has(cacheKey)) return;
 
   const task = (async () => {
     try {
@@ -709,8 +862,10 @@ function scheduleBackgroundAuthRefresh(
         AUTH_ME_TIMEOUT_MS
       );
 
+      const targetKv = kv ?? (await getAuthKv());
+
       if (response.status === 401 || response.status === 403) {
-        await clearAuthCacheEntries(kv, cacheKey);
+        await clearAuthCacheEntries(targetKv, cacheKey);
         return;
       }
 
@@ -721,16 +876,16 @@ function scheduleBackgroundAuthRefresh(
           user: verified.user,
           cachedAt: Date.now(),
         };
-        await writeAuthCacheEntries(kv, cacheKey, entry);
+        await writeAuthCacheEntries(targetKv, cacheKey, entry);
       }
     } catch (err) {
       console.warn("BACKGROUND AUTH REFRESH FAILED:", err);
     } finally {
-      inflightRefreshes.delete(cacheKey);
+      state.inflightRefreshes.delete(cacheKey);
     }
   })();
 
-  inflightRefreshes.set(cacheKey, task);
+  state.inflightRefreshes.set(cacheKey, task);
   void runInBackground(task);
 }
 
@@ -746,6 +901,7 @@ export async function requireUser(req: NextRequest) {
     } as const;
   }
 
+  const state = getSharedState();
   const authStart = Date.now();
   const routePath = req.nextUrl.pathname;
   console.log("[_server][requireUser] start", { routePath });
@@ -755,6 +911,31 @@ export async function requireUser(req: NextRequest) {
 
   try {
     ({ cacheKey } = await authCacheKeysFor(authorization));
+
+    // 1. 0ms L1 memory hit (works immediately after login even if KV is offline)
+    const memoryHit = readMemoryAuthEntry(cacheKey, false);
+    if (memoryHit) {
+      const ageMs = Date.now() - Number(memoryHit.cachedAt || 0);
+      if (ageMs >= AUTH_SOFT_REFRESH_MS) {
+        scheduleBackgroundAuthRefresh(authorization, cacheKey, null);
+      }
+      ensureSystemTokenFreshInBackground(null, memoryHit.user);
+
+      console.log("[_server][requireUser] L1 MEMORY HIT", {
+        routePath,
+        userId: memoryHit.userId,
+        ageMs,
+        ms: Date.now() - authStart,
+      });
+
+      return {
+        authorization,
+        userId: memoryHit.userId,
+        user: memoryHit.user,
+      } as const;
+    }
+
+    // 2. Fast Cloudflare KV hit
     kv = await getAuthKv();
 
     if (kv) {
@@ -777,13 +958,13 @@ export async function requireUser(req: NextRequest) {
         cached.user &&
         typeof cached.user === "object"
       ) {
+        writeMemoryAuthEntry(cacheKey, cached);
         const ageMs = Date.now() - Number(cached.cachedAt || 0);
         if (ageMs >= AUTH_SOFT_REFRESH_MS) {
           scheduleBackgroundAuthRefresh(authorization, cacheKey, kv);
         }
 
-        // Keep system token warm in KV while user session is active
-        ensureSystemTokenFreshInBackground(kv);
+        ensureSystemTokenFreshInBackground(kv, cached.user);
 
         console.log("[_server][requireUser] KV HIT", {
           routePath,
@@ -801,57 +982,70 @@ export async function requireUser(req: NextRequest) {
       }
     }
   } catch (err) {
-    console.warn("AUTH KV CACHE READ FAILED, FALLING BACK TO ORIGIN:", err);
+    console.warn("AUTH CACHE READ FAILED, FALLING BACK TO ORIGIN:", err);
   }
 
-  console.log("[_server][requireUser] KV MISS -> verifyAndCacheAuth", {
+  console.log("[_server][requireUser] CACHE MISS -> verifyAndCacheAuth", {
     routePath,
     hasKv: Boolean(kv),
     ms: Date.now() - authStart,
   });
 
   const inflightKey = cacheKey ?? authorization;
-  let verifyPromise = inflightVerifications.get(inflightKey);
+  let verifyPromise = state.inflightVerifications.get(inflightKey);
   if (!verifyPromise) {
     verifyPromise = verifyAndCacheAuth(authorization, cacheKey, kv).finally(() => {
-      inflightVerifications.delete(inflightKey);
+      state.inflightVerifications.delete(inflightKey);
     });
-    inflightVerifications.set(inflightKey, verifyPromise);
+    state.inflightVerifications.set(inflightKey, verifyPromise);
   }
 
   const verified = await verifyPromise;
 
   if (!verified.ok) {
-    if (verified.status === 503 && kv && cacheKey) {
-      const staleKey = staleKeyFromCacheKey(cacheKey);
-      const staleReadStart = Date.now();
-      const stale = (await Promise.race([
-        kv.get(staleKey, "json"),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), KV_GET_TIMEOUT_MS)),
-      ])) as CachedAuthEntry | null;
-
-      if (
-        stale &&
-        Number.isSafeInteger(stale.userId) &&
-        stale.userId > 0 &&
-        stale.user &&
-        typeof stale.user === "object"
-      ) {
+    if (verified.status === 503 && cacheKey) {
+      const memoryStale = readMemoryAuthEntry(cacheKey, true);
+      if (memoryStale) {
         scheduleBackgroundAuthRefresh(authorization, cacheKey, kv);
-        ensureSystemTokenFreshInBackground(kv);
-
-        console.log("[_server][requireUser] STALE 503 FALLBACK HIT", {
-          routePath,
-          userId: stale.userId,
-          staleMs: Date.now() - staleReadStart,
-          ms: Date.now() - authStart,
-        });
-
         return {
           authorization,
-          userId: stale.userId,
-          user: stale.user,
+          userId: memoryStale.userId,
+          user: memoryStale.user,
         } as const;
+      }
+
+      if (kv) {
+        const staleKey = staleKeyFromCacheKey(cacheKey);
+        const staleReadStart = Date.now();
+        const stale = (await Promise.race([
+          kv.get(staleKey, "json"),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), KV_GET_TIMEOUT_MS)),
+        ])) as CachedAuthEntry | null;
+
+        if (
+          stale &&
+          Number.isSafeInteger(stale.userId) &&
+          stale.userId > 0 &&
+          stale.user &&
+          typeof stale.user === "object"
+        ) {
+          writeMemoryAuthEntry(cacheKey, stale);
+          scheduleBackgroundAuthRefresh(authorization, cacheKey, kv);
+          ensureSystemTokenFreshInBackground(kv, stale.user);
+
+          console.log("[_server][requireUser] STALE 503 FALLBACK HIT", {
+            routePath,
+            userId: stale.userId,
+            staleMs: Date.now() - staleReadStart,
+            ms: Date.now() - authStart,
+          });
+
+          return {
+            authorization,
+            userId: stale.userId,
+            user: stale.user,
+          } as const;
+        }
       }
     }
 
@@ -863,8 +1057,7 @@ export async function requireUser(req: NextRequest) {
     } as const;
   }
 
-  // Keep system token warm in KV while user session is active
-  ensureSystemTokenFreshInBackground(kv);
+  ensureSystemTokenFreshInBackground(kv, verified.user);
 
   return {
     authorization,
@@ -886,8 +1079,12 @@ export function combinedHeaders(systemToken: string) {
 export function belongsToUser(campaign: any, userId: number) {
   const ids = [
     campaign?.author?.id,
+    campaign?.author?.ID,
+    campaign?.author?.user_id,
     campaign?.author_id,
     campaign?.fundraiser?.id,
+    campaign?.fundraiser?.ID,
+    campaign?.fundraiser?.user_id,
     campaign?.fundraiser_id,
     campaign?.user_id,
     campaign?.created_by,

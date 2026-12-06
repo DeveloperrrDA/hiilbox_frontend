@@ -1573,85 +1573,209 @@ async function proxy(
 
       if (status && status !== "all") {
         if (status === "trash" || status === "trashed") {
-          conditions.push(`LOWER(COALESCE(dn.status, 'active')) IN ('trash', 'trashed')`);
+          conditions.push("LOWER(COALESCE(dn.status, 'active')) IN ('trash', 'trashed')");
         } else {
-          conditions.push(`LOWER(COALESCE(dn.status, 'active')) = ?`);
+          conditions.push("LOWER(COALESCE(dn.status, 'active')) = ?");
           bindings.push(status);
         }
       } else {
-        conditions.push(`LOWER(COALESCE(dn.status, 'active')) NOT IN ('trash', 'trashed')`);
+        conditions.push("LOWER(COALESCE(dn.status, 'active')) NOT IN ('trash', 'trashed')");
       }
 
       if (search) {
-        const like = `%${search}%`;
-        conditions.push(`(
-          CAST(dn.id AS TEXT) LIKE ? OR
-          COALESCE(dn.first_name, '') LIKE ? OR
-          COALESCE(dn.last_name, '') LIKE ? OR
-          COALESCE(dn.email, '') LIKE ? OR
-          COALESCE(dn.username, '') LIKE ? OR
-          COALESCE(dn.phone, '') LIKE ?
-        )`);
+        const like = "%" + search + "%";
+        conditions.push(
+          "(" +
+            "CAST(dn.id AS TEXT) LIKE ? OR " +
+            "COALESCE(dn.first_name, '') LIKE ? OR " +
+            "COALESCE(dn.last_name, '') LIKE ? OR " +
+            "COALESCE(dn.email, '') LIKE ? OR " +
+            "COALESCE(dn.username, '') LIKE ? OR " +
+            "COALESCE(dn.phone, '') LIKE ?" +
+            ")"
+        );
         bindings.push(like, like, like, like, like, like);
       }
 
       appendDateRange(conditions, bindings, "dn.joined_at", startDate, endDate);
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? "WHERE " + conditions.join(" AND ") : "";
 
-      const [countRes, rowsRes] = await db.batch([
+      const jsonRoot = String.fromCharCode(36);
+      const pathId = "'" + jsonRoot + ".id'";
+      const pathUpperId = "'" + jsonRoot + ".ID'";
+      const pathUserId = "'" + jsonRoot + ".user_id'";
+      const pathEmail = "'" + jsonRoot + ".email'";
+      const pathUserEmail = "'" + jsonRoot + ".user_email'";
+
+      const completedDonationsSql =
+        "SELECT " +
+        "d.id, " +
+        "d.donor_id, " +
+        "CASE WHEN json_valid(d.donor) THEN COALESCE(" +
+        "NULLIF(json_extract(d.donor, " + pathId + "), ''), " +
+        "NULLIF(json_extract(d.donor, " + pathUpperId + "), ''), " +
+        "NULLIF(json_extract(d.donor, " + pathUserId + "), '')" +
+        ") ELSE NULL END AS json_donor_id, " +
+        "CASE WHEN json_valid(d.donor) THEN LOWER(TRIM(COALESCE(" +
+        "NULLIF(json_extract(d.donor, " + pathEmail + "), ''), " +
+        "NULLIF(json_extract(d.donor, " + pathUserEmail + "), '')" +
+        "))) ELSE NULL END AS json_donor_email, " +
+        "d.amount, " +
+        "d.created_at " +
+        "FROM donations d " +
+        "WHERE LOWER(TRIM(COALESCE(d.status, ''))) NOT IN ('trash', 'trashed', 'pending', 'unpaid', 'failed', 'cancelled', 'canceled', 'declined', 'rejected', 'refunded') " +
+        "AND COALESCE(LOWER(NULLIF(TRIM(d.payment_status), '')), 'completed') NOT IN ('trash', 'trashed', 'pending', 'unpaid', 'failed', 'cancelled', 'canceled', 'declined', 'rejected', 'refunded') " +
+        "AND (" +
+        "LOWER(TRIM(COALESCE(d.status, ''))) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful') " +
+        "OR LOWER(TRIM(COALESCE(d.payment_status, ''))) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')" +
+        ") " +
+        "ORDER BY d.created_at DESC, d.id DESC";
+
+      const [countRes, rowsRes, completedDonRes] = await db.batch([
         db
-          .prepare(`SELECT COUNT(*) as total FROM donors dn ${whereClause}`)
+          .prepare("SELECT COUNT(*) as total FROM donors dn " + whereClause)
           .bind(...bindings),
         db
-          .prepare(`
-            SELECT
-              dn.*,
-              d_agg.calc_count,
-              d_agg.calc_total,
-              d_agg.calc_latest_date
-            FROM donors dn
-            LEFT JOIN (
-              SELECT
-                donor_id,
-                COUNT(*) AS calc_count,
-                ROUND(COALESCE(SUM(amount), 0), 2) AS calc_total,
-                MAX(created_at) AS calc_latest_date
-              FROM donations
-              WHERE donor_id IS NOT NULL AND donor_id > 0
-                AND LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')
-                AND LOWER(COALESCE(status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-              GROUP BY donor_id
-            ) d_agg ON d_agg.donor_id = dn.id
-            ${whereClause}
-            ORDER BY dn.id DESC
-            LIMIT ? OFFSET ?
-          `)
+          .prepare(
+            "SELECT dn.*, u.email AS joined_user_email " +
+              "FROM donors dn " +
+              "LEFT JOIN users u ON u.id = dn.id " +
+              whereClause +
+              " ORDER BY dn.id DESC LIMIT ? OFFSET ?"
+          )
           .bind(...bindings, perPage, offset),
+        db.prepare(completedDonationsSql),
       ]);
 
       const total = Number(countRes?.results?.[0]?.total || 0);
 
+      interface LeanCompletedItem {
+        dedupeKey: string;
+        id: number;
+        amountMicro5: number;
+        amountDollars: number;
+        createdAt: string;
+        ts: number;
+      }
+
+      const byDonorId = new Map<number, LeanCompletedItem[]>();
+      const byDonorEmail = new Map<string, LeanCompletedItem[]>();
+
+      const pushToIdMap = (idVal: number, item: LeanCompletedItem) => {
+        if (!Number.isSafeInteger(idVal) || idVal <= 0) return;
+        const arr = byDonorId.get(idVal);
+        if (arr) arr.push(item);
+        else byDonorId.set(idVal, [item]);
+      };
+
+      const pushToEmailMap = (emailVal: string, item: LeanCompletedItem) => {
+        if (!emailVal) return;
+        const arr = byDonorEmail.get(emailVal);
+        if (arr) arr.push(item);
+        else byDonorEmail.set(emailVal, [item]);
+      };
+
+      const rawCompleted = completedDonRes?.results || [];
+      for (let i = 0; i < rawCompleted.length; i += 1) {
+        const d = rawCompleted[i];
+        const dId = Number(d?.id ?? 0);
+        const amountMicro5 = toAmountMicro5(d?.amount);
+        const amountDollars = micro5ToExactNumber(amountMicro5);
+        const createdAt = String(d?.created_at ?? "").trim();
+        const normalizedDate =
+          createdAt.includes(" ") && !createdAt.includes("T")
+            ? createdAt.replace(" ", "T")
+            : createdAt;
+        const parsedTs = createdAt ? new Date(normalizedDate).getTime() : 0;
+
+        const item: LeanCompletedItem = {
+          dedupeKey: dId > 0 ? "id:" + String(dId) : "idx:" + String(i),
+          id: dId,
+          amountMicro5,
+          amountDollars,
+          createdAt,
+          ts: Number.isNaN(parsedTs) ? 0 : parsedTs,
+        };
+
+        const colId = Number(d?.donor_id ?? 0);
+        const jsonId = Number(d?.json_donor_id ?? 0);
+        pushToIdMap(colId, item);
+        if (jsonId > 0 && jsonId !== colId) {
+          pushToIdMap(jsonId, item);
+        }
+
+        const jsonEmail = String(d?.json_donor_email ?? "").trim().toLowerCase();
+        if (jsonEmail) {
+          pushToEmailMap(jsonEmail, item);
+        }
+      }
+
       const hydrated = (rowsRes?.results || []).map((row: any) => {
-        const contributionsCount = Number(
-          row.number_of_contributions && Number(row.number_of_contributions) > 0
-            ? row.number_of_contributions
-            : row.calc_count ?? 0
-        );
-        const contributionsTotal = Number(
-          row.total_contributions && Number(row.total_contributions) > 0
-            ? row.total_contributions
-            : row.calc_total ?? 0
-        );
-        const latestDate = row.latest_donation_date || row.calc_latest_date || null;
+        const donorIdNum = Number(row?.id ?? 0);
+        const primaryEmail = String(row?.email ?? "").trim().toLowerCase();
+        const fallbackUserEmail = String(row?.joined_user_email ?? "")
+          .trim()
+          .toLowerCase();
+
+        const candidateLists: (LeanCompletedItem[] | undefined)[] = [];
+        if (donorIdNum > 0) {
+          candidateLists.push(byDonorId.get(donorIdNum));
+        }
+        if (primaryEmail) {
+          candidateLists.push(byDonorEmail.get(primaryEmail));
+        }
+        if (fallbackUserEmail && fallbackUserEmail !== primaryEmail) {
+          candidateLists.push(byDonorEmail.get(fallbackUserEmail));
+        }
+
+        const seenDonations = new Set<string>();
+        let completedCount = 0;
+        let totalMicro5 = 0;
+        let latestItem: LeanCompletedItem | null = null;
+
+        for (let cIdx = 0; cIdx < candidateLists.length; cIdx += 1) {
+          const list = candidateLists[cIdx];
+          if (!list) continue;
+
+          for (let j = 0; j < list.length; j += 1) {
+            const entry = list[j];
+            if (seenDonations.has(entry.dedupeKey)) continue;
+            seenDonations.add(entry.dedupeKey);
+            completedCount += 1;
+            totalMicro5 += entry.amountMicro5;
+
+            if (
+              latestItem === null ||
+              entry.ts > latestItem.ts ||
+              (entry.ts === latestItem.ts && entry.id > latestItem.id)
+            ) {
+              latestItem = entry;
+            }
+          }
+        }
+
+        const totalGivenAmount = micro5ToExactNumber(totalMicro5);
+        const { joined_user_email: _unusedEmail, ...cleanRow } = row;
 
         return {
-          ...row,
+          ...cleanRow,
           image: safeParse(row.image),
           billing_address: safeParse(row.billing_address),
-          number_of_contributions: contributionsCount,
-          total_contributions: contributionsTotal,
-          latest_donation_date: latestDate,
+          completed_combined_stats: true,
+          number_of_contributions: completedCount,
+          donations_count: completedCount,
+          total_contributions: totalGivenAmount,
+          total_given: totalGivenAmount,
+          latest_donation_date: latestItem ? latestItem.createdAt : null,
+          latest_donation: latestItem
+            ? {
+                amount: latestItem.amountDollars,
+                currency: "USD",
+                date: latestItem.createdAt,
+              }
+            : null,
         };
       });
 
@@ -1667,6 +1791,7 @@ async function proxy(
       return NextResponse.json(
         {
           success: true,
+          completed_combined_stats: true,
           data: hydrated,
           total,
           pagination: pageMeta,
@@ -2514,6 +2639,137 @@ async function proxy(
         const leanDonations = (donRes?.results || []).map((r: any) => ({
           ...r,
           payment_method: safeParse(r.payment_method),
+        }));
+
+        return NextResponse.json(
+          {
+            success: true,
+            data: {
+              campaigns: campRes?.results || [],
+              donations: leanDonations,
+              donors: donorRes?.results || [],
+              fundraisers: fundRes?.results || [],
+              top_campaigns: formatTopCampaigns(topRes?.results || []),
+              recent_contributions: formatRecentContributions(recentRes?.results || []),
+            },
+          },
+          {
+            status: 200,
+            headers: D1_EDGE_HEADERS,
+          }
+        );
+      }
+
+      if (type === "role-analytics") {
+        const allDates = sp.get("all_dates") === "1";
+        const fetchStart = sp.get("fetch_start")?.trim() || startDate;
+        const fetchEnd = sp.get("fetch_end")?.trim() || endDate;
+
+        const dConds = [
+          "LOWER(TRIM(COALESCE(d.status, ''))) NOT IN ('trash', 'trashed')",
+          "LOWER(COALESCE(NULLIF(TRIM(d.payment_status), ''), NULLIF(TRIM(d.status), ''), '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')",
+        ];
+        const dBinds: any[] = [];
+        if (!allDates) {
+          appendDateRange(dConds, dBinds, "d.created_at", fetchStart, fetchEnd);
+        }
+
+        const [campRes, donRes] = await db.batch([
+          db.prepare(
+            "SELECT id, title, slug, status, has_goal, goal_type, goal_amount, fund_raised, start_date, is_ended, is_paused, is_hidden " +
+              "FROM campaigns " +
+              "WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('trash', 'trashed') " +
+              "ORDER BY id DESC"
+          ),
+          db
+            .prepare(
+              "SELECT " +
+                "d.id, d.uid, d.campaign_id, d.donor_id, d.donor, " +
+                "d.amount, d.gateway_fee, d.processing_fee, d.platform_fee, d.tip_amount, " +
+                "d.status, d.payment_status, d.is_anonymous, d.created_at, " +
+                "c.title AS campaign_title, c.goal_amount AS campaign_goal " +
+                "FROM donations d " +
+                "LEFT JOIN campaigns c ON d.campaign_id = c.id " +
+                "WHERE " +
+                dConds.join(" AND ") +
+                " ORDER BY d.created_at DESC, d.id DESC"
+            )
+            .bind(...dBinds),
+        ]);
+
+        const hydratedDonations = (donRes?.results || []).map((r: any) => ({
+          ...r,
+          donor: safeParse(r.donor),
+          is_anonymous: Boolean(r.is_anonymous),
+        }));
+
+        return NextResponse.json(
+          {
+            success: true,
+            data: {
+              campaigns: campRes?.results || [],
+              donations: hydratedDonations,
+            },
+          },
+          {
+            status: 200,
+            headers: D1_EDGE_HEADERS,
+          }
+        );
+      }
+
+      if (type === "dashboard-overview") {
+        const fetchStart = sp.get("fetch_start")?.trim() || startDate;
+        const fetchEnd = sp.get("fetch_end")?.trim() || endDate;
+
+        const cConds = ["LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')"];
+        const cBinds: any[] = [];
+        appendDateRange(cConds, cBinds, "start_date", fetchStart, fetchEnd);
+
+        const dConds = [
+          "LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')",
+          "LOWER(COALESCE(NULLIF(TRIM(payment_status), ''), NULLIF(TRIM(status), ''), '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')",
+        ];
+        const dBinds: any[] = [];
+        appendDateRange(dConds, dBinds, "created_at", fetchStart, fetchEnd);
+
+        const dnConds = ["LOWER(COALESCE(status, 'active')) NOT IN ('trash', 'trashed')"];
+        const dnBinds: any[] = [];
+        appendDateRange(dnConds, dnBinds, "joined_at", fetchStart, fetchEnd);
+
+        const fConds = ["LOWER(COALESCE(status, 'pending')) NOT IN ('trash', 'trashed')"];
+        const fBinds: any[] = [];
+        appendDateRange(fConds, fBinds, "joined_at", fetchStart, fetchEnd);
+
+        const [campRes, donRes, donorRes, fundRes, topRes, recentRes] = await db.batch([
+          db
+            .prepare("SELECT id, title, goal_amount, status, start_date FROM campaigns WHERE " + cConds.join(" AND "))
+            .bind(...cBinds),
+          db
+            .prepare(
+              "SELECT " +
+                "id, campaign_id, donor_id, donor, is_anonymous, " +
+                "amount, gateway_fee, processing_fee, platform_fee, " +
+                "tip_amount, payment_method, status, payment_status, created_at " +
+                "FROM donations WHERE " +
+                dConds.join(" AND ")
+            )
+            .bind(...dBinds),
+          db
+            .prepare("SELECT id, joined_at FROM donors WHERE " + dnConds.join(" AND "))
+            .bind(...dnBinds),
+          db
+            .prepare("SELECT id, joined_at FROM fundraisers WHERE " + fConds.join(" AND "))
+            .bind(...fBinds),
+          db.prepare(topCampaignsSql).bind(...dateBindings),
+          db.prepare(recentContributionsSql).bind(...dateBindings),
+        ]);
+
+        const leanDonations = (donRes?.results || []).map((r: any) => ({
+          ...r,
+          donor: safeParse(r.donor),
+          payment_method: safeParse(r.payment_method),
+          is_anonymous: Boolean(r.is_anonymous),
         }));
 
         return NextResponse.json(

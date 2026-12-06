@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import CardBox from "@/app/components/shared/CardBox";
 import ColumnVisibilityControl from "@/app/components/growfund/shared/ColumnVisibilityControl";
 import { Button } from "@/components/ui/button";
@@ -47,6 +54,30 @@ import {
 } from "@/lib/dashboard/dateRanges";
 import { useRouter } from "next/navigation";
 
+const USD_PREFIX = String.fromCharCode(36) + " ";
+
+const COMPLETED_STATUS_SET = new Set([
+  "completed",
+  "complete",
+  "paid",
+  "approved",
+  "success",
+  "successful",
+]);
+
+const NON_COMPLETED_STATUS_SET = new Set([
+  "trash",
+  "trashed",
+  "pending",
+  "unpaid",
+  "failed",
+  "cancelled",
+  "canceled",
+  "declined",
+  "rejected",
+  "refunded",
+]);
+
 const blank = {
   first_name: "",
   last_name: "",
@@ -56,15 +87,88 @@ const blank = {
   phone: "",
 };
 
+interface ParsedCompletedDonation {
+  dedupeKey: string;
+  id: number;
+  amountCents: number;
+  amountDollars: number;
+  currency: string;
+  dateRaw: string;
+  ts: number;
+}
+
+function isDigitsOnly(value: string): boolean {
+  if (!value) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function isIsoYmd(value: string): boolean {
+  if (value.length !== 10) return false;
+  for (let i = 0; i < 10; i += 1) {
+    if (i === 4 || i === 7) {
+      if (value[i] !== "-") return false;
+    } else {
+      const code = value.charCodeAt(i);
+      if (code < 48 || code > 57) return false;
+    }
+  }
+  return true;
+}
+
+function parseJsonObject(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, any>;
+  }
+  return null;
+}
+
 function isTrashedStatus(status: string) {
   return status === "trash" || status === "trashed";
 }
 
-function donationCount(r: any) {
+function isCompletedDonationRow(d: any): boolean {
+  const st = String(d?.status ?? d?.donation_status ?? "")
+    .trim()
+    .toLowerCase();
+  const pay = String(d?.payment_status ?? d?.order_status ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (NON_COMPLETED_STATUS_SET.has(st)) return false;
+  if (pay && NON_COMPLETED_STATUS_SET.has(pay)) return false;
+
+  if (st && COMPLETED_STATUS_SET.has(st)) return true;
+  if (pay && COMPLETED_STATUS_SET.has(pay)) return true;
+  return false;
+}
+
+function donationCount(r: any): number {
+  if (r?.completed_combined_stats === true) {
+    return Number(r?.donations_count ?? r?.number_of_contributions ?? 0);
+  }
   return Number(
-    r?.number_of_contributions ??
+    r?.donations_count ??
+      r?.number_of_contributions ??
       r?.calc_count ??
-      r?.donations_count ??
       r?.donation_count ??
       r?.total_donations ??
       r?.donations?.length ??
@@ -72,11 +176,14 @@ function donationCount(r: any) {
   );
 }
 
-function totalGiven(r: any) {
+function totalGiven(r: any): number {
+  if (r?.completed_combined_stats === true) {
+    return Number(r?.total_given ?? r?.total_contributions ?? 0);
+  }
   return Number(
-    r?.total_contributions ??
+    r?.total_given ??
+      r?.total_contributions ??
       r?.calc_total ??
-      r?.total_given ??
       r?.total_donated ??
       r?.donation_total ??
       r?.total_amount ??
@@ -85,6 +192,9 @@ function totalGiven(r: any) {
 }
 
 function latestDonation(r: any) {
+  if (r?.completed_combined_stats === true) {
+    return r?.latest_donation ?? null;
+  }
   if (r?.latest_donation) return r.latest_donation;
   if (r?.last_donation) return r.last_donation;
   const dateCandidate = r?.latest_donation_date || r?.calc_latest_date;
@@ -106,8 +216,8 @@ function parseLocalTimestamp(raw: unknown): number {
   if (!raw) return Number.NaN;
   const str = String(raw).trim();
   if (!str) return Number.NaN;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    return new Date(`${str}T00:00:00`).getTime();
+  if (isIsoYmd(str)) {
+    return new Date(str + "T00:00:00").getTime();
   }
   const normalized =
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
@@ -116,7 +226,10 @@ function parseLocalTimestamp(raw: unknown): number {
 
 function normalizeIdSearch(raw: string): string {
   const trimmed = raw.trim();
-  return /^#\d+$/.test(trimmed) ? trimmed.slice(1) : trimmed;
+  if (trimmed.startsWith("#") && isDigitsOnly(trimmed.slice(1))) {
+    return trimmed.slice(1);
+  }
+  return trimmed;
 }
 
 function isD1DonorResponse(res: any): boolean {
@@ -148,11 +261,12 @@ async function fetchAllDonorPages(
   searchQuery: string,
   startDate: string,
   endDate: string
-): Promise<{ rows: any[]; isD1: boolean }> {
+): Promise<{ rows: any[]; isD1: boolean; hasCombinedStats: boolean }> {
   const allRows: any[] = [];
   let currentPage = 1;
   let expectedTotal: number | null = null;
   let detectedD1 = false;
+  let detectedCombinedStats = false;
   const perPage = 200;
 
   while (true) {
@@ -174,11 +288,15 @@ async function fetchAllDonorPages(
       q.set("end_date", endDate);
     }
 
-    const res: any = await adminApi(`donors/paginated?${q.toString()}`);
+    const res: any = await adminApi("donors/paginated?" + q.toString());
     const batch = rowsFrom(res);
 
     if (currentPage === 1) {
       detectedD1 = isD1DonorResponse(res);
+      detectedCombinedStats = Boolean(
+        res?.completed_combined_stats === true ||
+          (batch.length > 0 && batch[0]?.completed_combined_stats === true)
+      );
     }
 
     if (expectedTotal === null) {
@@ -210,7 +328,200 @@ async function fetchAllDonorPages(
     if (currentPage > 100) break;
   }
 
-  return { rows: dedupeById(allRows), isD1: detectedD1 };
+  return {
+    rows: dedupeById(allRows),
+    isD1: detectedD1,
+    hasCombinedStats: detectedCombinedStats,
+  };
+}
+
+/**
+ * Fallback completed-donation fetcher & combiner (used when WordPress API fallback
+ * serves `donors/paginated` or before D1 INTERCEPT 7 is updated).
+ * Combines completed donations by BOTH donor ID and donor email without double-counting.
+ */
+async function fetchAllCompletedDonationsForFallback(): Promise<any[]> {
+  const collected: any[] = [];
+  let currentPage = 1;
+  const perPage = 500;
+
+  while (true) {
+    const q = new URLSearchParams({
+      page: String(currentPage),
+      per_page: String(perPage),
+      status: "completed",
+      orderby: "id",
+      order: "desc",
+      include_summary: "0",
+    });
+
+    const res: any = await adminApi("donations/paginated?" + q.toString());
+    const batch = rowsFrom(res);
+    collected.push(...batch);
+
+    const totalCandidates = [
+      res?.total,
+      res?.paginated?.total,
+      res?.pagination?.total,
+      res?.data?.total,
+    ];
+    const expectedTotal =
+      totalCandidates.map(Number).find((n) => Number.isFinite(n) && n >= 0) ??
+      collected.length;
+
+    const hasMore =
+      res?.data?.has_more === true ||
+      res?.has_more === true ||
+      (expectedTotal > 0 && collected.length < expectedTotal);
+
+    if (batch.length === 0) break;
+    if (!hasMore && batch.length < perPage) break;
+
+    currentPage += 1;
+    if (currentPage > 200) break;
+  }
+
+  return collected.filter(isCompletedDonationRow);
+}
+
+function combineDonorCompletedStats(
+  donorRows: any[],
+  completedDonations: any[]
+): any[] {
+  const byDonorId = new Map<number, ParsedCompletedDonation[]>();
+  const byDonorEmail = new Map<string, ParsedCompletedDonation[]>();
+
+  const pushId = (idNum: number, item: ParsedCompletedDonation) => {
+    if (!Number.isSafeInteger(idNum) || idNum <= 0) return;
+    const list = byDonorId.get(idNum);
+    if (list) list.push(item);
+    else byDonorId.set(idNum, [item]);
+  };
+
+  const pushEmail = (emailStr: string, item: ParsedCompletedDonation) => {
+    if (!emailStr) return;
+    const list = byDonorEmail.get(emailStr);
+    if (list) list.push(item);
+    else byDonorEmail.set(emailStr, [item]);
+  };
+
+  for (let i = 0; i < completedDonations.length; i += 1) {
+    const d = completedDonations[i];
+    if (!isCompletedDonationRow(d)) continue;
+
+    const dId = Number(d?.id ?? d?.donation_id ?? 0);
+    const rawAmount = Number(
+      d?.amount ?? d?.donation_amount ?? d?.total ?? d?.gross_amount ?? 0
+    );
+    const amountCents =
+      Number.isFinite(rawAmount) && rawAmount > 0
+        ? Math.round(rawAmount * 100)
+        : 0;
+    const amountDollars = Number((amountCents / 100).toFixed(2));
+    const dateRaw = String(
+      d?.created_at ?? d?.date_created ?? d?.date ?? d?.paid_at ?? ""
+    ).trim();
+    const tsRaw = parseLocalTimestamp(dateRaw);
+
+    const parsedDonor =
+      parseJsonObject(d?.donor) ?? parseJsonObject(d?.user) ?? {};
+
+    const item: ParsedCompletedDonation = {
+      dedupeKey:
+        dId > 0
+          ? "id:" + String(dId)
+          : "uid:" + String(d?.uid ?? d?.transaction_id ?? i),
+      id: dId,
+      amountCents,
+      amountDollars,
+      currency: String(d?.currency_code ?? d?.currency ?? USD_PREFIX),
+      dateRaw,
+      ts: Number.isNaN(tsRaw) ? 0 : tsRaw,
+    };
+
+    const colId = Number(d?.donor_id ?? d?.user_id ?? 0);
+    const jsonId = Number(
+      parsedDonor.id ?? parsedDonor.ID ?? parsedDonor.user_id ?? 0
+    );
+    pushId(colId, item);
+    if (jsonId > 0 && jsonId !== colId) {
+      pushId(jsonId, item);
+    }
+
+    const emailCandidate = String(
+      parsedDonor.email ??
+        parsedDonor.user_email ??
+        d?.donor_email ??
+        d?.email ??
+        d?.user_email ??
+        ""
+    )
+      .trim()
+      .toLowerCase();
+    if (emailCandidate) {
+      pushEmail(emailCandidate, item);
+    }
+  }
+
+  return donorRows.map((donor: any) => {
+    const dId = idOf(donor);
+    const dEmail = String(donor?.email ?? donor?.user_email ?? "")
+      .trim()
+      .toLowerCase();
+
+    const candidateLists: (ParsedCompletedDonation[] | undefined)[] = [];
+    if (dId > 0) {
+      candidateLists.push(byDonorId.get(dId));
+    }
+    if (dEmail) {
+      candidateLists.push(byDonorEmail.get(dEmail));
+    }
+
+    const seenKeys = new Set<string>();
+    let count = 0;
+    let totalCents = 0;
+    let latest: ParsedCompletedDonation | null = null;
+
+    for (let cIdx = 0; cIdx < candidateLists.length; cIdx += 1) {
+      const items = candidateLists[cIdx];
+      if (!items) continue;
+
+      for (let j = 0; j < items.length; j += 1) {
+        const entry = items[j];
+        if (seenKeys.has(entry.dedupeKey)) continue;
+        seenKeys.add(entry.dedupeKey);
+        count += 1;
+        totalCents += entry.amountCents;
+
+        if (
+          latest === null ||
+          entry.ts > latest.ts ||
+          (entry.ts === latest.ts && entry.id > latest.id)
+        ) {
+          latest = entry;
+        }
+      }
+    }
+
+    const combinedTotal = Number((totalCents / 100).toFixed(2));
+
+    return {
+      ...donor,
+      completed_combined_stats: true,
+      number_of_contributions: count,
+      donations_count: count,
+      total_contributions: combinedTotal,
+      total_given: combinedTotal,
+      latest_donation_date: latest ? latest.dateRaw : null,
+      latest_donation: latest
+        ? {
+            amount: latest.amountDollars,
+            currency: latest.currency,
+            date: latest.dateRaw,
+          }
+        : null,
+    };
+  });
 }
 
 export default function AdminDonorManager() {
@@ -303,6 +614,10 @@ export default function AdminDonorManager() {
   } = useSWR(
     swrKey,
     async ([, scope, currentSearch, currentStart, currentEnd]) => {
+      let baseRows: any[] = [];
+      let isD1 = false;
+      let hasCombinedStats = false;
+
       if (scope === "trash") {
         const primaryTrash = await fetchAllDonorPages(
           "trash",
@@ -310,45 +625,66 @@ export default function AdminDonorManager() {
           currentStart,
           currentEnd
         );
-        if (primaryTrash.isD1) {
-          return {
-            rows: primaryTrash.rows.filter((r: any) =>
-              isTrashedStatus(
-                String(r?.status || r?.user_status || "").toLowerCase()
-              )
-            ),
-            isD1: true,
-          };
-        }
 
-        // WordPress fallback: check both "trash" and "trashed"
-        const secondaryTrash = await fetchAllDonorPages(
-          "trashed",
+        if (primaryTrash.isD1) {
+          baseRows = primaryTrash.rows.filter((r: any) =>
+            isTrashedStatus(
+              String(r?.status || r?.user_status || "").toLowerCase()
+            )
+          );
+          isD1 = true;
+          hasCombinedStats = primaryTrash.hasCombinedStats;
+        } else {
+          // WordPress fallback: check both "trash" and "trashed"
+          const secondaryTrash = await fetchAllDonorPages(
+            "trashed",
+            currentSearch,
+            currentStart,
+            currentEnd
+          ).catch(() => ({
+            rows: [] as any[],
+            isD1: false,
+            hasCombinedStats: false,
+          }));
+
+          baseRows = dedupeById([
+            ...primaryTrash.rows,
+            ...secondaryTrash.rows,
+          ]).filter((r: any) =>
+            isTrashedStatus(
+              String(r?.status || r?.user_status || "").toLowerCase()
+            )
+          );
+          isD1 = false;
+          hasCombinedStats = false;
+        }
+      } else {
+        const primaryAll = await fetchAllDonorPages(
+          undefined,
           currentSearch,
           currentStart,
           currentEnd
-        ).catch(() => ({ rows: [] as any[], isD1: false }));
-
-        return {
-          rows: dedupeById([...primaryTrash.rows, ...secondaryTrash.rows]).filter(
-            (r: any) =>
-              isTrashedStatus(
-                String(r?.status || r?.user_status || "").toLowerCase()
-              )
-          ),
-          isD1: false,
-        };
+        );
+        baseRows = primaryAll.rows;
+        isD1 = primaryAll.isD1;
+        hasCombinedStats = primaryAll.hasCombinedStats;
       }
 
-      const primaryAll = await fetchAllDonorPages(
-        undefined,
-        currentSearch,
-        currentStart,
-        currentEnd
-      );
+      // If D1 INTERCEPT 7 did not already return combined (ID + email) completed stats,
+      // compute them from completed donations so WP fallback & un-redeployed servers match 100%
+      if (baseRows.length > 0 && !hasCombinedStats) {
+        try {
+          const completedDonations =
+            await fetchAllCompletedDonationsForFallback();
+          baseRows = combineDonorCompletedStats(baseRows, completedDonations);
+        } catch {
+          // Keep base donor rows if donations endpoint is unreachable
+        }
+      }
+
       return {
-        rows: primaryAll.rows,
-        isD1: primaryAll.isD1,
+        rows: baseRows,
+        isD1,
       };
     },
     {
@@ -372,11 +708,11 @@ export default function AdminDonorManager() {
   const visibleRows: any[] = useMemo(() => {
     const startMs =
       !isD1Source && queryDates.start
-        ? new Date(`${queryDates.start}T00:00:00`).getTime()
+        ? new Date(queryDates.start + "T00:00:00").getTime()
         : null;
     const endMs =
       !isD1Source && queryDates.end
-        ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
+        ? new Date(queryDates.end + "T23:59:59.999").getTime()
         : null;
 
     return rows.filter((r: any) => {
@@ -450,7 +786,9 @@ export default function AdminDonorManager() {
     if (!hasCompleteRow) {
       setBusy(id);
       try {
-        const overview = dataFrom(await adminApi(`donor/${id}/overview`));
+        const overview = dataFrom(
+          await adminApi("donor/" + String(id) + "/overview")
+        );
         source = overview?.donor ?? overview ?? r;
       } catch {
         source = r;
@@ -485,10 +823,13 @@ export default function AdminDonorManager() {
     try {
       const payload: any = { ...form };
       if (!payload.password) delete payload.password;
-      const d: any = await adminApi(`donor/${editingId}/update`, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const d: any = await adminApi(
+        "donor/" + String(editingId) + "/update",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }
+      );
       setNotice(d?.message || "Donor updated successfully.");
       setEditOpen(false);
       setForm(blank);
@@ -515,7 +856,7 @@ export default function AdminDonorManager() {
         body: JSON.stringify({ email }),
       });
       setNotice(
-        d?.message || `Password reset email sent successfully to ${email}.`
+        d?.message || "Password reset email sent successfully to " + email + "."
       );
     } catch (e) {
       setActionError(
@@ -539,7 +880,7 @@ export default function AdminDonorManager() {
     }
     setBusy(id);
     try {
-      const d: any = await adminApi(`donor/${id}/delete`, {
+      const d: any = await adminApi("donor/" + String(id) + "/delete", {
         method: "DELETE",
         body: JSON.stringify({
           delete_type: permanent ? "permanent" : "trash",
@@ -582,14 +923,13 @@ export default function AdminDonorManager() {
 
   async function bulkAction(actionType: "trash" | "restore") {
     if (!selectedIds.length) return;
-    if (
-      actionType === "trash" &&
-      !confirm(
-        `Move ${selectedIds.length} selected donor${
-          selectedIds.length === 1 ? "" : "s"
-        } to trash?`
-      )
-    ) {
+    const confirmMsg =
+      "Move " +
+      String(selectedIds.length) +
+      " selected donor" +
+      (selectedIds.length === 1 ? "" : "s") +
+      " to trash?";
+    if (actionType === "trash" && !confirm(confirmMsg)) {
       return;
     }
 
@@ -676,8 +1016,8 @@ export default function AdminDonorManager() {
             )}
           </div>
           <p className="mt-1 text-sm text-darklink">
-            Donor details, donations, total given, latest donation and account
-            creation date.
+            Donor details, completed donations, total given, latest donation and
+            account creation date.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -799,8 +1139,11 @@ export default function AdminDonorManager() {
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
             >
               {dateRange === "custom"
-                ? `Date: ${startDate || "…"} – ${endDate || "Select end"}`
-                : `Date: ${dateRange.replaceAll("_", " ")}`}{" "}
+                ? "Date: " +
+                  (startDate || "…") +
+                  " – " +
+                  (endDate || "Select end")
+                : "Date: " + dateRange.replaceAll("_", " ")}{" "}
               ×
             </button>
           )}
@@ -904,13 +1247,33 @@ export default function AdminDonorManager() {
                   r.status || r.user_status || "active"
                 ).toLowerCase();
                 const latest = latestDonation(r);
+                const rowCurrency = r.currency || USD_PREFIX;
+                const donorLinkPath = "/dashboard/donors/" + String(id);
+                const shortDisplay = String(
+                  r?.first_name || nameOf(r) || "Donor #" + String(id)
+                )
+                  .trim()
+                  .split(/\s+/)[0];
+
+                let latestDisplay = "—";
+                if (latest && typeof latest === "object") {
+                  const amtPrefix =
+                    latest.amount != null
+                      ? money(latest.amount, latest.currency || rowCurrency) +
+                        " · "
+                      : "";
+                  latestDisplay =
+                    amtPrefix + fmtDate(latest.date || latest.created_at);
+                } else if (latest != null) {
+                  latestDisplay = money(latest, rowCurrency);
+                }
 
                 return (
                   <TableRow key={id}>
                     <TableCell>
                       <input
                         type="checkbox"
-                        aria-label={`Select donor ${id}`}
+                        aria-label={"Select donor " + String(id)}
                         checked={selectedIds.includes(id)}
                         onChange={(e) =>
                           setSelectedIds((current) =>
@@ -933,39 +1296,26 @@ export default function AdminDonorManager() {
                         </span>
                         <div>
                           <Link
-                            href={`/dashboard/donors/${id}`}
+                            href={donorLinkPath}
                             className="font-medium hover:text-primary"
                           >
-                            {String(
-                              r?.first_name || nameOf(r) || `Donor #${id}`
-                            )
-                              .trim()
-                              .split(/\s+/)[0]}
+                            {shortDisplay}
                           </Link>
                           <div className="text-xs text-darklink">
                             {r.email || r.user_email || "—"}
-                            {r.phone ? ` · ${r.phone}` : ""}
+                            {r.phone ? " · " + String(r.phone) : ""}
                           </div>
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell>{donationCount(r)}</TableCell>
-                    <TableCell>
-                      {money(totalGiven(r), r.currency || "$ ")}
+                    <TableCell className="tabular-nums">
+                      {donationCount(r)}
                     </TableCell>
-                    <TableCell>
-                      {latest && typeof latest === "object"
-                        ? `${
-                            latest.amount != null
-                              ? `${money(
-                                  latest.amount,
-                                  latest.currency || r.currency || "$ "
-                                )} · `
-                              : ""
-                          }${fmtDate(latest.date || latest.created_at)}`
-                        : latest != null
-                          ? money(latest, r.currency || "$ ")
-                          : "—"}
+                    <TableCell className="tabular-nums">
+                      {money(totalGiven(r), rowCurrency)}
+                    </TableCell>
+                    <TableCell className="tabular-nums">
+                      {latestDisplay}
                     </TableCell>
                     <TableCell>{fmtDate(createdDate(r))}</TableCell>
                     <TableCell className="text-right">
@@ -985,9 +1335,7 @@ export default function AdminDonorManager() {
                             Update
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            onClick={() =>
-                              router.push(`/dashboard/donors/${id}`)
-                            }
+                            onClick={() => router.push(donorLinkPath)}
                           >
                             <Icon icon="solar:eye-line-duotone" /> View donor
                           </DropdownMenuItem>
