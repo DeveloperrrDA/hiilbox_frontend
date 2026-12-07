@@ -3,7 +3,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import CardBox from "@/app/components/shared/CardBox";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   Table,
   TableBody,
@@ -425,7 +424,9 @@ function adminDonorName(r: any): string {
 
 function donorType(r: any): "Guest" | "Registered" {
   const d = parseJsonObject(r?.donor) ?? parseJsonObject(r?.user) ?? {};
-  const explicitType = cleanText(r?.donor_type ?? r?.user_type ?? d.type).toLowerCase();
+  const explicitType = cleanText(
+    r?.donor_type ?? r?.user_type ?? d.type
+  ).toLowerCase();
 
   if (explicitType) {
     if (explicitType === "guest" || explicitType === "anonymous") {
@@ -435,11 +436,7 @@ function donorType(r: any): "Guest" | "Registered" {
   }
 
   const registeredId =
-    d.id ??
-    d.ID ??
-    d.user_id ??
-    r?.donor_id ??
-    r?.user_id;
+    d.id ?? d.ID ?? d.user_id ?? r?.donor_id ?? r?.user_id;
 
   if (
     registeredId !== undefined &&
@@ -450,6 +447,25 @@ function donorType(r: any): "Guest" | "Registered" {
   }
 
   return "Guest";
+}
+
+function getDonorTypeBadge(type: "Guest" | "Registered"): {
+  icon: string;
+  className: string;
+} {
+  if (type === "Registered") {
+    return {
+      icon: "solar:user-check-rounded-outline",
+      className:
+        "border-[#c7d2fe] bg-[#eef2ff] text-[#3730a3] [.dark_&]:border-[#6366f1]/30 [.dark_&]:bg-[#6366f1]/15 [.dark_&]:text-[#a5b4fc]",
+    };
+  }
+
+  return {
+    icon: "solar:user-outline",
+    className:
+      "border-[#fde68a] bg-[#fef3c7] text-[#92400e] [.dark_&]:border-[#f59e0b]/30 [.dark_&]:bg-[#f59e0b]/15 [.dark_&]:text-[#fcd34d]",
+  };
 }
 
 function normalizeIdSearch(raw: string): string {
@@ -1389,6 +1405,10 @@ export default function AdminDonationManager() {
           value={dateRange}
           onChange={(nextValue) => {
             setDateRange(nextValue);
+            if (nextValue === "all") {
+              setStartDate("");
+              setEndDate("");
+            }
             if (nextValue !== "custom") {
               setPage(1);
             }
@@ -1558,6 +1578,8 @@ export default function AdminDonationManager() {
                 const statusPillClasses =
                   "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap " +
                   statusBadge.className;
+                const dType = donorType(r);
+                const dTypeBadge = getDonorTypeBadge(dType);
                 const currency = r?.currency_symbol || r?.currency || USD_SIGN;
                 const detailPath = "/dashboard/donations/" + String(id);
 
@@ -1633,7 +1655,18 @@ export default function AdminDonationManager() {
 
                     {visible.donorType && (
                       <TableCell>
-                        <Badge variant="lightPrimary">{donorType(r)}</Badge>
+                        <span
+                          className={
+                            "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium " +
+                            dTypeBadge.className
+                          }
+                        >
+                          <Icon
+                            icon={dTypeBadge.icon}
+                            className="shrink-0 text-sm"
+                          />
+                          {dType}
+                        </span>
                       </TableCell>
                     )}
 
