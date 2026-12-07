@@ -9,7 +9,6 @@ import {
   getDateRange,
   type DateRangeKey,
 } from "@/lib/dashboard/dateRanges";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -92,18 +91,96 @@ const EMPTY_SUMMARY: KycSummary = {
   rejected: 0,
 };
 
-function statusVariant(status?: string) {
+function formatStatusLabel(status?: string): string {
+  const text = String(status ?? "").trim();
+  if (!text) return "—";
+  return text
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Palette 1: KYC Status (Document & Identity Verification)
+ * Uses Sky / Teal / Amber / Rose with distinct light & dark mode contrast.
+ */
+function KycStatusBadge({ status }: { status?: string }) {
   const value = String(status ?? "").trim().toLowerCase();
+  const label = formatStatusLabel(status);
 
-  if (value === "approved" || value === "active") {
-    return "default" as const;
+  let icon = "solar:document-text-outline";
+  let classes =
+    "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300";
+
+  if (value === "submitted" || value === "in_review" || value === "under_review") {
+    icon = "solar:document-check-outline";
+    classes =
+      "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300";
+  } else if (value === "approved" || value === "verified") {
+    icon = "solar:shield-check-outline";
+    classes =
+      "border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-300";
+  } else if (value === "pending") {
+    icon = "solar:clock-circle-outline";
+    classes =
+      "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300";
+  } else if (value === "rejected" || value === "declined") {
+    icon = "solar:close-circle-outline";
+    classes =
+      "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300";
   }
 
-  if (value === "rejected" || value === "declined") {
-    return "destructive" as const;
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${classes}`}
+    >
+      <Icon icon={icon} className="shrink-0 text-sm" />
+      {label}
+    </span>
+  );
+}
+
+/**
+ * Palette 2: Growfund Status (Account & Platform Standing)
+ * Uses Emerald / Violet / Orange / Red so it never blends with KYC Status.
+ */
+function GrowfundStatusBadge({ status }: { status?: string }) {
+  const value = String(status ?? "").trim().toLowerCase();
+  const label = formatStatusLabel(status);
+
+  let icon = "solar:user-circle-outline";
+  let classes =
+    "border-zinc-200 bg-zinc-100 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300";
+
+  if (value === "active" || value === "approved") {
+    icon = "solar:check-circle-outline";
+    classes =
+      "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300";
+  } else if (value === "pending") {
+    icon = "solar:hourglass-line-duotone";
+    classes =
+      "border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300";
+  } else if (value === "inactive") {
+    icon = "solar:pause-circle-outline";
+    classes =
+      "border-orange-200 bg-orange-50 text-orange-800 dark:border-orange-500/30 dark:bg-orange-500/15 dark:text-orange-300";
+  } else if (
+    value === "rejected" ||
+    value === "declined" ||
+    value === "suspended"
+  ) {
+    icon = "solar:forbidden-circle-outline";
+    classes =
+      "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300";
   }
 
-  return "secondary" as const;
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${classes}`}
+    >
+      <Icon icon={icon} className="shrink-0 text-sm" />
+      {label}
+    </span>
+  );
 }
 
 function formatValue(value?: string) {
@@ -561,12 +638,18 @@ export default function AdminKycManager() {
           <option value="all">All KYC statuses</option>
           <option value="pending">Pending</option>
           <option value="submitted">Submitted</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
         </select>
 
         <DatePresetSelect
           value={dateRange}
           onChange={(nextValue) => {
             setDateRange(nextValue);
+            if (nextValue === "all") {
+              setStartDate("");
+              setEndDate("");
+            }
             if (nextValue !== "custom") {
               setPage(1);
             }
@@ -726,15 +809,11 @@ export default function AdminKycManager() {
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={statusVariant(row.kyc_status)}>
-                        {formatValue(row.kyc_status)}
-                      </Badge>
+                      <KycStatusBadge status={row.kyc_status} />
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={statusVariant(row.growfund_status)}>
-                        {formatValue(row.growfund_status)}
-                      </Badge>
+                      <GrowfundStatusBadge status={row.growfund_status} />
                     </TableCell>
 
                     <TableCell>{formatValue(row.submitted_date)}</TableCell>
@@ -844,23 +923,19 @@ export default function AdminKycManager() {
                 <div className="rounded-lg border border-ld p-4">
                   <h4 className="mb-3 font-semibold">Status</h4>
 
-                  <div className="space-y-4 text-sm">
+                  <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
                     <div>
-                      <p className="mb-1 text-xs text-darklink">KYC Status</p>
-                      <Badge variant={statusVariant(selectedKyc.kyc_status)}>
-                        {formatValue(selectedKyc.kyc_status)}
-                      </Badge>
+                      <p className="mb-1.5 text-xs text-darklink">KYC Status</p>
+                      <KycStatusBadge status={selectedKyc.kyc_status} />
                     </div>
 
                     <div>
-                      <p className="mb-1 text-xs text-darklink">
+                      <p className="mb-1.5 text-xs text-darklink">
                         GrowFund Status
                       </p>
-                      <Badge
-                        variant={statusVariant(selectedKyc.growfund_status)}
-                      >
-                        {formatValue(selectedKyc.growfund_status)}
-                      </Badge>
+                      <GrowfundStatusBadge
+                        status={selectedKyc.growfund_status}
+                      />
                     </div>
                   </div>
                 </div>
