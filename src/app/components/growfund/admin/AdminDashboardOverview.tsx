@@ -353,7 +353,6 @@ async function fetchDashboardSourceRows(
     ),
   ]);
 
-  // If every single fallback request rejected, surface the first error to SWR
   const allRejected = [cRes, dRes, doaRes, fRes, analyticsRes, recentRes].every(
     (r) => r.status === "rejected"
   );
@@ -407,32 +406,17 @@ const fetchDashboardData = async (dateRange: { start: string; end: string }) => 
     recentDonationRows,
   } = await fetchDashboardSourceRows(dateRange, fetchStart, fetchEnd);
 
-  const buildCountSeries = (rows: any[], dateKey: string, fallbackKey?: string) => {
-    const groupedByBucket: Record<string, number> = {};
+  const countInPeriod = (rows: any[], dateKey: string, fallbackKey?: string) => {
     let exactTotal = 0;
-
     for (const item of rows) {
       const rawDate = item?.[dateKey] || (fallbackKey ? item?.[fallbackKey] : null);
       const t = parseLocalTimestamp(rawDate);
       if (Number.isNaN(t)) continue;
-
       if (t >= exactStartMs && t <= exactEndMs) {
         exactTotal += 1;
       }
-
-      const lbl = findBucketLabel(t);
-      if (lbl) {
-        groupedByBucket[lbl] = (groupedByBucket[lbl] || 0) + 1;
-      }
     }
-
-    return {
-      total: exactTotal,
-      chartData: chartBuckets.map((b) => ({
-        x: b.label,
-        y: groupedByBucket[b.label] || 0,
-      })),
-    };
+    return { total: exactTotal };
   };
 
   const topRaisedTotal = topCampaignRows.reduce(
@@ -507,10 +491,10 @@ const fetchDashboardData = async (dateRange: { start: string; end: string }) => 
 
   return {
     stats: {
-      campaigns: buildCountSeries(campaignRows, "start_date", "created_at"),
-      donations: buildCountSeries(donationRows, "created_at"),
-      donors: buildCountSeries(donorRows, "joined_at", "created_at"),
-      fundraisers: buildCountSeries(fundraiserRows, "joined_at", "created_at"),
+      campaigns: countInPeriod(campaignRows, "start_date", "created_at"),
+      donations: countInPeriod(donationRows, "created_at"),
+      donors: countInPeriod(donorRows, "joined_at", "created_at"),
+      fundraisers: countInPeriod(fundraiserRows, "joined_at", "created_at"),
     },
     topCampaigns: topCampaignRows,
     topCampaignsTotals: {
@@ -586,10 +570,10 @@ export default function AdminDashboardOverview() {
 
   const dashboardData = data || {
     stats: {
-      campaigns: { total: 0, chartData: [] },
-      donations: { total: 0, chartData: [] },
-      donors: { total: 0, chartData: [] },
-      fundraisers: { total: 0, chartData: [] },
+      campaigns: { total: 0 },
+      donations: { total: 0 },
+      donors: { total: 0 },
+      fundraisers: { total: 0 },
     },
     topCampaigns: [],
     topCampaignsTotals: { count: 0, totalRaised: 0 },
@@ -617,6 +601,85 @@ export default function AdminDashboardOverview() {
     revenueUpdatesChart,
   } = dashboardData;
   const loading = isLoading;
+
+  const summaryCards = [
+    {
+      label: "Campaigns",
+      total: stats.campaigns.total,
+      icon: "solar:flag-2-line-duotone",
+      badgeClass: "bg-lightprimary dark:bg-darkprimary text-primary",
+    },
+    {
+      label: "Donations",
+      total: stats.donations.total,
+      icon: "solar:hand-money-line-duotone",
+      badgeClass: "bg-lightwarning dark:bg-darkwarning text-warning",
+    },
+    {
+      label: "Donors",
+      total: stats.donors.total,
+      icon: "solar:users-group-rounded-line-duotone",
+      badgeClass: "bg-lightsuccess dark:bg-darksuccess text-success",
+    },
+    {
+      label: "Fundraisers",
+      total: stats.fundraisers.total,
+      icon: "solar:user-heart-rounded-line-duotone",
+      badgeClass: "bg-lightinfo dark:bg-darkinfo text-info",
+    },
+  ];
+
+  const activeChartCategories =
+    activeTab === "Revenue"
+      ? revenueChart.categories
+      : overallDonationsChart.categories;
+  const activeChartSeriesData =
+    activeTab === "Revenue" ? revenueChart.data : overallDonationsChart.data;
+  const activeChartSeriesName =
+    activeTab === "Revenue" ? "Revenue" : "Donations";
+
+  // RoleAnalytics chart layout & options (existing data preserved)
+  const mainChartOptions: any = {
+    chart: {
+      toolbar: { show: false },
+      fontFamily: "inherit",
+      zoom: { enabled: false },
+    },
+    stroke: { curve: "smooth", width: 3 },
+    dataLabels: { enabled: false },
+    grid: { borderColor: "rgba(120,130,140,.18)" },
+    xaxis: {
+      categories: activeChartCategories,
+      axisBorder: { show: false },
+      axisTicks: { show: false },
+      labels: { style: { colors: "#7c8798" } },
+    },
+    yaxis: {
+      min: 0,
+      labels: {
+        formatter: (v: number) =>
+          `$${Number(v ?? 0).toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`,
+        style: { colors: "#7c8798" },
+      },
+    },
+    tooltip: {
+      y: {
+        formatter: (v: number) =>
+          `$${Number(v ?? 0).toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`,
+      },
+    },
+    colors: ["#2f915c"],
+    fill: {
+      type: "gradient",
+      gradient: { opacityFrom: 0.18, opacityTo: 0.02 },
+    },
+  };
 
   return (
     <div className="space-y-7 bg-[#f1f2f5] dark:bg-[#121621] min-h-screen pb-10">
@@ -727,236 +790,60 @@ export default function AdminDashboardOverview() {
         </div>
       )}
 
-      {/* Stats Grid */}
+      {/* Stats Grid (No sparkline charts; unified light & dark surface colors) */}
       <div className="grid grid-cols-12 gap-6">
-        {/* 1. Campaigns */}
-        <div className="col-span-12 sm:col-span-6 xl:col-span-3">
-          <CardBox className="p-0 overflow-hidden h-full flex flex-col justify-between border-0 shadow-sm rounded-2xl bg-white dark:bg-dark">
-            <div className="flex justify-between p-6 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
-                  Campaigns
-                </p>
-                <h5 className="text-3xl font-bold text-gray-900 dark:text-white tracking-tight">
-                  {loading ? "…" : stats.campaigns.total.toLocaleString()}
-                </h5>
+        {summaryCards.map((card) => (
+          <div key={card.label} className="col-span-12 sm:col-span-6 xl:col-span-3">
+            <CardBox className="p-6 h-full border-0 shadow-sm rounded-2xl bg-white dark:bg-dark">
+              <div className="flex justify-between items-start gap-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
+                    {card.label}
+                  </p>
+                  <h5 className="text-3xl font-bold tabular-nums text-gray-900 dark:text-white tracking-tight">
+                    {loading ? "…" : card.total.toLocaleString()}
+                  </h5>
+                </div>
+                <span
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${card.badgeClass}`}
+                >
+                  <Icon icon={card.icon} height={24} />
+                </span>
               </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-lightprimary dark:bg-darkprimary text-primary">
-                <Icon icon="solar:flag-2-line-duotone" height={24} />
-              </span>
-            </div>
-            {!loading && (
-              <div className="mt-auto">
-                <Chart
-                  options={{
-                    chart: {
-                      type: "area",
-                      fontFamily: `inherit`,
-                      sparkline: { enabled: true },
-                    },
-                    colors: ["var(--color-primary)"],
-                    stroke: { curve: "smooth", width: 2 },
-                    fill: {
-                      type: "gradient",
-                      gradient: {
-                        shadeIntensity: 1,
-                        opacityFrom: 0.3,
-                        opacityTo: 0.05,
-                        stops: [0, 100],
-                      },
-                    },
-                    tooltip: {
-                      theme: "dark",
-                      x: { show: true },
-                      y: { title: { formatter: () => "Campaigns:" } },
-                    },
-                  }}
-                  series={[{ name: "Campaigns", data: stats.campaigns.chartData }]}
-                  type="area"
-                  height="80px"
-                  width="100%"
-                />
-              </div>
-            )}
-          </CardBox>
-        </div>
-
-        {/* 2. Donations */}
-        <div className="col-span-12 sm:col-span-6 xl:col-span-3">
-          <CardBox className="p-0 overflow-hidden h-full flex flex-col justify-between border-0 shadow-sm rounded-2xl bg-[#0b1b2c] dark:bg-[#0b1b2c]">
-            <div className="flex justify-between p-6 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-300 mb-2">
-                  Donations
-                </p>
-                <h5 className="text-3xl font-bold text-white tracking-tight">
-                  {loading ? "…" : stats.donations.total.toLocaleString()}
-                </h5>
-              </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#13deb9]/20 text-[#13deb9]">
-                <Icon icon="solar:hand-money-line-duotone" height={24} />
-              </span>
-            </div>
-            {!loading && (
-              <div className="mt-auto">
-                <Chart
-                  options={{
-                    chart: {
-                      type: "area",
-                      fontFamily: `inherit`,
-                      sparkline: { enabled: true },
-                    },
-                    colors: ["#13deb9"],
-                    stroke: { curve: "smooth", width: 2 },
-                    fill: {
-                      type: "gradient",
-                      gradient: {
-                        shadeIntensity: 1,
-                        opacityFrom: 0.4,
-                        opacityTo: 0.0,
-                        stops: [0, 100],
-                      },
-                    },
-                    tooltip: {
-                      theme: "light",
-                      x: { show: true },
-                      y: { title: { formatter: () => "Donations:" } },
-                    },
-                  }}
-                  series={[{ name: "Donations", data: stats.donations.chartData }]}
-                  type="area"
-                  height="80px"
-                  width="100%"
-                />
-              </div>
-            )}
-          </CardBox>
-        </div>
-
-        {/* 3. Donors */}
-        <div className="col-span-12 sm:col-span-6 xl:col-span-3">
-          <CardBox className="p-0 overflow-hidden h-full flex flex-col justify-between border-0 shadow-sm rounded-2xl bg-white dark:bg-dark">
-            <div className="flex justify-between p-6 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
-                  Donors
-                </p>
-                <h5 className="text-3xl font-bold text-gray-900 dark:text-white tracking-tight">
-                  {loading ? "…" : stats.donors.total.toLocaleString()}
-                </h5>
-              </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-lightsuccess dark:bg-darksuccess text-success">
-                <Icon icon="solar:users-group-rounded-line-duotone" height={24} />
-              </span>
-            </div>
-            {!loading && (
-              <div className="mt-auto px-4 pb-2">
-                <Chart
-                  options={{
-                    chart: {
-                      type: "bar",
-                      fontFamily: `inherit`,
-                      sparkline: { enabled: true },
-                    },
-                    colors: ["var(--color-success)"],
-                    plotOptions: { bar: { borderRadius: 3, columnWidth: "50%" } },
-                    tooltip: {
-                      theme: "dark",
-                      x: { show: true },
-                      y: { title: { formatter: () => "Donors:" } },
-                    },
-                  }}
-                  series={[{ name: "Donors", data: stats.donors.chartData }]}
-                  type="bar"
-                  height="70px"
-                  width="100%"
-                />
-              </div>
-            )}
-          </CardBox>
-        </div>
-
-        {/* 4. Fundraisers */}
-        <div className="col-span-12 sm:col-span-6 xl:col-span-3">
-          <CardBox className="p-0 overflow-hidden h-full flex flex-col justify-between border-0 shadow-sm rounded-2xl bg-white dark:bg-dark">
-            <div className="flex justify-between p-6 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
-                  Fundraisers
-                </p>
-                <h5 className="text-3xl font-bold text-gray-900 dark:text-white tracking-tight">
-                  {loading ? "…" : stats.fundraisers.total.toLocaleString()}
-                </h5>
-              </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-lightinfo dark:bg-darkinfo text-info">
-                <Icon icon="solar:user-heart-rounded-line-duotone" height={24} />
-              </span>
-            </div>
-            {!loading && (
-              <div className="mt-auto">
-                <Chart
-                  options={{
-                    chart: {
-                      type: "area",
-                      fontFamily: `inherit`,
-                      sparkline: { enabled: true },
-                    },
-                    colors: ["var(--color-info)"],
-                    stroke: { curve: "smooth", width: 2 },
-                    fill: {
-                      type: "gradient",
-                      gradient: {
-                        shadeIntensity: 1,
-                        opacityFrom: 0.3,
-                        opacityTo: 0.05,
-                        stops: [0, 100],
-                      },
-                    },
-                    tooltip: {
-                      theme: "dark",
-                      x: { show: true },
-                      y: { title: { formatter: () => "Fundraisers:" } },
-                    },
-                  }}
-                  series={[{ name: "Fundraisers", data: stats.fundraisers.chartData }]}
-                  type="area"
-                  height="80px"
-                  width="100%"
-                />
-              </div>
-            )}
-          </CardBox>
-        </div>
+            </CardBox>
+          </div>
+        ))}
       </div>
 
-      {/* Main Chart Switcher Panel */}
+      {/* Main Chart Panel (RoleAnalytics chart layout, existing data preserved) */}
       <CardBox className="border-0 shadow-sm rounded-2xl p-7 mt-6">
-        <div className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h4 className="text-xl font-bold text-gray-900 dark:text-white">
+            <h5 className="card-title">
               {activeTab === "Revenue" ? "Revenue Overview" : "Donations Overview"}
-            </h4>
-            <h3 className="text-3xl font-bold text-gray-900 dark:text-white mt-1 tracking-tight">
-              $
-              {activeTab === "Revenue"
-                ? revenueChart.total.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })
-                : overallDonationsChart.total.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-            </h3>
-            <span className="text-sm text-gray-500 mt-1">
-              {activeTab === "Revenue"
-                ? "Total platform revenue and tips in period"
-                : "Total gross donations processed in period"}
-            </span>
+            </h5>
+            <div className="mt-1 flex flex-wrap items-baseline gap-3">
+              <h3 className="text-3xl font-bold tabular-nums text-gray-900 dark:text-white tracking-tight">
+                $
+                {(activeTab === "Revenue"
+                  ? revenueChart.total
+                  : overallDonationsChart.total
+                ).toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}
+              </h3>
+              <span className="text-sm text-darklink">
+                {activeTab === "Revenue"
+                  ? "Total platform revenue and tips in period"
+                  : "Total gross donations processed in period"}
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap bg-muted dark:bg-dark p-1 rounded-full border border-gray-100 dark:border-gray-800">
             <button
+              type="button"
               onClick={() => setActiveTab("Revenue")}
               className={`py-2 px-4 rounded-full min-w-[120px] transition-colors text-xs font-semibold text-center ${
                 activeTab === "Revenue"
@@ -967,6 +854,7 @@ export default function AdminDashboardOverview() {
               Revenue
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab("Donations")}
               className={`py-2 px-4 rounded-full min-w-[120px] transition-colors text-xs font-semibold text-center ${
                 activeTab === "Donations"
@@ -979,91 +867,25 @@ export default function AdminDashboardOverview() {
           </div>
         </div>
 
-        {!loading && (
-          <div className="-ml-3">
-            {activeTab === "Revenue" ? (
-              <Chart
-                options={{
-                  chart: {
-                    fontFamily: `inherit`,
-                    foreColor: "#9ca3af",
-                    toolbar: { show: false },
-                  },
-                  stroke: { width: 4, curve: "smooth" },
-                  xaxis: {
-                    type: "category",
-                    categories: revenueChart.categories,
-                    axisBorder: { show: false },
-                    axisTicks: { show: false },
-                  },
-                  fill: {
-                    type: "gradient",
-                    gradient: {
-                      shade: "light",
-                      type: "vertical",
-                      opacityFrom: 0.4,
-                      opacityTo: 0.05,
-                      stops: [0, 100],
-                    },
-                  },
-                  colors: ["#01A14B"],
-                  markers: { size: 5, strokeColors: "#fff", strokeWidth: 2, hover: { size: 7 } },
-                  yaxis: { min: 0, labels: { formatter: (value) => `$${value}` } },
-                  grid: {
-                    borderColor: "#f3f4f6",
-                    strokeDashArray: 4,
-                    yaxis: { lines: { show: true } },
-                  },
-                  tooltip: { theme: "light", y: { formatter: (val) => `$${val}` } },
-                }}
-                series={[{ name: "Revenue", data: revenueChart.data }]}
-                type="area"
-                height="320px"
-                width="100%"
-              />
-            ) : (
-              <Chart
-                options={{
-                  chart: {
-                    fontFamily: `inherit`,
-                    foreColor: "#9ca3af",
-                    toolbar: { show: false },
-                  },
-                  stroke: { width: 4, curve: "smooth" },
-                  xaxis: {
-                    type: "category",
-                    categories: overallDonationsChart.categories,
-                    axisBorder: { show: false },
-                    axisTicks: { show: false },
-                  },
-                  fill: {
-                    type: "gradient",
-                    gradient: {
-                      shade: "light",
-                      type: "vertical",
-                      opacityFrom: 0.4,
-                      opacityTo: 0.05,
-                      stops: [0, 100],
-                    },
-                  },
-                  colors: ["#13deb9"],
-                  markers: { size: 5, strokeColors: "#fff", strokeWidth: 2, hover: { size: 7 } },
-                  yaxis: { min: 0, labels: { formatter: (value) => `$${value}` } },
-                  grid: {
-                    borderColor: "#f3f4f6",
-                    strokeDashArray: 4,
-                    yaxis: { lines: { show: true } },
-                  },
-                  tooltip: { theme: "light", y: { formatter: (val) => `$${val}` } },
-                }}
-                series={[{ name: "Donations", data: overallDonationsChart.data }]}
-                type="area"
-                height="320px"
-                width="100%"
-              />
-            )}
-          </div>
-        )}
+        <div className="mt-4 min-h-[330px]">
+          {loading ? (
+            <div className="flex h-[330px] items-center justify-center text-sm text-darklink">
+              Loading {activeTab.toLowerCase()}…
+            </div>
+          ) : (
+            <Chart
+              options={mainChartOptions}
+              series={[
+                {
+                  name: activeChartSeriesName,
+                  data: activeChartSeriesData.map((x) => Number(x)),
+                },
+              ]}
+              type="area"
+              height={330}
+            />
+          )}
+        </div>
       </CardBox>
 
       {/* Gateway & Revenue Updates Grid */}
