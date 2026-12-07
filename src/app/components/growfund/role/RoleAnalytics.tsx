@@ -55,7 +55,7 @@ interface IntervalBucket {
 interface BreakdownItem {
   date: string;
   donors: number;
-  totalDonation: number;
+  totalDonationMicro5: number;
   netDonationMicro5: number;
 }
 
@@ -461,14 +461,14 @@ function donationAmount(r: any): number {
 }
 
 /**
- * Computes exact 5-decimal net amount (`amount - gateway_fee - platform_fee`)
- * directly from minor-unit fees whenever fee columns exist so 2-decimal `net_amount`
- * fields from legacy endpoints never round away fractional cent fees.
+ * Computes exact 5-decimal net amount (`total donation - processing fees`),
+ * where processing fees = `gateway_fee + platform_fee` in minor units.
  */
 function donationNetMicro5(r: any): number {
   const hasFeeFields =
     (r?.gateway_fee !== undefined && r?.gateway_fee !== null) ||
     (r?.processing_fee !== undefined && r?.processing_fee !== null) ||
+    (r?.payment_gateway_fee !== undefined && r?.payment_gateway_fee !== null) ||
     (r?.platform_fee !== undefined && r?.platform_fee !== null);
 
   if (hasFeeFields) {
@@ -481,7 +481,7 @@ function donationNetMicro5(r: any): number {
         : r?.processing_fee ?? r?.payment_gateway_fee ?? 0;
     const gatewayMicro5 = centsToMicro5(gatewayRaw);
     const platformMicro5 = centsToMicro5(r?.platform_fee ?? 0);
-    return Math.max(0, grossMicro5 - gatewayMicro5 - platformMicro5);
+    return Math.max(0, grossMicro5 - (gatewayMicro5 + platformMicro5));
   }
 
   const direct = first(
@@ -553,7 +553,8 @@ function donationDate(r: any): Date | null {
 
 function campaignId(r: any): number {
   const parsedCamp = parseJsonObj(r?.campaign);
-  const raw = r?.campaign_id ?? parsedCamp?.id ?? r?.campaign?.id ?? r?.fund_id ?? 0;
+  const raw =
+    r?.campaign_id ?? parsedCamp?.id ?? r?.campaign?.id ?? r?.fund_id ?? 0;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
@@ -632,7 +633,7 @@ function extractRawDonorEmail(r: any): string {
 /**
  * Role-aware donor name resolution:
  * - Fundraiser mode: returns `"Anonymous"` whenever `is_anonymous` is true.
- * - Admin mode: ALWAYS reveals `first_name` + `last_name` from `r.donor` (even if `is_anonymous` is true).
+ * - Admin mode: reveals `first_name` + `last_name` from `r.donor` even when `is_anonymous` is true.
  */
 function resolveDonorName(r: any, isAdmin: boolean): string {
   if (!isAdmin && isAnonymousFlag(r)) {
@@ -720,7 +721,8 @@ function resolveDonorKey(
 
   const directId = extractDonorId(r);
   const email = extractRawDonorEmail(r);
-  const resolvedId = directId > 0 ? directId : email ? emailToId.get(email) ?? 0 : 0;
+  const resolvedId =
+    directId > 0 ? directId : email ? emailToId.get(email) ?? 0 : 0;
 
   if (resolvedId > 0) {
     return "id:" + String(resolvedId);
@@ -986,7 +988,6 @@ async function fetchFundraiserAnalyticsBundle(
   const token = localStorage.getItem("access_token") || "";
   const headers = { Authorization: "Bearer " + token };
 
-  // Never filter `/api/dashboard/campaigns` by donation dates so older campaigns remain included
   const [dr, cr] = await Promise.all([
     fetch("/api/dashboard/fundraiser-donations", {
       headers,
@@ -1072,7 +1073,7 @@ async function fetchAdminAnalyticsBundle(
     // Fall through to secondary D1 / WordPress fallback
   }
 
-  // 2. Secondary Path: `dashboard-overview` (when updated with campaign_id + donor) + full campaigns list
+  // 2. Secondary Path: `dashboard-overview` + full campaigns list
   const campFirstPromise = fetchPaginatedEndpoint(
     "/api/admin/growfund/campaigns?status=all",
     headers,
@@ -1214,7 +1215,6 @@ export default function RoleAnalytics() {
     };
   }, [range, startDate, endDate]);
 
-  // Compute padded fetch window so short presets (e.g. Today / Last 7 days) populate context chart points
   const fetchWindow = useMemo(() => {
     if (activeRange.mode === "all" || !activeRange.start || !activeRange.end) {
       return { fetchStart: "", fetchEnd: "" };
@@ -1231,7 +1231,6 @@ export default function RoleAnalytics() {
     };
   }, [activeRange.mode, activeRange.start, activeRange.end]);
 
-  // Fundraiser fetches once and filters client-side in 0ms; Admin fetches lean D1 batch per window
   const swrKey = useMemo(() => {
     if (role === "fundraiser") {
       return ["role_analytics_fundraiser", currentUserId] as const;
@@ -1296,7 +1295,6 @@ export default function RoleAnalytics() {
   const isFundraiser = role === "fundraiser";
   const isAdmin = role === "admin";
 
-  // Lookup map of all non-trashed campaigns by ID (includes campaigns started in any year)
   const campaignLookup = useMemo(() => {
     const map = new Map<number, { title: string; goal: number }>();
     for (let i = 0; i < campaigns.length; i += 1) {
@@ -1322,7 +1320,6 @@ export default function RoleAnalytics() {
     [allPaidDonations, isAdmin]
   );
 
-  // Paid donations strictly within the selected date bounds
   const successful = useMemo(() => {
     const { startMs, endMs } = resolveRangeBounds(
       activeRange.mode,
@@ -1443,7 +1440,7 @@ export default function RoleAnalytics() {
     [allPaidDonations, chartBuckets, isFundraiser, isAdmin, emailToId]
   );
 
-  // 3. Revenue Breakdown Table
+  // 3. Revenue Breakdown Table (Total Donations vs. Net Donations = Total - (gateway_fee + platform_fee))
   const revenueBreakdown: BreakdownItem[] = useMemo(() => {
     if (breakdownBuckets.length === 0) return [];
 
@@ -1466,21 +1463,19 @@ export default function RoleAnalytics() {
 
       const current = groups[idx];
       current.donors.add(resolveDonorKey(donation, dIdx, isAdmin, emailToId));
-      current.totalMicro5 += isFundraiser
-        ? donationNetMicro5(donation)
-        : donationAmountMicro5(donation);
+      current.totalMicro5 += donationAmountMicro5(donation);
       current.netMicro5 += donationNetMicro5(donation);
     }
 
     return [...groups].reverse().map((row) => ({
       date: row.date,
       donors: row.donors.size,
-      totalDonation: micro5ToNumber(row.totalMicro5),
+      totalDonationMicro5: row.totalMicro5,
       netDonationMicro5: row.netMicro5,
     }));
-  }, [successful, breakdownBuckets, isFundraiser, isAdmin, emailToId]);
+  }, [successful, breakdownBuckets, isAdmin, emailToId]);
 
-  // 4. Top Campaigns (Only campaigns with >= 1 paid donation in the selected period)
+  // 4. Top Campaigns
   const topCampaigns = useMemo(() => {
     const map = new Map<
       number,
@@ -1545,7 +1540,7 @@ export default function RoleAnalytics() {
       }));
   }, [successful, campaignLookup, isFundraiser, isAdmin, emailToId]);
 
-  // 5. Top Donors (Admin sees real donor names even if anonymous; Fundraiser sees "Anonymous")
+  // 5. Top Donors
   const topDonors = useMemo(() => {
     const map = new Map<
       string,
@@ -1602,7 +1597,7 @@ export default function RoleAnalytics() {
       }));
   }, [successful, isFundraiser, isAdmin, emailToId]);
 
-  // 6. Recent Donations (Latest 6 in selected period)
+  // 6. Recent Donations
   const recent = useMemo(
     () =>
       [...successful]
@@ -2011,11 +2006,13 @@ export default function RoleAnalytics() {
       <CardBox>
         <div className="flex items-center gap-2">
           <h5 className="card-title">Revenue Breakdown</h5>
-          <Icon
-            icon="solar:info-circle-line-duotone"
-            height={18}
-            className="text-darklink"
-          />
+          <span title="Net Donations = Total Donations - Processing Fees (Gateway Fee + Platform Fee)">
+            <Icon
+              icon="solar:info-circle-line-duotone"
+              height={18}
+              className="text-darklink"
+            />
+          </span>
         </div>
 
         <div className="mt-6 overflow-x-auto">
@@ -2025,10 +2022,10 @@ export default function RoleAnalytics() {
                 <th className="px-3 py-4 font-medium text-darklink">Date</th>
                 <th className="px-3 py-4 font-medium text-darklink">Donors</th>
                 <th className="px-3 py-4 font-medium text-darklink">
-                  {isFundraiser ? "Net Donation" : "Total Donation"}
+                  Total Donations
                 </th>
                 <th className="px-3 py-4 font-medium text-darklink">
-                  Net Donation
+                  Net Donations
                 </th>
               </tr>
             </thead>
@@ -2065,9 +2062,7 @@ export default function RoleAnalytics() {
                       {row.donors.toLocaleString()}
                     </td>
                     <td className="px-3 py-5 tabular-nums">
-                      {isFundraiser
-                        ? formatMicro5Money(row.netDonationMicro5)
-                        : formatMoney(row.totalDonation)}
+                      {formatMoney(micro5ToNumber(row.totalDonationMicro5))}
                     </td>
                     <td className="px-3 py-5 tabular-nums">
                       {formatMicro5Money(row.netDonationMicro5)}
