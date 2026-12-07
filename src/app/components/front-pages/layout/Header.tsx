@@ -3,6 +3,7 @@ import React, { useState, useEffect } from "react";
 import { Icon } from "@iconify/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTheme } from "@teispace/next-themes";
 import { Button } from "@/components/ui/button";
 
 import FullLogo from "@/app/(DashboardLayout)/layout/shared/logo/FullLogo";
@@ -10,6 +11,56 @@ import FullLogo from "@/app/(DashboardLayout)/layout/shared/logo/FullLogo";
 import MobileMenu from "./MobileMenu";
 import { useHiilboxAuth } from "@/hooks/useHiilboxAuth";
 
+const ThemeSwitcher = () => {
+  const { resolvedTheme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const isDark = mounted && resolvedTheme === "dark";
+
+  return (
+    <button
+      type="button"
+      disabled={!mounted}
+      onClick={() => setTheme(isDark ? "light" : "dark")}
+      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      className="relative z-20 flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-gray-300 bg-white text-gray-900 transition-colors hover:border-[#01A14B] hover:text-[#01A14B] dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:hover:text-[#01A14B]"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {isDark ? (
+          <>
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2" />
+            <path d="M12 20v2" />
+            <path d="m4.93 4.93 1.42 1.42" />
+            <path d="m17.65 17.65 1.42 1.42" />
+            <path d="M2 12h2" />
+            <path d="M20 12h2" />
+            <path d="m6.35 17.65-1.42 1.42" />
+            <path d="m19.07 4.93-1.42 1.42" />
+          </>
+        ) : (
+          <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472 7 7 0 0 0 9.473 9.472Z" />
+        )}
+      </svg>
+    </button>
+  );
+};
 const FrontHeader = () => {
   const [isSticky, setIsSticky] = useState(false);
   const router = useRouter();
@@ -54,7 +105,26 @@ const handleSearch = (event: React.FormEvent<HTMLFormElement>) => {
             : "bg-lightgray dark:bg-darkgray lg:py-9 py-5"
         }`}
       >
-      <div className="container-1218 mx-auto relative flex items-center justify-between gap-4">
+<div className="container-1218 mx-auto relative flex items-center justify-between gap-4">
+
+  {/* MOBILE SEARCH */}
+  <Link
+    href="/campaigns"
+    aria-label="Search campaigns"
+    title="Search campaigns"
+    className="
+      inline-flex h-10 w-10 shrink-0
+      items-center justify-center rounded-full
+      text-dark dark:text-white
+      hover:bg-gray-200 dark:hover:bg-white/10
+      transition-colors xl:hidden
+    "
+  >
+    <Icon
+      icon="tabler:search"
+      className="text-2xl"
+    />
+  </Link>
 
   {/* LEFT NAVIGATION */}
   <div className="hidden xl:flex items-center gap-8">
@@ -196,13 +266,14 @@ const handleSearch = (event: React.FormEvent<HTMLFormElement>) => {
 
   </div>
 
-  {/* CENTERED LOGO */}
-  <div className="absolute left-1/2 -translate-x-1/2">
-    <FullLogo />
-  </div>
+{/* CENTERED LOGO */}
+<div className="absolute left-1/2 z-0 -translate-x-1/2">
+  <FullLogo />
+</div>
 
-  {/* RIGHT NAVIGATION */}
-  <div className="ml-auto hidden xl:flex items-center gap-3">
+{/* RIGHT NAVIGATION */}
+<div className="relative z-10 ml-auto hidden xl:flex items-center gap-3">
+  <ThemeSwitcher />
     <Button
       asChild
       className="bg-transparent font-bold border border-1 border-dark dark:border-white text-dark dark:text-white hover:text-white hover:bg-[#018d42] hover:border-[#018d42] transition-colors"
@@ -234,10 +305,11 @@ const handleSearch = (event: React.FormEvent<HTMLFormElement>) => {
     )}
   </div>
 
-  {/* MOBILE MENU */}
-  <div className="ml-auto xl:hidden">
-    <MobileMenu />
-  </div>
+{/* MOBILE MENU */}
+<div className="relative z-10 ml-auto flex shrink-0 items-center gap-2 xl:hidden">
+  <ThemeSwitcher />
+  <MobileMenu />
+</div>
 
 </div>
       </header>
