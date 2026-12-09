@@ -88,23 +88,93 @@ export async function getCheckoutGateways(): Promise<CheckoutGateway[]> {
     .filter((gateway) => gateway.id && gateway.enabled !== false);
 }
 
-export async function processCheckout(input: CheckoutInput): Promise<CheckoutResult> {
-  // Order creation stays with WooCommerce's official wc/v3/orders endpoint.
+export async function processCheckout(
+  input: CheckoutInput
+): Promise<CheckoutResult> {
+
+  // Create the WooCommerce order.
   const orderResponse = await fetch("/api/checkout/order", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(input),
   });
-  const order = await json<{ id: number; order_key: string }>(orderResponse);
 
-  // Shalo/Sifalo card payments use WooCommerce's order-pay page, where the
-  // installed gateway plugin securely initiates a fresh hosted checkout session.
-  // Do not reuse an existing Sifalo token or mark this order as paid.
-  if (/shalo|sifalo|card_pay/i.test(input.payment_method)) {
-    if (!order.order_key || !Number.isSafeInteger(order.id)) {
-      throw new Error("WooCommerce did not return a valid order payment reference.");
+  const order = await json<{
+    id: number;
+    order_key: string;
+  }>(orderResponse);
+
+  if (!order.order_key || !Number.isSafeInteger(order.id)) {
+    throw new Error(
+      "WooCommerce did not return a valid order payment reference."
+    );
+  }
+
+  const isCardPayment = input.payment_method === "card_pay";
+
+  // Invoke the existing WooCommerce payment gateway.
+  const paymentResponse = await fetch("/api/checkout/pay", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      order_id: order.id,
+      order_key: order.order_key,
+      account: isCardPayment
+        ? ""
+        : input.wallet_number?.trim() || input.phone.trim(),
+    }),
+  });
+
+  const payment = await json<
+    CheckoutResult & {
+      result?: string;
+      message?: string;
     }
+  >(paymentResponse);
+
+  if (
+    payment.success !== true ||
+    (payment.result && payment.result !== "success")
+  ) {
+    throw new Error(
+      payment.message || "Payment could not be initiated."
+    );
+  }
+
+  // Support both backend redirect field names.
+  const redirect =
+    payment.redirect || payment.redirect_url || null;
+
+  // Mastercard must redirect to Sifalo's hosted payment page.
+  if (isCardPayment) {
+    if (!redirect) {
+      throw new Error(
+        "Sifalo Pay did not return a card payment URL."
+      );
+    }
+
+    const paymentUrl = new URL(redirect);
+
+    if (
+      paymentUrl.protocol !== "https:" ||
+      !["pay.sifalo.com", "pay.sifalo.net"].includes(
+        paymentUrl.hostname
+      ) ||
+      paymentUrl.pathname !== "/checkout/" ||
+      !paymentUrl.searchParams.get("key") ||
+      !paymentUrl.searchParams.get("token")
+    ) {
+      throw new Error(
+        "Sifalo Pay returned an invalid payment URL."
+      );
+    }
+
     return {
+      ...payment,
       success: true,
       order_id: order.id,
       order_key: order.order_key,
@@ -114,20 +184,16 @@ export async function processCheckout(input: CheckoutInput): Promise<CheckoutRes
       payment_status: "pending",
       user_id: input.user_id ?? null,
       donation_id: null,
-      redirect: `/api/checkout/card-redirect?order_id=${encodeURIComponent(String(order.id))}&key=${encodeURIComponent(order.order_key)}`,
+      redirect: paymentUrl.toString(),
     };
   }
 
-  
-
-  // Payment is delegated to the registered WooCommerce gateway. Next.js never calls Sifalo.
-  const paymentResponse = await fetch("/api/checkout/pay", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ order_id: order.id, account: input.wallet_number?.trim() || input.phone.trim() }),
-  });
-  const payment = await json<CheckoutResult>(paymentResponse);
-  return { ...payment, order_key: order.order_key, redirect: payment.redirect_url ?? null };
+  // Preserve existing wallet and other payment handling.
+  return {
+    ...payment,
+    order_key: order.order_key,
+    redirect,
+  };
 }
 export async function getRecentDonations(): Promise<Donation[]> {
   const api = (

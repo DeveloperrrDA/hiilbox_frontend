@@ -78,7 +78,36 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ message: "Donation must exceed the tip and processing fees." }, { status: 400 });
     }
 
-    const donationProductId = Number(process.env.GROWFUND_DONATION_PRODUCT_ID || 661);
+    // Convert USD accounting allocations back to the original order currency.
+const orderRate = originalCurrency === "USD"
+  ? 1
+  : selectedCurrency.rate;
+
+const orderTotalCents = cents(originalTotal);
+const orderTipCents = cents(originalTip);
+
+const orderGatewayFeeCents = Math.round(
+  gatewayFeeCents * orderRate
+);
+
+const orderPlatformFeeCents = Math.round(
+  platformFeeCents * orderRate
+);
+
+const orderNetCents =
+  orderTotalCents -
+  orderTipCents -
+  orderGatewayFeeCents -
+  orderPlatformFeeCents;
+
+if (orderNetCents < 1) {
+  return NextResponse.json(
+    { message: "Invalid original currency donation amount." },
+    { status: 400 }
+  );
+}
+
+const donationProductId = Number(process.env.GROWFUND_DONATION_PRODUCT_ID || 661);
     const tipProductId = Number(process.env.GROWFUND_TIP_PRODUCT_ID || 0);
     if (!Number.isSafeInteger(donationProductId) || donationProductId <= 0) {
       return NextResponse.json({ message: "Donation product is not configured." }, { status: 503 });
@@ -90,38 +119,52 @@ export async function POST(request: NextRequest) {
       {
         product_id: donationProductId,
         quantity: 1,
-        subtotal: money(netCents),
-        total: money(netCents),
+        subtotal: money(orderNetCents),
+total: money(orderNetCents),
         meta_data: [{ key: "_is_gfcm_donation_product", value: "yes" }],
       },
     ];
     const fee_lines: Array<Record<string, unknown>> = [];
 
-    if (tipCents > 0) {
-      if (tipProductId > 0) {
-        line_items.push({
-          product_id: tipProductId,
-          quantity: 1,
-          subtotal: money(tipCents),
-          total: money(tipCents),
-        });
-      } else {
-        fee_lines.push({ name: "HiilBox Tip (included)", total: money(tipCents), tax_status: "none" });
-      }
-    }
-    if (gatewayFeeCents > 0) {
-      fee_lines.push({ name: "Payment Processing Fee (included)", total: money(gatewayFeeCents), tax_status: "none" });
-    }
-    if (platformFeeCents > 0) {
-      fee_lines.push({ name: "Platform Fee (included)", total: money(platformFeeCents), tax_status: "none" });
-    }
+if (orderTipCents > 0) {
+  if (tipProductId > 0) {
+    line_items.push({
+      product_id: tipProductId,
+      quantity: 1,
+      subtotal: money(orderTipCents),
+      total: money(orderTipCents),
+    });
+  } else {
+    fee_lines.push({
+      name: "HiilBox Tip (included)",
+      total: money(orderTipCents),
+      tax_status: "none",
+    });
+  }
+}
+
+if (orderGatewayFeeCents > 0) {
+  fee_lines.push({
+    name: "Payment Processing Fee (included)",
+    total: money(orderGatewayFeeCents),
+    tax_status: "none",
+  });
+}
+
+if (orderPlatformFeeCents > 0) {
+  fee_lines.push({
+    name: "Platform Fee (included)",
+    total: money(orderPlatformFeeCents),
+    tax_status: "none",
+  });
+}
 
     const payload = {
       customer_id: Number(body.user_id || 0),
       payment_method: paymentMethod,
       set_paid: false,
       ...( ["bacs", "cod"].includes(paymentMethod) ? { status: "on-hold" } : {} ),
-      currency: "USD",
+     currency: originalCurrency,
       billing: {
         first_name: String(body.first_name || ""),
         last_name: String(body.last_name || ""),
@@ -175,12 +218,18 @@ export async function POST(request: NextRequest) {
     // Prevent charging an unexpected amount if WooCommerce adds taxes, gateway surcharges,
     // or another plugin changes the order total. This order may still need cleanup.
     const actualTotalCents = cents(Number(data?.total));
-    if (!Number.isFinite(actualTotalCents) || actualTotalCents !== totalCents) {
+   if (
+  !Number.isFinite(actualTotalCents) ||
+  actualTotalCents !== orderTotalCents ||
+  String(data?.currency || "").toUpperCase() !== originalCurrency
+) {
       return NextResponse.json(
         {
           message: "Order total does not match the donor-approved amount. Payment was not started.",
           order_id: data?.id ?? null,
-          expected_total: money(totalCents),
+          expected_total: money(orderTotalCents),
+expected_currency: originalCurrency,
+actual_currency: data?.currency ?? null,
           actual_total: data?.total ?? null,
         },
         { status: 409 }
