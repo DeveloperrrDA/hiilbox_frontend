@@ -20,10 +20,31 @@ interface CardPaymentResponse {
 
 export const dynamic = "force-dynamic";
 
+
 export async function GET(request: NextRequest) {
+
+  // Temporary Cloudflare environment diagnostic.
+  if (request.nextUrl.searchParams.get("diagnostic") === "1") {
+    return NextResponse.json(
+      {
+        secretConfigured: Boolean(
+          process.env.HIILBOX_CHECKOUT_SECRET?.trim()
+        ),
+        directCardEnabled:
+          process.env.HIILBOX_DIRECT_CARD_PAYMENT === "true",
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  }
+
   const id = Number(
     request.nextUrl.searchParams.get("order_id")
   );
+
 
   const key =
     request.nextUrl.searchParams.get("key") ?? "";
