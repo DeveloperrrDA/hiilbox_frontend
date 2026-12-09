@@ -726,7 +726,7 @@ if (!campaign) {
 
   return (
     <ThemeShell>
-    <main className="min-h-screen bg-[#fafafa] font-['Inter',sans-serif]">
+    <main className="min-h-screen bg-[#fafafa] dark:bg-dark font-['Inter',sans-serif] transition-colors">
       <div className="flex-grow w-full max-w-[1218px] mx-auto px-4 md:px-8 py-8 lg:py-10">
         
         <button
@@ -743,19 +743,19 @@ if (!campaign) {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
 
             {/* LEFT (8 cols) */}
-            <div className="lg:col-span-8 bg-white rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] border border-gray-100 p-6 md:p-10 flex flex-col">
+            <div className="lg:col-span-8 bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-10 flex flex-col">
 
               {/* Responsive campaign progress and title */}
               <div className="flex items-center gap-4 sm:gap-6">
                 <div className="relative w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center rounded-full shrink-0">
                   <svg className="absolute inset-0 w-full h-full text-primary" viewBox={`0 0 ${progressSize} ${progressSize}`}>
-                    <path className="text-gray-200" strokeWidth={progressStroke} stroke="currentColor" fill="none" d={`M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831`} />
+                    <path className="text-gray-200 dark:text-gray-700" strokeWidth={progressStroke} stroke="currentColor" fill="none" d={`M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831`} />
                     <path className="text-primary transition-all duration-700 ease-out" strokeDasharray={progressCircumference} strokeDashoffset={progressOffset} strokeWidth={progressStroke} strokeLinecap="round" stroke="currentColor" fill="none" d={`M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831`} />
                   </svg>
-                  <span className="text-xl font-bold text-gray-900">{progress.toFixed(0)}%</span>
+                  <span className="text-xl font-bold text-gray-900 dark:text-white">{progress.toFixed(0)}%</span>
                 </div>
                 <div>
-                  <h1 className="text-2xl md:text-3xl font-extrabold text-gray-900 mb-2 leading-tight">{campaign.title}</h1>
+                  <h1 className="text-2xl md:text-3xl font-extrabold text-gray-900 dark:text-white mb-2 leading-tight">{campaign.title}</h1>
                  <p className="text-sm font-medium text-primary">
   {currency === "SOS" ? "SLSH" : "$"}{" "}
   {(campaign.raised_amount * (currency === "SOS" ? selectedRate : 1))
@@ -763,7 +763,7 @@ if (!campaign) {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })} raised{" "}
-  <span className="text-gray-500 font-normal">
+  <span className="text-gray-500 dark:text-gray-400 font-normal">
     {" "}of {currency === "SOS" ? "SLSH" : "$"}{" "}
     {(campaign.goal * (currency === "SOS" ? selectedRate : 1))
       .toLocaleString("en-US", {
@@ -775,12 +775,12 @@ if (!campaign) {
                 </div>
               </div>
 
-              <hr className="border-gray-100 my-8" />
+              <hr className="border-gray-100 dark:border-gray-800 my-8" />
 
               {/* AMOUNT */}
               <section>
-                <h2 className="text-xl font-bold text-gray-900 mb-1">Enter your donation</h2>
-                <p className="text-sm text-gray-500 mb-6">Choose an amount or enter your own.</p>
+                <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Enter your donation</h2>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Choose an amount or enter your own.</p>
 
                 {campaign.suggestedAmounts.length > 0 && (
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 mb-6">
@@ -795,14 +795,14 @@ if (!campaign) {
                           onClick={() => setAmount(String(convertedValue))}
                           className={`flex flex-col items-center justify-center py-4 rounded-xl transition-all relative group ${
                             selected
-                              ? "border-2 border-primary bg-emerald-50 text-primary"
-                              : "border border-gray-200 bg-white hover:border-primary hover:text-primary"
+                              ? "border-2 border-primary bg-emerald-50 dark:bg-primary/15 text-primary"
+                              : "border border-gray-200 dark:border-gray-700 bg-white dark:bg-dark/60 hover:border-primary dark:hover:border-primary hover:text-primary"
                           } disabled:cursor-not-allowed disabled:opacity-60`}
                         >
-                          <span className={`text-[11px] font-medium ${selected ? "text-primary" : "text-gray-500 group-hover:text-primary"}`}>
+                          <span className={`text-[11px] font-medium ${selected ? "text-primary" : "text-gray-500 dark:text-gray-400 group-hover:text-primary"}`}>
                             {currency === "SOS" ? "SLSH" : currency}
                           </span>
-                          <span className={`font-bold text-lg ${selected ? "text-primary" : "text-gray-900 group-hover:text-primary"}`}>
+                          <span className={`font-bold text-lg ${selected ? "text-primary" : "text-gray-900 dark:text-white group-hover:text-primary"}`}>
                             {convertedValue.toLocaleString("en-US")}
                           </span>
                           {value === campaign.recommendedAmount && (
@@ -816,8 +816,8 @@ if (!campaign) {
                   </div>
                 )}
 
-                <div className="border border-gray-200 rounded-xl flex items-stretch h-24 sm:h-32 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white overflow-hidden">
-                  <div className="flex items-center gap-2 cursor-pointer text-gray-700 font-medium text-lg border-r border-gray-200 px-6">
+                <div className="border border-gray-200 dark:border-gray-700 rounded-xl flex items-stretch h-24 sm:h-32 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white dark:bg-dark/60 overflow-hidden">
+                  <div className="flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-200 font-medium text-lg border-r border-gray-200 dark:border-gray-700 px-6">
                     <Select
   value={currency}
   onValueChange={(nextCurrency) => {
@@ -847,10 +847,10 @@ if (!campaign) {
   }}
   disabled={loading}
 >
-                      <SelectTrigger className="border-0 bg-transparent px-0 text-lg font-medium text-gray-700 shadow-none focus:ring-0">
+                      <SelectTrigger className="border-0 bg-transparent px-0 text-lg font-medium text-gray-700 dark:text-gray-200 shadow-none focus:ring-0">
                         <SelectValue placeholder="Currency" />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent className="dark:bg-darkgray dark:border-gray-700 dark:text-white">
                         <SelectGroup>
                           {currencies.map((item) => (
                             <SelectItem key={item.code} value={item.code} disabled={item.rate <= 0}>{item.code === "SOS" ? "SLSH" : item.code}</SelectItem>
@@ -871,20 +871,20 @@ if (!campaign) {
                     required
                     placeholder="0.00"
                     style={{ fontSize: "clamp(3rem, 8vw, 3.75rem)" }}
-                    className="flex-1 min-w-0 w-full h-full text-right font-bold text-gray-900 outline-none pr-6 pl-4 bg-transparent m-0 border-0 focus:ring-0 leading-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    className="flex-1 min-w-0 w-full h-full text-right font-bold text-gray-900 dark:text-white outline-none pr-6 pl-4 bg-transparent m-0 border-0 focus:ring-0 leading-none placeholder:text-gray-300 dark:placeholder:text-gray-600 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                   />
                 </div>
               </section>
 
-              <hr className="border-gray-100 my-8" />
+              <hr className="border-gray-100 dark:border-gray-800 my-8" />
 
               {/* TIP */}
               <section>
-                <h3 className="font-bold text-gray-900 mb-1">HiilBox tip</h3>
-                <p className="text-sm text-gray-500 mb-6">Suggested 10% of your donation. You can change it or enter 0.</p>
+                <h3 className="font-bold text-gray-900 dark:text-white mb-1">HiilBox tip</h3>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Suggested 10% of your donation. You can change it or enter 0.</p>
                 
-                <div className="flex items-center border border-gray-200 rounded-lg px-4 py-3 sm:py-4 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white overflow-hidden">
-                  <span className="text-gray-700 font-bold text-base mr-4">{currency === "SOS" ? "SLSH" : currency}</span>
+                <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg px-4 py-3 sm:py-4 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white dark:bg-dark/60 overflow-hidden">
+                  <span className="text-gray-700 dark:text-gray-300 font-bold text-base mr-4">{currency === "SOS" ? "SLSH" : currency}</span>
                   <input
                     id="hiilbox_tip"
                     type="number"
@@ -895,21 +895,21 @@ if (!campaign) {
                     onChange={(e) => setManualTip(e.target.value)}
                     disabled={loading}
                     style={{ fontSize: "clamp(1.25rem, 4vw, 1.875rem)" }}
-                    className="flex-1 text-right text-gray-900 font-bold outline-none bg-transparent border-0 focus:ring-0 p-0 m-0 leading-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    className="flex-1 text-right text-gray-900 dark:text-white font-bold outline-none bg-transparent border-0 focus:ring-0 p-0 m-0 leading-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                   />
                 </div>
               </section>
 
-              <hr className="border-gray-100 my-8" />
+              <hr className="border-gray-100 dark:border-gray-800 my-8" />
 
               {/* PERSONAL INFORMATION */}
               <section>
-                <h2 className="text-xl font-bold text-gray-900 mb-1">Your information</h2>
-                <p className="text-sm text-gray-500 mb-6">Enter your information exactly as it appears on your account.</p>
+                <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Your information</h2>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Enter your information exactly as it appears on your account.</p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   <Field className="space-y-1">
-                    <Label htmlFor="first_name" className="block text-sm font-medium text-gray-700">First & Middle Name</Label>
+                    <Label htmlFor="first_name" className="block text-sm font-medium text-gray-700 dark:text-gray-300">First & Middle Name</Label>
                     <Input
                       id="first_name"
                       name="first_name"
@@ -919,12 +919,12 @@ if (!campaign) {
                       disabled={loading}
                       required
                       placeholder="E.g. Hebel Hebel"
-                      className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400"
+                      className="w-full px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
                     />
                   </Field>
                   
                   <Field className="space-y-1">
-                    <Label htmlFor="last_name" className="block text-sm font-medium text-gray-700">Last name</Label>
+                    <Label htmlFor="last_name" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Last name</Label>
                     <Input
                       id="last_name"
                       name="last_name"
@@ -934,12 +934,12 @@ if (!campaign) {
                       disabled={loading}
                       required
                       placeholder="E.g. Hebel"
-                      className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400"
+                      className="w-full px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
                     />
                   </Field>
                   
                   <Field className="md:col-span-2 space-y-1">
-                    <Label htmlFor="email" className="block text-sm font-medium text-gray-700">Email address</Label>
+                    <Label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Email address</Label>
                     <Input
                       id="email"
                       name="email"
@@ -949,26 +949,26 @@ if (!campaign) {
                       disabled={loading}
                       required
                       placeholder="E.g. hebel@mail.com"
-                      className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400"
+                      className="w-full px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
                     />
                   </Field>
                 </div>
               </section>
 
-              <hr className="border-gray-100 my-8" />
+              <hr className="border-gray-100 dark:border-gray-800 my-8" />
 
               {/* PAYMENT */}
               <section>
                 <div className="flex justify-between items-center mb-2">
-                  <h2 className="text-xl font-bold text-gray-900">Complete your payment</h2>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary bg-emerald-50 border border-emerald-100 px-3 py-1.5 rounded-full">
+                  <h2 className="text-xl font-bold text-gray-900 dark:text-white">Complete your payment</h2>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary bg-emerald-50 dark:bg-primary/15 border border-emerald-100 dark:border-primary/30 px-3 py-1.5 rounded-full">
                     <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd"></path></svg>
                     Secure & encrypted
                   </span>
                 </div>
-                <p className="text-sm text-gray-500 mb-6">Your support makes a real difference. Choose how you'd like to pay.</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Your support makes a real difference. Choose how you'd like to pay.</p>
 
-                <h3 className="text-sm font-bold text-gray-900 mb-4">Payment method</h3>
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">Payment method</h3>
                 
                 <div className="space-y-3">
                   {[
@@ -1029,39 +1029,39 @@ if (!campaign) {
                               }
                             }}
                           />
-                          <div className={`border rounded-xl p-5 transition-all ${selected ? 'border-[#10b981]' : 'border-gray-200'}`}>
+                          <div className={`border rounded-xl p-5 transition-all ${selected ? 'border-[#10b981] dark:bg-primary/10' : 'border-gray-200 dark:border-gray-700 dark:bg-dark/40'}`}>
                             <div className="flex items-center gap-4">
-                              <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${selected ? 'border-[#10b981]' : 'border-gray-300'}`}>
+                              <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${selected ? 'border-[#10b981]' : 'border-gray-300 dark:border-gray-600'}`}>
                                 <div className={`w-2.5 h-2.5 rounded-full transition-transform ${selected ? 'bg-[#10b981] scale-100' : 'scale-0'}`}></div>
                               </div>
-                              <div className="w-8 h-8 flex items-center justify-center bg-white rounded-lg border border-gray-200 shadow-sm">
-                                {option.icon && <Icon icon={option.icon} className="w-5 h-5 text-gray-700" />}
+                              <div className="w-8 h-8 flex items-center justify-center bg-white dark:bg-darkgray rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm">
+                                {option.icon && <Icon icon={option.icon} className="w-5 h-5 text-gray-700 dark:text-gray-200" />}
                               </div>
                               <div className="flex-1">
-                                <div className="font-bold text-gray-900 text-sm">{option.label}</div>
-                                <div className="text-xs text-gray-500 mt-0.5">{option.description}</div>
+                                <div className="font-bold text-gray-900 dark:text-white text-sm">{option.label}</div>
+                                <div className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{option.description}</div>
                               </div>
                             </div>
                             
                             {option.key === "mobile" && selected && (
-                              <div className="mt-4 pt-4 border-t border-emerald-100 pl-9">
-                                <label className="block text-xs font-bold text-gray-700 mb-2"></label>
-                                <p className="text-[11px] text-gray-500 mb-2"></p>
+                              <div className="mt-4 pt-4 border-t border-emerald-100 dark:border-gray-700 pl-9">
+                                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-2"></label>
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400 mb-2"></p>
                                 <Input 
                                   type="text" 
                                   value={walletNumber}
                                   onChange={(e) => { setWalletNumber(e.target.value); if (error) setError(""); }}
                                   disabled={loading}
                                   placeholder="063XXXXXXX" 
-                                  className="w-full px-4 py-2.5 border border-gray-200 rounded-lg focus:ring-1 focus:ring-primary outline-none text-sm bg-white placeholder-gray-400"
+                                  className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-1 focus:ring-primary outline-none text-sm bg-white dark:bg-darkgray text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500"
                                 />
                                 
 {detectedMobileProvider ? (
   <p
     className={`mt-2 text-sm font-semibold ${
       detectedMobileGateway
-        ? "text-emerald-600"
-        : "text-amber-600"
+        ? "text-emerald-600 dark:text-emerald-400"
+        : "text-amber-600 dark:text-amber-400"
     }`}
   >
     {detectedMobileGateway
@@ -1070,7 +1070,7 @@ if (!campaign) {
   </p>
 ) : (
   walletNumber.trim() && (
-    <p className="mt-2 text-xs text-gray-500">
+    <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
       Enter a supported mobile prefix.
     </p>
   )
@@ -1080,21 +1080,21 @@ if (!campaign) {
                             )}
 
                             {option.key === "premier" && selected && premierGateway?.requires_account && (
-                              <div className="mt-4 pt-4 border-t border-emerald-100 pl-9">
+                              <div className="mt-4 pt-4 border-t border-emerald-100 dark:border-gray-700 pl-9">
                                 <Input 
                                   type="text" 
                                   value={walletNumber}
                                   onChange={(e) => { setWalletNumber(e.target.value); if (error) setError(""); }}
                                   disabled={loading}
                                   placeholder="Enter your Premier Bank wallet/account number" 
-                                  className="w-full px-4 py-2.5 border border-gray-200 rounded-lg focus:ring-1 focus:ring-primary outline-none text-sm bg-white placeholder-gray-400"
+                                  className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-1 focus:ring-primary outline-none text-sm bg-white dark:bg-darkgray text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500"
                                 />
                               </div>
                             )}
 
                             {option.key === "card" && selected && (
-  <div className="mt-4 pt-4 border-t border-emerald-100 pl-9">
-    <p className="text-xs text-gray-500">
+  <div className="mt-4 pt-4 border-t border-emerald-100 dark:border-gray-700 pl-9">
+    <p className="text-xs text-gray-500 dark:text-gray-400">
       Continue to the secure card payment page provided by Hiilbox card gateway.
     </p>
   </div>
@@ -1113,45 +1113,45 @@ if (!campaign) {
 
             {/* RIGHT SUMMARY (4 cols) */}
             <div className="lg:col-span-4 mt-8 lg:mt-0 order-last">
-              <div className="bg-white rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] border border-gray-100 p-6 md:p-8 sticky top-24">
-                <h3 className="text-lg font-bold text-gray-900 mb-6">Donation summary</h3>
+              <div className="bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-8 sticky top-24">
+                <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">Donation summary</h3>
                 
                 <div className="space-y-4 text-sm mb-6">
-                  <div className="flex justify-between items-center text-gray-600">
+                  <div className="flex justify-between items-center text-gray-600 dark:text-gray-400">
                     <span>Donation</span>
-                    <span className="font-bold text-gray-900">{currency === "SOS" ? "SLSH" : currency} {donationAmount.toFixed(2)}</span>
+                    <span className="font-bold text-gray-900 dark:text-white">{currency === "SOS" ? "SLSH" : currency} {donationAmount.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between items-center text-gray-600">
+                  <div className="flex justify-between items-center text-gray-600 dark:text-gray-400">
                     <span>HiilBox tip</span>
-                    <span className="font-bold text-gray-900">{currency === "SOS" ? "SLSH" : currency} {tipAmount.toFixed(2)}</span>
+                    <span className="font-bold text-gray-900 dark:text-white">{currency === "SOS" ? "SLSH" : currency} {tipAmount.toFixed(2)}</span>
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-gray-100 mb-8 flex justify-between items-center">
-                  <span className="text-base font-bold text-gray-900">Total</span>
+                <div className="pt-4 border-t border-gray-100 dark:border-gray-800 mb-8 flex justify-between items-center">
+                  <span className="text-base font-bold text-gray-900 dark:text-white">Total</span>
                   <span className="text-3xl font-extrabold text-primary">{currency === "SOS" ? "SLSH" : currency} {total.toFixed(2)}</span>
                 </div>
 
                 <div className="mb-8">
                   {/* Checkbox 1 */}
-                  <div className="border-b border-gray-100 pb-4 mb-4">
+                  <div className="border-b border-gray-100 dark:border-gray-800 pb-4 mb-4">
                     <label className="flex items-start gap-3 cursor-pointer group">
                       <input 
                         type="checkbox" 
                         checked={isAnonymous}
                         onChange={(e) => setIsAnonymous(e.target.checked)}
                         disabled={loading}
-                        className="mt-0.5 w-4 h-4 text-primary rounded border-gray-300 focus:ring-primary cursor-pointer accent-primary"
+                        className="mt-0.5 w-4 h-4 text-primary rounded border-gray-300 dark:border-gray-600 dark:bg-dark focus:ring-primary cursor-pointer accent-primary"
                       />
-                      <span className="text-xs text-gray-500 leading-relaxed group-hover:text-gray-700 transition-colors">
-                        <strong className="text-sm text-gray-900 block mb-0.5">Make my donation anonymous</strong>
+                      <span className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed group-hover:text-gray-700 dark:group-hover:text-gray-300 transition-colors">
+                        <strong className="text-sm text-gray-900 dark:text-white block mb-0.5">Make my donation anonymous</strong>
                         Your name will not be shown publicly with this donation.
                       </span>
                     </label>
                   </div>
 
                   {/* Checkbox 2 */}
-                  <div className="border-b border-gray-100 pb-4">
+                  <div className="border-b border-gray-100 dark:border-gray-800 pb-4">
                     <label className="flex items-start gap-3 cursor-pointer group">
                       <input 
                         type="checkbox" 
@@ -1159,9 +1159,9 @@ if (!campaign) {
                         onChange={(e) => { setAcceptedTerms(e.target.checked); if (error) setError(""); }}
                         disabled={loading}
                         required
-                        className="mt-0.5 w-4 h-4 text-primary rounded border-gray-300 focus:ring-primary cursor-pointer accent-primary"
+                        className="mt-0.5 w-4 h-4 text-primary rounded border-gray-300 dark:border-gray-600 dark:bg-dark focus:ring-primary cursor-pointer accent-primary"
                       />
-                      <span className="text-xs text-gray-500 leading-relaxed group-hover:text-gray-700 transition-colors">
+                      <span className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed group-hover:text-gray-700 dark:group-hover:text-gray-300 transition-colors">
                         I have read and agree to the <a href="/terms-and-conditions" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline font-semibold">Terms & Conditions</a>.
                       </span>
                     </label>
@@ -1169,7 +1169,7 @@ if (!campaign) {
                 </div>
 
                 {error && (
-                  <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm leading-5 text-red-700">
+                  <div role="alert" className="mb-6 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm leading-5 text-red-700 dark:text-red-300">
                     {error}
                   </div>
                 )}
@@ -1205,7 +1205,7 @@ disabled={
                   )}
                 </button>
                
-                <div className="mt-4 flex items-center justify-center gap-2 text-xs text-gray-500 font-medium">
+                <div className="mt-4 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400 font-medium">
                   <svg className="w-3 h-3 text-amber-600" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd"></path></svg>
                   Secure payment powered by HiilBox
                 </div>
