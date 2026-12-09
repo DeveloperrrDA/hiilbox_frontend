@@ -19,14 +19,37 @@ export async function POST(request: NextRequest) {
       },
       body: JSON.stringify(body),
       cache: "no-store",
-      redirect: "error",
+      redirect: "manual",
     });
 
+    // Surface any unexpected WordPress/Cloudflare redirect instead of throwing
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location") || "unknown";
+      console.error("[auth/register] Unexpected redirect from WordPress:", {
+        status: response.status,
+        location,
+      });
+
+      return NextResponse.json(
+        {
+          success: false,
+          message: `WordPress registration endpoint redirected (${response.status} -> ${location}).`,
+        },
+        { status: 502, headers }
+      );
+    }
+
+    const rawText = await response.text();
     let data: unknown;
 
     try {
-      data = await response.json();
+      data = rawText ? JSON.parse(rawText) : {};
     } catch {
+      console.error("[auth/register] Non-JSON response from WordPress:", {
+        status: response.status,
+        preview: rawText.slice(0, 300),
+      });
+
       return NextResponse.json(
         {
           success: false,
@@ -41,12 +64,16 @@ export async function POST(request: NextRequest) {
       status: response.status,
       headers,
     });
-  } catch {
+  } catch (error) {
+    console.error("REGISTER PROXY ERROR:", error);
+
+    const detail =
+      error instanceof Error && error.message ? ` (${error.message})` : "";
+
     return NextResponse.json(
       {
         success: false,
-        message:
-          "Failed to connect to the WordPress registration service.",
+        message: `Failed to connect to the WordPress registration service.${detail}`,
       },
       { status: 502, headers }
     );
