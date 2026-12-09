@@ -13,6 +13,7 @@ import {
   SheetHeader,
   SheetTitle,
   SheetDescription,
+  SheetFooter,
   SheetClose,
 } from "@/components/ui/sheet";
 import FullLogo from "@/app/(DashboardLayout)/layout/shared/logo/FullLogo";
@@ -72,34 +73,50 @@ const MobileMenu = () => {
 
         <SheetContent
           side="left"
-          className="flex h-full w-[300px] flex-col justify-start gap-0 overflow-hidden border-r border-gray-100 bg-white p-0 sm:w-[340px] dark:border-gray-800 dark:bg-darkgray [&>button]:hidden"
+          className="inset-y-0 left-0 flex h-[100dvh] max-h-[100dvh] w-[300px] flex-col justify-between gap-0 overflow-hidden border-r border-gray-100 bg-white p-0 sm:w-[340px] dark:border-gray-800 dark:bg-darkgray [&>button]:hidden"
         >
-          {/* PERSISTENT TOP LOGO HEADER */}
-          <SheetHeader className="flex shrink-0 flex-row items-center justify-between space-y-0 border-b border-gray-100 px-5 py-4 dark:border-gray-800">
-            <SheetTitle className="sr-only">Mobile Menu</SheetTitle>
-            <SheetDescription className="sr-only">
-              Navigation drawer for mobile devices
-            </SheetDescription>
+          {/* 1. FIXED TOP HEADER (Logo + Optional Back Bar) */}
+          <div className="shrink-0 bg-white dark:bg-darkgray">
+            <SheetHeader className="flex flex-row items-center justify-between space-y-0 border-b border-gray-100 px-5 py-4 dark:border-gray-800">
+              <SheetTitle className="sr-only">Mobile Menu</SheetTitle>
+              <SheetDescription className="sr-only">
+                Navigation drawer for mobile devices
+              </SheetDescription>
 
-            <div onClick={handleClose} className="flex items-center">
-              <FullLogo />
-            </div>
+              <div onClick={handleClose} className="flex items-center">
+                <FullLogo />
+              </div>
 
-            <SheetClose asChild>
-              <button
-                type="button"
-                aria-label="Close menu"
-                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-gray-100 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 dark:bg-white/10 dark:text-gray-300 dark:hover:bg-white/20 dark:hover:text-white"
-              >
-                <Icon icon="tabler:x" className="text-lg" />
-              </button>
-            </SheetClose>
-          </SheetHeader>
+              <SheetClose asChild>
+                <button
+                  type="button"
+                  aria-label="Close menu"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-gray-100 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 dark:bg-white/10 dark:text-gray-300 dark:hover:bg-white/20 dark:hover:text-white"
+                >
+                  <Icon icon="tabler:x" className="text-lg" />
+                </button>
+              </SheetClose>
+            </SheetHeader>
 
-          {/* FULL-WIDTH VIEW SWITCHER */}
-          {activePanel === "main" ? (
-            <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-5 py-5">
-              {/* MAIN MENU: ONLY EXPLORE CAMPAIGNS & ABOUT */}
+            {activePanel === "about" && (
+              <div className="border-b border-gray-100 bg-gray-50 px-5 py-3.5 dark:border-gray-800 dark:bg-white/5">
+                <button
+                  type="button"
+                  onClick={() => setActivePanel("main")}
+                  className="inline-flex w-full cursor-pointer items-center gap-2.5 text-sm font-bold text-gray-800 transition-colors hover:text-[#01A14B] dark:text-white dark:hover:text-[#01A14B]"
+                >
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-darkgray">
+                    <Icon icon="tabler:arrow-left" className="text-base" />
+                  </span>
+                  <span>Back to main menu</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 2. SCROLLABLE MIDDLE MENU AREA */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+            {activePanel === "main" ? (
               <nav className="space-y-2" aria-label="Main mobile navigation">
                 <Link
                   href="/campaigns"
@@ -162,68 +179,8 @@ const MobileMenu = () => {
                   />
                 </button>
               </nav>
-
-              {/* BOTTOM CTA & AUTH FOOTER */}
-              <div className="mt-6 space-y-2.5 border-t border-gray-100 pt-5 dark:border-gray-800">
-                <Button
-                  asChild
-                  className="h-11 w-full rounded-xl bg-[#01A14B] font-bold text-white shadow-sm transition-colors hover:bg-[#018d42]"
-                >
-                  <Link href="/signup?type=fundraiser" onClick={handleClose}>
-                    Start a HiilBox
-                  </Link>
-                </Button>
-
-                {loggedIn ? (
-                  <div className="grid w-full gap-2.5">
-                    <Button
-                      asChild
-                      variant="outline"
-                      className="h-11 w-full rounded-xl border-gray-300 font-bold dark:border-gray-700"
-                    >
-                      <Link href="/dashboard" onClick={handleClose}>
-                        Dashboard
-                      </Link>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleLogout}
-                      className="h-11 w-full rounded-xl border-gray-300 font-bold text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-gray-700 dark:text-red-400 dark:hover:bg-red-950/30"
-                    >
-                      Logout
-                    </Button>
-                  </div>
-                ) : (
-                  <Button
-                    asChild
-                    variant="outline"
-                    className="h-11 w-full rounded-xl border-gray-300 font-bold text-gray-900 hover:border-[#01A14B] hover:text-[#01A14B] dark:border-gray-700 dark:text-white"
-                  >
-                    <Link href="/login" onClick={handleClose}>
-                      Log in
-                    </Link>
-                  </Button>
-                )}
-              </div>
-            </div>
-          ) : (
-            /* ABOUT SUBMENU: FULL SIDEBAR TAKEOVER BELOW LOGO */
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <div className="shrink-0 border-b border-gray-100 bg-gray-50 px-5 py-3.5 dark:border-gray-800 dark:bg-white/5">
-                <button
-                  type="button"
-                  onClick={() => setActivePanel("main")}
-                  className="inline-flex w-full cursor-pointer items-center gap-2.5 text-sm font-bold text-gray-800 transition-colors hover:text-[#01A14B] dark:text-white dark:hover:text-[#01A14B]"
-                >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-darkgray">
-                    <Icon icon="tabler:arrow-left" className="text-base" />
-                  </span>
-                  <span>Back to main menu</span>
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto px-5 py-4">
+            ) : (
+              <div>
                 <div className="mb-3 flex items-center gap-2 px-3">
                   <Icon
                     icon="tabler:info-circle"
@@ -272,8 +229,52 @@ const MobileMenu = () => {
                   })}
                 </nav>
               </div>
-            </div>
-          )}
+            )}
+          </div>
+
+          {/* 3. FIXED BOTTOM ACTION BUTTONS */}
+          <SheetFooter className="shrink-0 flex-col space-y-2.5 border-t border-gray-100 bg-white px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:flex-col sm:space-x-0 dark:border-gray-800 dark:bg-darkgray">
+            <Button
+              asChild
+              className="h-11 w-full rounded-xl bg-[#01A14B] font-bold text-white shadow-sm transition-colors hover:bg-[#018d42]"
+            >
+              <Link href="/signup?type=fundraiser" onClick={handleClose}>
+                Start a HiilBox
+              </Link>
+            </Button>
+
+            {loggedIn ? (
+              <div className="grid w-full grid-cols-2 gap-2.5">
+                <Button
+                  asChild
+                  variant="outline"
+                  className="h-11 w-full rounded-xl border-gray-300 px-3 text-sm font-bold dark:border-gray-700"
+                >
+                  <Link href="/dashboard" onClick={handleClose}>
+                    Dashboard
+                  </Link>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleLogout}
+                  className="h-11 w-full rounded-xl border-gray-300 px-3 text-sm font-bold text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-gray-700 dark:text-red-400 dark:hover:bg-red-950/30"
+                >
+                  Logout
+                </Button>
+              </div>
+            ) : (
+              <Button
+                asChild
+                variant="outline"
+                className="h-11 w-full rounded-xl border-gray-300 font-bold text-gray-900 hover:border-[#01A14B] hover:text-[#01A14B] dark:border-gray-700 dark:text-white"
+              >
+                <Link href="/login" onClick={handleClose}>
+                  Log in
+                </Link>
+              </Button>
+            )}
+          </SheetFooter>
         </SheetContent>
       </Sheet>
     </div>
