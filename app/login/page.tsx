@@ -1,5 +1,6 @@
 import AuthLogin from "@/app/auth/authforms/AuthLogin";
 import LeftSidebarPart from "@/app/auth/auth1/LeftSidebarPart";
+import FundraiserLoginGuard from "@/components/auth/FundraiserLoginGuard";
 import Link from "next/link";
 
 export default function LoginPage() {
@@ -43,7 +44,9 @@ export default function LoginPage() {
             </div>
 
             <div className="shrink-0">
-              <AuthLogin />
+              <FundraiserLoginGuard>
+                <AuthLogin />
+              </FundraiserLoginGuard>
             </div>
 
             {/* Footer Registration & Return Links */}
