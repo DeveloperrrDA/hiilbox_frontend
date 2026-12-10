@@ -185,7 +185,7 @@ export default function FundraiserLoginGuard({
                 asChild
                 className="h-11 w-full rounded-xl bg-[#01A14B] font-bold text-white hover:bg-[#018b41]"
               >
-                <Link href="/help" onClick={handleClose}>
+                <Link href="/contact" onClick={handleClose}>
                   Contact Support
                 </Link>
               </Button>
