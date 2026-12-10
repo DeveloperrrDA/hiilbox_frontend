@@ -1184,7 +1184,8 @@ async function proxy(
       const fundraiserId = Number(sp.get("fundraiser_id") || 0);
       const userId = Number(sp.get("user_id") || sp.get("donor_id") || 0);
       const donorEmailParam = sp.get("donor_email")?.trim().toLowerCase() || "";
-      const search = sp.get("search")?.trim();
+      const rawSearch = sp.get("search")?.trim();
+      const search = rawSearch ? rawSearch.replace(/\bslsh\b/gi, "SOS") : undefined;
       const startDate = sp.get("start_date")?.trim();
       const endDate = sp.get("end_date")?.trim();
       const includeSummary =
@@ -1299,11 +1300,14 @@ async function proxy(
         baseConditions.push(`(
           CAST(d.id AS TEXT) LIKE ? OR
           COALESCE(d.uid, '') LIKE ? OR
+          COALESCE(d.transaction_id, '') LIKE ? OR
+          COALESCE(d.original_currency, '') LIKE ? OR
+          CAST(COALESCE(d.original_donation_amount, '') AS TEXT) LIKE ? OR
           COALESCE(d.donor, '') LIKE ? OR
           COALESCE(d.campaign, '') LIKE ? OR
           COALESCE(c.title, '') LIKE ?
         )`);
-        baseBindings.push(like, like, like, like, like);
+        baseBindings.push(like, like, like, like, like, like, like, like);
       }
 
       appendDateRange(baseConditions, baseBindings, "d.created_at", startDate, endDate);

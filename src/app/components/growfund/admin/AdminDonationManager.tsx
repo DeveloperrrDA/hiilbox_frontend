@@ -194,7 +194,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     .replace(/[-_]+/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 
-  // Completed: light green bg + dark green text
   if (COMPLETED_STATUS_SET.has(normalized)) {
     return {
       label: prettyLabel === "Paid" ? "Paid" : "Completed",
@@ -203,7 +202,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Pending: light grey bg + dark text
   if (["pending", "unpaid", "awaiting"].includes(normalized)) {
     return {
       label: prettyLabel,
@@ -212,7 +210,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Cancelled: light red bg + dark red text
   if (["cancelled", "canceled"].includes(normalized)) {
     return {
       label: "Cancelled",
@@ -221,7 +218,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Failed: light orange/amber bg + dark orange text
   if (["failed", "expired"].includes(normalized)) {
     return {
       label: prettyLabel,
@@ -230,7 +226,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Trashed: light grey border + dark text (transparent bg)
   if (["trash", "trashed"].includes(normalized)) {
     return {
       label: "Trashed",
@@ -239,7 +234,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Declined / Rejected: light rose bg + dark rose text
   if (["declined", "rejected", "denied"].includes(normalized)) {
     return {
       label: prettyLabel,
@@ -248,7 +242,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Refunded: light purple bg + dark purple text
   if (["refunded", "reversed", "chargeback"].includes(normalized)) {
     return {
       label: prettyLabel,
@@ -257,7 +250,6 @@ function getDonationStatusBadge(rawStatus: unknown): {
     };
   }
 
-  // Processing / Review: light blue bg + dark blue text
   if (
     [
       "processing",
@@ -359,7 +351,6 @@ function isPlaceholderName(val: string): boolean {
 function adminDonorName(r: any): string {
   const d = parseJsonObject(r?.donor) ?? parseJsonObject(r?.user) ?? {};
 
-  // 1. Prioritize `first_name` + `last_name` inside `r.donor`
   const donorFirst = cleanText(d.first_name);
   const donorLast = cleanText(d.last_name);
   const combinedFromDonor = [donorFirst, donorLast]
@@ -371,7 +362,6 @@ function adminDonorName(r: any): string {
     return combinedFromDonor;
   }
 
-  // 2. Non-placeholder display_name / name inside `r.donor`
   for (const candidate of [d.display_name, d.full_name, d.name]) {
     const cleaned = cleanText(candidate);
     if (cleaned && !isPlaceholderName(cleaned)) {
@@ -379,7 +369,6 @@ function adminDonorName(r: any): string {
     }
   }
 
-  // 3. Top-level first_name + last_name fields on the donation row
   const rowFirst = cleanText(r?.donor_first_name ?? r?.first_name);
   const rowLast = cleanText(r?.donor_last_name ?? r?.last_name);
   const combinedFromRow = [rowFirst, rowLast]
@@ -391,7 +380,6 @@ function adminDonorName(r: any): string {
     return combinedFromRow;
   }
 
-  // 4. Top-level donor_name / display_name / full_name
   for (const candidate of [
     r?.donor_name,
     r?.full_name,
@@ -404,7 +392,6 @@ function adminDonorName(r: any): string {
     }
   }
 
-  // 5. Username or email fallback
   for (const candidate of [
     d.username,
     d.email,
@@ -474,6 +461,16 @@ function normalizeIdSearch(raw: string): string {
     return trimmed.slice(1);
   }
   return trimmed;
+}
+
+/**
+ * Normalizes `#123` ID searches and translates `slsh` / `SLSH` to `SOS`
+ * so searching `slsh` matches `SOS` records in D1 and WordPress.
+ */
+function normalizeSearchQuery(raw: string): string {
+  const cleaned = normalizeIdSearch(raw);
+  if (!cleaned) return "";
+  return cleaned.replace(/\bslsh\b/gi, "SOS");
 }
 
 function normalizeCampaignIdInput(raw: string): string {
@@ -559,6 +556,14 @@ function centsToMicro5(value: unknown): number {
   return decimalToScaledInt(value, 3);
 }
 
+function normalizeDisplayCurrency(rawCurrency: unknown, fallback = ""): string {
+  const cleaned = cleanText(rawCurrency);
+  if (!cleaned) return fallback;
+  const upper = cleaned.toUpperCase();
+  if (upper === "SOS" || upper === "SLSH") return "SLSH";
+  return cleaned;
+}
+
 function getCurrencyPrefix(rawCurrency?: string): string {
   const trimmed = String(rawCurrency ?? USD_SIGN).trim();
   const upper = trimmed.toUpperCase();
@@ -570,6 +575,9 @@ function getCurrencyPrefix(rawCurrency?: string): string {
   ) {
     return USD_SIGN;
   }
+  if (upper === "SOS" || upper === "SLSH") {
+    return "SLSH ";
+  }
   if (isThreeLetterAlpha(trimmed)) {
     try {
       const parts = new Intl.NumberFormat(undefined, {
@@ -578,13 +586,29 @@ function getCurrencyPrefix(rawCurrency?: string): string {
       }).formatToParts(0);
       const sym = parts.find((p) => p.type === "currency")?.value;
       if (sym) {
+        if (sym.toUpperCase() === "SOS") return "SLSH ";
         return isThreeLetterAlpha(sym) ? sym + " " : sym;
       }
     } catch {
       return upper + " ";
     }
   }
-  return trimmed;
+  return /^[A-Z]{2,6}$/i.test(trimmed) ? upper + " " : trimmed;
+}
+
+function formatPrimaryAmount(rawAmount: unknown, rawCurrency: string): string {
+  if (rawCurrency.trim().toUpperCase() === "SLSH") {
+    const n = Number(rawAmount ?? 0);
+    const safe = Number.isFinite(n) ? n : 0;
+    return (
+      "SLSH " +
+      safe.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    );
+  }
+  return money(rawAmount, rawCurrency);
 }
 
 function formatMicro5(micro5: number, rawCurrency?: string): string {
@@ -619,6 +643,39 @@ function netAmountMicro5Of(r: any): number {
   const processingFeesMicro5 =
     gatewayFeeMicro5Of(r) + platformFeeMicro5Of(r);
   return Math.max(0, amountMicro5Of(r) - processingFeesMicro5);
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     Original Checkout Currency Helpers                     */
+/* -------------------------------------------------------------------------- */
+
+function originalCurrencyOf(r: any): string {
+  const normalized = normalizeDisplayCurrency(r?.original_currency, "");
+  return normalized ? normalized.toUpperCase() : "";
+}
+
+/**
+ * Formats `original_donation_amount` and `original_tip_amount` in major units,
+ * displaying `SOS` / `sos` as `SLSH` (e.g. `"600000.00"` -> `"SLSH 600,000.00"`).
+ */
+function formatOriginalMajorAmount(
+  rawAmount: unknown,
+  rawOriginalCurrency?: unknown
+): string {
+  const cleaned = cleanText(rawAmount);
+  if (!cleaned) return "—";
+
+  const parsed = Number(cleaned.replace(/,/g, ""));
+  if (!Number.isFinite(parsed)) return cleaned;
+
+  const code = normalizeDisplayCurrency(rawOriginalCurrency, "").toUpperCase();
+  const prefix = code ? getCurrencyPrefix(code) : "";
+  const formatted = parsed.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 5,
+  });
+
+  return prefix + formatted;
 }
 
 function totalPagesFrom(data: any, page: number, rowCount: number) {
@@ -664,7 +721,10 @@ type ColumnKey =
   | "net"
   | "gateway"
   | "platform"
-  | "tip";
+  | "tip"
+  | "originalCurrency"
+  | "originalDonationAmount"
+  | "originalTipAmount";
 
 const labels: Record<ColumnKey, string> = {
   donationId: "Donation ID",
@@ -678,7 +738,16 @@ const labels: Record<ColumnKey, string> = {
   gateway: "Gateway Fee",
   platform: "Platform Fee",
   tip: "Tip",
+  originalCurrency: "Original Currency",
+  originalDonationAmount: "Original Donation Amount",
+  originalTipAmount: "Original Tip Amount",
 };
+
+const DEFAULT_HIDDEN_COLUMNS = new Set<ColumnKey>([
+  "originalCurrency",
+  "originalDonationAmount",
+  "originalTipAmount",
+]);
 
 export default function AdminDonationManager() {
   const router = useRouter();
@@ -719,7 +788,10 @@ export default function AdminDonationManager() {
   const [visible, setVisible] = useState<Record<ColumnKey, boolean>>(
     () =>
       Object.fromEntries(
-        Object.keys(labels).map((k) => [k, true])
+        (Object.keys(labels) as ColumnKey[]).map((k) => [
+          k,
+          !DEFAULT_HIDDEN_COLUMNS.has(k),
+        ])
       ) as Record<ColumnKey, boolean>
   );
   const visibleCount = useMemo(
@@ -756,9 +828,9 @@ export default function AdminDonationManager() {
     return next;
   }, [dateRange, startDate, endDate]);
 
-  // Debounce text inputs so typing doesn't fire a query on every character
+  // Debounce text inputs & translate `slsh` -> `SOS` before querying API
   useEffect(() => {
-    const cleaned = normalizeIdSearch(search);
+    const cleaned = normalizeSearchQuery(search);
     if (!cleaned) {
       setDebouncedSearch("");
       return;
@@ -1397,7 +1469,7 @@ export default function AdminDonationManager() {
             setSearch(e.target.value);
             setPage(1);
           }}
-          placeholder="Search ID, donor, email or campaign..."
+          placeholder="Search ID, donor, email, currency (e.g. SLSH) or campaign..."
           className="rounded-md border border-ld bg-transparent px-3 py-2.5"
         />
 
@@ -1549,6 +1621,15 @@ export default function AdminDonationManager() {
               {visible.gateway && <TableHead>Gateway Fee</TableHead>}
               {visible.platform && <TableHead>Platform Fee</TableHead>}
               {visible.tip && <TableHead>Tip</TableHead>}
+              {visible.originalCurrency && (
+                <TableHead>Original Currency</TableHead>
+              )}
+              {visible.originalDonationAmount && (
+                <TableHead>Original Donation Amount</TableHead>
+              )}
+              {visible.originalTipAmount && (
+                <TableHead>Original Tip Amount</TableHead>
+              )}
               <TableHead className="text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
@@ -1580,7 +1661,11 @@ export default function AdminDonationManager() {
                   statusBadge.className;
                 const dType = donorType(r);
                 const dTypeBadge = getDonorTypeBadge(dType);
-                const currency = r?.currency_symbol || r?.currency || USD_SIGN;
+                const currency = normalizeDisplayCurrency(
+                  r?.currency_symbol || r?.currency,
+                  USD_SIGN
+                );
+                const origCurrency = originalCurrencyOf(r);
                 const detailPath = "/dashboard/donations/" + String(id);
 
                 return (
@@ -1606,7 +1691,7 @@ export default function AdminDonationManager() {
                           onClick={() => router.push(detailPath)}
                           className="font-medium tabular-nums text-success hover:underline"
                         >
-                          {money(r?.amount, currency)}
+                          {formatPrimaryAmount(r?.amount, currency)}
                         </button>
                       </TableCell>
                     )}
@@ -1701,6 +1786,36 @@ export default function AdminDonationManager() {
                     {visible.tip && (
                       <TableCell className="tabular-nums">
                         {formatMicro5(tipAmountMicro5Of(r), currency)}
+                      </TableCell>
+                    )}
+
+                    {visible.originalCurrency && (
+                      <TableCell>
+                        {origCurrency ? (
+                          <span className="inline-flex items-center rounded-md border border-ld bg-lightgray/60 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide dark:bg-white/10">
+                            {origCurrency}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                    )}
+
+                    {visible.originalDonationAmount && (
+                      <TableCell className="whitespace-nowrap tabular-nums">
+                        {formatOriginalMajorAmount(
+                          r?.original_donation_amount,
+                          origCurrency
+                        )}
+                      </TableCell>
+                    )}
+
+                    {visible.originalTipAmount && (
+                      <TableCell className="whitespace-nowrap tabular-nums">
+                        {formatOriginalMajorAmount(
+                          r?.original_tip_amount,
+                          origCurrency
+                        )}
                       </TableCell>
                     )}
 
