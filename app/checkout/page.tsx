@@ -1268,7 +1268,7 @@ if (!campaign) {
       : paymentGroup === option.key;
 
                     
-                   if (!option.available) return null;
+                
 
                     return (
                       <div key={option.key}>
