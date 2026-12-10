@@ -976,8 +976,8 @@ if (!campaign) {
 
   return (
     <ThemeShell>
-    <main className="min-h-screen bg-[#fafafa] dark:bg-dark font-['Inter',sans-serif] transition-colors">
-      <div className="flex-grow w-full max-w-[1218px] mx-auto px-4 md:px-8 py-8 lg:py-10">
+    <main className="min-h-screen bg-[#f1f2f5] dark:bg-dark font-['Inter',sans-serif] transition-colors">
+      <div className="flex-grow w-full max-w-[45rem] mx-auto px-4 md:px-8 py-8 lg:py-10">
         
         <button
           type="button"
@@ -1046,7 +1046,7 @@ if (!campaign) {
                           className={`flex flex-col items-center justify-center py-4 rounded-xl transition-all relative group ${
                             selected
                               ? "border-2 border-primary bg-emerald-50 dark:bg-primary/15 text-primary"
-                              : "border border-gray-200 dark:border-gray-700 bg-white dark:bg-dark/60 hover:border-primary dark:hover:border-primary hover:text-primary"
+                              : "border border-gray-400 dark:border-gray-700 bg-white dark:bg-dark/60 hover:border-primary dark:hover:border-primary hover:text-primary"
                           } disabled:cursor-not-allowed disabled:opacity-60`}
                         >
                           <span className={`text-[11px] font-medium ${selected ? "text-primary" : "text-gray-500 dark:text-gray-400 group-hover:text-primary"}`}>
@@ -1066,8 +1066,8 @@ if (!campaign) {
                   </div>
                 )}
 
-                <div className="border border-gray-200 dark:border-gray-700 rounded-xl flex items-stretch h-24 sm:h-32 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white dark:bg-dark/60 overflow-hidden">
-                  <div className="flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-200 font-medium text-lg border-r border-gray-200 dark:border-gray-700 px-6">
+                <div className="border border-gray-400 dark:border-gray-700 rounded-xl flex items-stretch h-24 sm:h-32 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white dark:bg-dark/60 overflow-hidden">
+                  <div className="flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-200 font-medium text-lg border-r border-gray-400 dark:border-gray-700 px-6">
                     <Select
   value={currency}
   onValueChange={(nextCurrency) => {
@@ -1133,7 +1133,7 @@ if (!campaign) {
                 <h3 className="font-bold text-gray-900 dark:text-white mb-1">HiilBox tip</h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">Suggested 10% of your donation. You can change it or enter 0.</p>
                 
-                <div className="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg px-4 py-3 sm:py-4 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white dark:bg-dark/60 overflow-hidden">
+                <div className="flex items-center border border-gray-400 dark:border-gray-700 rounded-lg px-4 py-3 sm:py-4 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all bg-white dark:bg-dark/60 overflow-hidden">
                   <span className="text-gray-700 dark:text-gray-300 font-bold text-base mr-4">{currency === "SOS" ? "SLSH" : currency}</span>
                   <input
                     id="hiilbox_tip"
@@ -1169,7 +1169,7 @@ if (!campaign) {
                       disabled={loading}
                       required
                       placeholder="E.g. Hebel Hebel"
-                      className="w-full px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
+                      className="w-full px-4 py-3 border border-gray-400 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
                     />
                   </Field>
                   
@@ -1184,7 +1184,7 @@ if (!campaign) {
                       disabled={loading}
                       required
                       placeholder="E.g. Hebel"
-                      className="w-full px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
+                      className="w-full px-4 py-3 border border-gray-400 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
                     />
                   </Field>
                   
@@ -1199,7 +1199,7 @@ if (!campaign) {
                       disabled={loading}
                       required
                       placeholder="E.g. hebel@mail.com"
-                      className="w-full px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
+                      className="w-full px-4 py-3 border border-gray-400 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
                     />
                   </Field>
                 </div>
@@ -1294,13 +1294,13 @@ if (!campaign) {
                               }
                             }}
                           />
-                          <div className={`border rounded-xl p-5 transition-all ${selected ? 'border-[#10b981] dark:bg-primary/10' : 'border-gray-200 dark:border-gray-700 dark:bg-dark/40'}`}>
+                          <div className={`border rounded-xl p-5 transition-all ${selected ? 'border-[#10b981] dark:bg-primary/10' : 'border-gray-400 dark:border-gray-700 dark:bg-dark/40'}`}>
                             <div className="flex items-center gap-4">
                               <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${selected ? 'border-[#10b981]' : 'border-gray-300 dark:border-gray-600'}`}>
                                 <div className={`w-2.5 h-2.5 rounded-full transition-transform ${selected ? 'bg-[#10b981] scale-100' : 'scale-0'}`}></div>
                               </div>
-                              <div className="w-8 h-8 flex items-center justify-center bg-white dark:bg-darkgray rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm">
-                                {option.icon && <Icon icon={option.icon} className="w-5 h-5 text-gray-700 dark:text-gray-200" />}
+                              <div className="w-8 h-8 flex items-center justify-center bg-white dark:bg-darkgray rounded-lg border border-gray-400 dark:border-gray-700 shadow-sm">
+                                {option.icon && <Icon icon={option.icon} className="w-5 h-5 text-gray-700 dark:text-gray-400" />}
                               </div>
                               <div className="flex-1">
                                 <div className="font-bold text-gray-900 dark:text-white text-sm">{option.label}</div>
@@ -1318,7 +1318,7 @@ if (!campaign) {
                                   onChange={(e) => { setWalletNumber(e.target.value); if (error) setError(""); }}
                                   disabled={loading}
                                   placeholder="063XXXXXXX" 
-                                  className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-lg focus:ring-1 focus:ring-primary outline-none text-sm bg-white dark:bg-darkgray text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500"
+                                  className="w-full px-4 py-2.5 border border-gray-400 dark:border-gray-700 rounded-lg focus:ring-1 focus:ring-primary outline-none text-sm bg-white dark:bg-darkgray text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500"
                                 />
                                 
 {detectedMobileProvider ? (
