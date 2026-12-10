@@ -7,6 +7,7 @@ import {
   growfundJson,
   requireUser,
 } from "../../../dashboard/campaigns/_server";
+import { handleAdminStaleRecordsRequest } from "@/lib/server/d1-stale-records-admin";
 
 const ALLOWED = [
   /^campaigns(?:\/|$)/,
@@ -21,6 +22,7 @@ const ALLOWED = [
   /^activities(?:\/|$)/,
   /^analytics(?:\/|$)/,
   /^media(?:\/|$)/,
+  /^d1-stale-records(?:\/|$)/,
 ];
 
 const D1_EDGE_HEADERS = {
@@ -443,6 +445,26 @@ async function proxy(
   }
 
   const { db, kv } = await getEdgeEnv();
+
+  // =========================================================
+  // ⚡ D1 INTERCEPT 0: STALE RECORDS AUDIT & CLEANUP MANAGER
+  // =========================================================
+  if (
+    backendPath === "d1-stale-records" ||
+    backendPath.startsWith("d1-stale-records/")
+  ) {
+    return handleAdminStaleRecordsRequest({
+      req,
+      method,
+      backendPath,
+      db,
+      kv,
+      apiBase,
+      userAuthorization: auth.authorization,
+      getSystemToken,
+      growfundJson,
+    });
+  }
 
   // =========================================================
   // ⚡ D1 INTERCEPT 1: ADMIN DONATION DETAIL (`donations/:id`)

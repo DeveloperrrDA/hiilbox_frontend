@@ -43,6 +43,7 @@ const SidebarContent: MenuItem[] = [
           { name: "Users", icon: "solar:users-group-rounded-line-duotone", id: uniqueId(), url: "/dashboard/users" },
           { name: "KYC", icon: "solar:shield-check-line-duotone", id: uniqueId(), url: "/dashboard/kyc" },
           { name: "Analytics", icon: "solar:chart-line-duotone", id: uniqueId(), url: "/dashboard/analytics" },
+          { name: "Stale Records", icon: "solar:database-check-line-duotone", id: uniqueId(), url: "/dashboard/stale-records" },
         ],
       },
     ],

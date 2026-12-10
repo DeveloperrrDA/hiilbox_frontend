@@ -15,6 +15,10 @@ import { syncUsers } from "./syncUsers";
 import { syncFundraiserKyc } from "./syncFundraiserKyc";
 import { syncFundraiserMeta } from "./syncFundraiserMeta";
 import { syncActivities } from "./syncActivities";
+import {
+  ensureStaleRecordsTable,
+  syncAndAuditTable,
+} from "./pruneStaleRows";
 
 const WP_URL = "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1";
 
@@ -43,9 +47,10 @@ export default {
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
-    const singleFundraiserId = Number(url.searchParams.get("fundraiser_id") || 0);
+    const singleFundraiserId = Number(
+      url.searchParams.get("fundraiser_id") || 0
+    );
 
-    // Targeted instant sync for a single fundraiser wallet + withdrawals
     if (singleFundraiserId > 0) {
       ctx.waitUntil(
         (async () => {
@@ -76,7 +81,7 @@ export default {
     );
 
     return new Response(
-      "Sequential sync started in the background! Check your Cloudflare Worker logs to watch the progress in real-time.",
+      "Sequential sync with stale-record audit started in the background!",
       { status: 202 }
     );
   },
@@ -84,19 +89,42 @@ export default {
 
 async function runSequentialSync(env: Env) {
   const headers = await buildWpHeaders(env);
+  await ensureStaleRecordsTable(env);
 
-  // Execute strictly one by one to protect Edge memory and CMS limits
-  await syncCampaigns(env, WP_URL, headers);
-  await syncDonations(env, WP_URL, headers);
-  await syncDonors(env, WP_URL, headers);
+  await syncAndAuditTable(env, "campaigns", WP_URL, headers, () =>
+    syncCampaigns(env, WP_URL, headers)
+  );
+  await syncAndAuditTable(env, "donations", WP_URL, headers, () =>
+    syncDonations(env, WP_URL, headers)
+  );
+  await syncAndAuditTable(env, "donors", WP_URL, headers, () =>
+    syncDonors(env, WP_URL, headers)
+  );
   await syncDonorMeta(env);
-  await syncFundraisers(env, WP_URL, headers);
+
+  await syncAndAuditTable(env, "fundraisers", WP_URL, headers, () =>
+    syncFundraisers(env, WP_URL, headers)
+  );
   await syncFundraiserMeta(env);
-  await syncWithdrawalRequests(env, WP_URL, headers);
-  await syncFundraiserWallets(env, WP_URL, headers);
+
+  await syncAndAuditTable(env, "withdrawal_requests", WP_URL, headers, () =>
+    syncWithdrawalRequests(env, WP_URL, headers)
+  );
+  await syncAndAuditTable(env, "fundraiser_wallets", WP_URL, headers, () =>
+    syncFundraiserWallets(env, WP_URL, headers)
+  );
   await syncMetadata(env, WP_URL, headers);
-  await syncCampaignUpdates(env, WP_URL, headers);
-  await syncUsers(env, WP_URL, headers);
-  await syncFundraiserKyc(env, WP_URL, headers);
-  await syncActivities(env, WP_URL, headers);
+
+  await syncAndAuditTable(env, "campaign_updates", WP_URL, headers, () =>
+    syncCampaignUpdates(env, WP_URL, headers)
+  );
+  await syncAndAuditTable(env, "users", WP_URL, headers, () =>
+    syncUsers(env, WP_URL, headers)
+  );
+  await syncAndAuditTable(env, "fundraiser_kyc", WP_URL, headers, () =>
+    syncFundraiserKyc(env, WP_URL, headers)
+  );
+  await syncAndAuditTable(env, "activities", WP_URL, headers, () =>
+    syncActivities(env, WP_URL, headers)
+  );
 }
