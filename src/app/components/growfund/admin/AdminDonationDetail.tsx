@@ -21,6 +21,22 @@ const COMPLETED_STATUS_SET = new Set([
   "successful",
 ]);
 
+const GATEWAY_LABELS: Record<string, string> = {
+  zes_pay: "Waafi",
+  edahab_pay: "eDahab",
+  premier_wallet_pay: "Premier Wallet",
+  card_pay: "Credit / Debit Card",
+  sifalo: "Credit / Debit Card (Sifalo)",
+  sifalo_pay: "Credit / Debit Card (Sifalo)",
+  shalo: "Credit / Debit Card",
+  shalo_pay: "Credit / Debit Card",
+  bacs: "Bank / Offline",
+  cheque: "Check Payment",
+  cod: "Cash on Delivery",
+  manual: "Manual / Offline",
+  offline: "Offline Payment",
+};
+
 function deepValue(input: any, keys: string[]): any {
   if (!input || typeof input !== "object") return undefined;
   for (const key of keys) {
@@ -116,7 +132,6 @@ function resolveAdminDonorName(
   donorObj: Record<string, any>,
   donation: Record<string, any>
 ): string {
-  // 1. Prioritize `first_name` + `last_name` from `donation.donor`
   const dFirst = cleanText(donorObj?.first_name);
   const dLast = cleanText(donorObj?.last_name);
   const combinedDonor = [dFirst, dLast]
@@ -126,7 +141,6 @@ function resolveAdminDonorName(
 
   if (combinedDonor) return combinedDonor;
 
-  // 2. Non-placeholder display_name / name from `donation.donor`
   for (const candidate of [
     donorObj?.display_name,
     donorObj?.full_name,
@@ -136,7 +150,6 @@ function resolveAdminDonorName(
     if (cleaned && !isPlaceholderName(cleaned)) return cleaned;
   }
 
-  // 3. Top-level first_name + last_name on the donation record
   const rFirst = cleanText(donation?.donor_first_name ?? donation?.first_name);
   const rLast = cleanText(donation?.donor_last_name ?? donation?.last_name);
   const combinedRow = [rFirst, rLast]
@@ -146,7 +159,6 @@ function resolveAdminDonorName(
 
   if (combinedRow) return combinedRow;
 
-  // 4. Top-level donor_name / full_name
   for (const candidate of [
     donation?.donor_name,
     donation?.full_name,
@@ -156,7 +168,6 @@ function resolveAdminDonorName(
     if (cleaned && !isPlaceholderName(cleaned)) return cleaned;
   }
 
-  // 5. Username / email fallback
   for (const candidate of [
     donorObj?.username,
     donorObj?.email,
@@ -222,14 +233,67 @@ function formatBillingAddress(raw: any): string {
   return "";
 }
 
-function paymentMethodLabel(value: any) {
-  if (!value) return "—";
-  const parsed = parseJsonValue(value);
-  if (!parsed) return "—";
-  if (typeof parsed === "object") {
-    return String(parsed.label ?? parsed.name ?? parsed.type ?? "—");
+function prettifyGatewayToken(token: string): string {
+  const lower = token.toLowerCase();
+  if (GATEWAY_LABELS[lower]) return GATEWAY_LABELS[lower];
+  if (/^[a-z0-9]+(?:[_-][a-z0-9]+)+$/i.test(token)) {
+    return token
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
   }
-  return String(parsed);
+  return token;
+}
+
+function extractPaymentMethodFromCandidate(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  const parsed = parseJsonValue(raw);
+  if (!parsed) return "";
+
+  if (typeof parsed === "object" && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+
+    for (const labelKey of ["label", "title", "method_title"]) {
+      const text = cleanText(obj[labelKey]);
+      if (text) return prettifyGatewayToken(text);
+    }
+
+    for (const codeKey of ["name", "id", "slug", "gateway", "method"]) {
+      const code = cleanText(obj[codeKey]);
+      if (code) return prettifyGatewayToken(code);
+    }
+
+    const fallbackType = cleanText(obj.type);
+    if (fallbackType) return prettifyGatewayToken(fallbackType);
+
+    return "";
+  }
+
+  const str = cleanText(parsed);
+  return str ? prettifyGatewayToken(str) : "";
+}
+
+function resolvePaymentMethod(donation: Record<string, any>): string {
+  const candidates = [
+    donation?.payment_method,
+    donation?.transaction?.payment_method,
+    donation?.transaction?.gateway,
+    donation?.payment?.method,
+    donation?.payment?.payment_method,
+    donation?.payment_engine,
+    donation?.gateway,
+    donation?.gateway_id,
+  ];
+
+  for (const candidate of candidates) {
+    const resolved = extractPaymentMethodFromCandidate(candidate);
+    if (resolved) return resolved;
+  }
+
+  if (isTruthyFlag(donation?.is_manual)) {
+    return "Manual / Offline";
+  }
+
+  return "—";
 }
 
 function statusOf(row: any) {
@@ -389,6 +453,14 @@ function centsToMicro5(value: unknown): number {
   return decimalToScaledInt(value, 3);
 }
 
+function normalizeDisplayCurrency(rawCurrency: unknown, fallback = ""): string {
+  const cleaned = cleanText(rawCurrency);
+  if (!cleaned) return fallback;
+  const upper = cleaned.toUpperCase();
+  if (upper === "SOS" || upper === "SLSH") return "SLSH";
+  return upper;
+}
+
 function getCurrencyPrefix(rawCurrency?: string): string {
   const trimmed = String(rawCurrency ?? USD_SIGN).trim();
   const upper = trimmed.toUpperCase();
@@ -400,6 +472,9 @@ function getCurrencyPrefix(rawCurrency?: string): string {
   ) {
     return USD_SIGN;
   }
+  if (upper === "SOS" || upper === "SLSH") {
+    return "SLSH ";
+  }
   if (isThreeLetterAlpha(trimmed)) {
     try {
       const parts = new Intl.NumberFormat(undefined, {
@@ -408,13 +483,14 @@ function getCurrencyPrefix(rawCurrency?: string): string {
       }).formatToParts(0);
       const sym = parts.find((p) => p.type === "currency")?.value;
       if (sym) {
+        if (sym.toUpperCase() === "SOS") return "SLSH ";
         return isThreeLetterAlpha(sym) ? sym + " " : sym;
       }
     } catch {
       return upper + " ";
     }
   }
-  return trimmed;
+  return /^[A-Z]{2,6}$/i.test(trimmed) ? upper + " " : trimmed;
 }
 
 function formatMicro5(micro5: number, rawCurrency?: string): string {
@@ -427,6 +503,26 @@ function formatMicro5(micro5: number, rawCurrency?: string): string {
     "." +
     frac
   );
+}
+
+function formatOriginalMajorAmount(
+  rawAmount: unknown,
+  rawOriginalCurrency?: unknown
+): string {
+  const cleaned = cleanText(rawAmount);
+  if (!cleaned) return "—";
+
+  const parsed = Number(cleaned.replace(/,/g, ""));
+  if (!Number.isFinite(parsed)) return cleaned;
+
+  const code = normalizeDisplayCurrency(rawOriginalCurrency, "");
+  const prefix = code ? getCurrencyPrefix(code) : "";
+  const formatted = parsed.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 5,
+  });
+
+  return prefix + formatted;
 }
 
 function activityTitle(activity: any) {
@@ -714,25 +810,31 @@ export default function AdminDonationDetail({ donationId }: Props) {
   );
 
   // =========================================================================
-  // PAYMENT & TIMELINE FIELDS (5-Decimal Exact, No Rounding Up)
+  // PAYMENT, ORIGINAL CURRENCY & TIMELINE FIELDS (5-Decimal Exact)
   // =========================================================================
-  const paymentMethod = paymentMethodLabel(
-    donation?.transaction?.payment_method ??
-      donation?.transaction?.gateway ??
-      donation?.payment?.method ??
-      donation?.payment?.payment_method ??
-      donation?.payment_engine ??
-      donation?.gateway ??
-      donation?.payment_method
+  const paymentMethod = resolvePaymentMethod(donation);
+  const transactionId = cleanText(donation?.transaction_id);
+
+  const rawOriginalCurrency =
+    cleanText(donation?.original_currency) ||
+    cleanText(donation?.original_payment_currency) ||
+    cleanText(donation?.order_currency) ||
+    cleanText(donation?.payment_currency);
+
+  const originalCurrencyDisplay = normalizeDisplayCurrency(
+    rawOriginalCurrency,
+    "—"
   );
-  const originalCurrency = String(
-    donation?.original_payment_currency ??
-      donation?.original_currency ??
-      donation?.order_currency ??
-      donation?.payment_currency ??
-      donation?.currency ??
-      "—"
-  ).toUpperCase();
+
+  const originalDonationAmountDisplay = formatOriginalMajorAmount(
+    donation?.original_donation_amount,
+    rawOriginalCurrency
+  );
+
+  const originalTipAmountDisplay = formatOriginalMajorAmount(
+    donation?.original_tip_amount,
+    rawOriginalCurrency
+  );
 
   const grossRaw = Number(
     donation?.amount ?? donation?.donation_amount ?? donation?.total ?? 0
@@ -881,11 +983,13 @@ export default function AdminDonationDetail({ donationId }: Props) {
               </div>
             </div>
           </CardBox>
+
           <CardBox>
             <div className="mb-5 flex items-center justify-between">
               <h3 className="text-lg font-semibold">Payment</h3>
               <span className={statusPillClasses}>{statusBadge.label}</span>
             </div>
+
             <div className="rounded-md border border-ld">
               <div className="flex items-center justify-between border-b border-ld px-4 py-3">
                 <span>Donation</span>
@@ -905,6 +1009,12 @@ export default function AdminDonationDetail({ donationId }: Props) {
                   {formatMicro5(platformFeeMicro5, currency)}
                 </span>
               </div>
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Tip Amount</span>
+                <span className="tabular-nums">
+                  {formatMicro5(tipAmountMicro5, currency)}
+                </span>
+              </div>
               <div className="flex items-center justify-between px-4 py-3">
                 <strong>Net Amount</strong>
                 <strong className="tabular-nums text-success">
@@ -912,28 +1022,39 @@ export default function AdminDonationDetail({ donationId }: Props) {
                 </strong>
               </div>
             </div>
-            <div className="mt-4 grid gap-2 text-sm text-darklink sm:grid-cols-2">
-              <p>
-                Payment method{" "}
-                <span className="font-medium text-dark dark:text-white">
-                  {paymentMethod}
+
+            <h4 className="mb-2.5 mt-5 text-sm font-semibold text-darklink">
+              Checkout &amp; Original Currency
+            </h4>
+            <div className="rounded-md border border-ld">
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Payment Method</span>
+                <span className="font-medium">{paymentMethod}</span>
+              </div>
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Transaction ID</span>
+                <span className="tabular-nums">{transactionId || "—"}</span>
+              </div>
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Original Currency</span>
+                <span className="font-medium uppercase">
+                  {originalCurrencyDisplay}
                 </span>
-              </p>
-              <p>
-                Original payment currency{" "}
-                <span className="font-medium text-dark dark:text-white">
-                  {originalCurrency}
-                </span>
-              </p>
-              <p>
-                Tip Amount{" "}
-                <span className="font-medium tabular-nums text-dark dark:text-white">
-                  {formatMicro5(tipAmountMicro5, currency)}
-                </span>
-              </p>
+              </div>
+              <div className="flex items-center justify-between border-b border-ld px-4 py-3">
+                <span>Original Donation Amount</span>
+                <strong className="tabular-nums">
+                  {originalDonationAmountDisplay}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3">
+                <span>Original Tip Amount</span>
+                <span className="tabular-nums">{originalTipAmountDisplay}</span>
+              </div>
             </div>
           </CardBox>
         </div>
+
         <div className="space-y-5">
           <CardBox>
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
@@ -1011,6 +1132,7 @@ export default function AdminDonationDetail({ donationId }: Props) {
               </div>
             </div>
           </CardBox>
+
           {notes && (
             <CardBox>
               <h3 className="mb-3 text-lg font-semibold">Notes</h3>
