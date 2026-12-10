@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useRef,
 } from "react";
 
 import { useRouter, useSearchParams } from "next/navigation";
@@ -30,7 +31,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Description, Field, Input, Label } from '@headlessui/react'
+
+import {
+  Description,
+  Field,
+  Input,
+  Label,
+  Dialog,
+  DialogPanel,
+  DialogTitle,
+} from "@headlessui/react";
+
+
+const SHOW_PREMIER_BANK = false;
+const SHOW_OFFLINE_PAYMENT = false;
 
 interface CampaignData {
   id: number;
@@ -69,6 +83,197 @@ function parseSuggestedAmounts(value: unknown): number[] {
   }).filter((n: number): boolean => Number.isFinite(n));
   return [...new Set<number>(amounts)];
 }
+
+function PaymentProcessingDialog({
+  open,
+  isCard,
+  walletNumber,
+}: {
+  open: boolean;
+  isCard: boolean;
+  walletNumber: string;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onClose={() => {}}
+      className="relative z-[9999]"
+    >
+      {/* Background overlay */}
+      <div
+        className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+        aria-hidden="true"
+      />
+
+      {/* Popup container */}
+      <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
+        <DialogPanel className="w-full max-w-sm rounded-3xl bg-white dark:bg-darkgray p-6 sm:p-8 shadow-2xl">
+
+          {/* Payment icon */}
+          <div className="relative mx-auto mb-5 flex h-20 w-20 items-center justify-center">
+
+            <div className="absolute inset-0 rounded-full border-2 border-emerald-100 dark:border-emerald-900/50" />
+
+            <div className="absolute inset-0 animate-spin rounded-full border-2 border-transparent border-t-[#10b981]" />
+
+            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50 dark:bg-emerald-500/10">
+              <Icon
+                icon={
+                  isCard
+                    ? "solar:card-linear"
+                    : "solar:smartphone-2-linear"
+                }
+                className="h-8 w-8 text-[#10b981]"
+              />
+            </div>
+          </div>
+
+          {/* Heading */}
+          <DialogTitle className="text-center text-xl font-bold text-gray-900 dark:text-white">
+            {isCard
+              ? "Redirecting to secure payment"
+              : "Check your phone"}
+          </DialogTitle>
+
+          {/* Description */}
+          <p className="mt-3 text-center text-sm leading-relaxed text-gray-500 dark:text-gray-400">
+            {isCard
+              ? "You are being redirected to Sifalo Pay's secure card payment page to complete your donation."
+              : "A payment confirmation request from Sifalo Pay should appear on the mobile number you provided."}
+          </p>
+
+          {/* Mobile number */}
+          {!isCard && walletNumber && (
+            <div className="mt-4 text-center">
+              <span className="inline-flex items-center gap-2 rounded-full bg-gray-100 dark:bg-white/5 px-4 py-2 text-sm font-semibold text-gray-800 dark:text-gray-200">
+                <Icon
+                  icon="solar:phone-linear"
+                  className="h-4 w-4"
+                />
+                {walletNumber}
+              </span>
+            </div>
+          )}
+
+          {/* Instructions */}
+          <div className="mt-6 space-y-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-500/10 p-4">
+
+            {isCard ? (
+              <>
+                <div className="flex items-start gap-3">
+                  <Icon
+                    icon="solar:shield-check-linear"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#10b981]"
+                  />
+                  <p className="text-sm text-gray-700 dark:text-gray-200">
+                    Wait while we redirect you to
+                    <strong> Sifalo Pay.</strong>
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-3">
+                  <Icon
+                    icon="solar:card-linear"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#10b981]"
+                  />
+                  <p className="text-sm text-gray-700 dark:text-gray-200">
+                    Enter your card details on the secure
+                    payment page.
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-3">
+                  <Icon
+                    icon="solar:check-circle-linear"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#10b981]"
+                  />
+                  <p className="text-sm text-gray-700 dark:text-gray-200">
+                    Follow the instructions to complete
+                    your donation.
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-start gap-3">
+                  <Icon
+                    icon="solar:smartphone-2-linear"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#10b981]"
+                  />
+                  <p className="text-sm text-gray-700 dark:text-gray-200">
+                    Check your phone for a payment popup.
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-3">
+                  <Icon
+                    icon="solar:bell-bing-linear"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#10b981]"
+                  />
+                  <p className="text-sm text-gray-700 dark:text-gray-200">
+                    The payment request will be under the
+                    name <strong>Sifalo Pay.</strong>
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-3">
+                  <Icon
+                    icon="solar:lock-password-linear"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[#10b981]"
+                  />
+                  <p className="text-sm text-gray-700 dark:text-gray-200">
+                    Verify the amount and authorize the
+                    payment using your mobile wallet.
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Processing status */}
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-6 flex items-center justify-center gap-2"
+          >
+            <Icon
+              icon="solar:refresh-circle-linear"
+              className="h-5 w-5 animate-spin text-[#10b981]"
+            />
+
+            <span className="text-sm font-semibold text-[#10b981]">
+              {isCard
+                ? "Preparing secure checkout..."
+                : "Waiting for payment confirmation..."}
+            </span>
+          </div>
+
+          {/* Footer */}
+          <div className="mt-6 border-t border-gray-100 dark:border-gray-700 pt-5 text-center">
+
+            <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+              Please do not close or refresh this page
+              while your payment is being processed.
+            </p>
+
+            <div className="mt-3 flex items-center justify-center gap-1.5">
+              <Icon
+                icon="solar:shield-check-linear"
+                className="h-4 w-4 text-[#10b981]"
+              />
+
+              <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                Secure payment powered by HiilBox
+              </span>
+            </div>
+          </div>
+
+        </DialogPanel>
+      </div>
+    </Dialog>
+  );
+}
+
 
 function CheckoutContent() {
   const router = useRouter();
@@ -131,6 +336,8 @@ const [loadingGateways, setLoadingGateways] =
   useState(true);
   const [loading, setLoading] =
     useState(false);
+
+    const paymentInProgress = useRef(false);
 
   const [error, setError] =
     useState("");
@@ -486,6 +693,10 @@ const total = donationAmount + tipAmount;
   // --------------------------------------------------
 
   function validateForm() {
+
+    if (loadingGateways) {
+  return "Please wait while we prepare your payment methods.";
+}
     if (
       !amount ||
       !Number.isFinite(donationAmount) ||
@@ -520,6 +731,26 @@ const total = donationAmount + tipAmount;
 const selectedGateway = gateways.find(
   (gateway) => gateway.id === paymentMethod
 );
+
+
+if (!selectedGateway || selectedGateway.enabled === false) {
+  return "The selected payment method is currently unavailable.";
+}
+
+if (
+  (!SHOW_PREMIER_BANK &&
+    (
+      paymentGroup === "premier" ||
+      paymentMethod === "premier_wallet_pay"
+    )) ||
+  (!SHOW_OFFLINE_PAYMENT &&
+    (
+      paymentGroup === "bank" ||
+      ["bacs", "cod"].includes(paymentMethod)
+    ))
+) {
+  return "Please select an available payment method.";
+}
 
 if (
   selectedGateway?.requires_account &&
@@ -580,12 +811,16 @@ if (
   // SUBMIT
   // --------------------------------------------------
 
-  async function handleSubmit(
-    e: React.FormEvent<HTMLFormElement>
-  ) {
-    e.preventDefault();
+async function handleSubmit(
+  e: React.FormEvent<HTMLFormElement>
+) {
+  e.preventDefault();
 
-    setError("");
+  if (paymentInProgress.current) {
+    return;
+  }
+
+  setError("");
 
     const validationError =
       validateForm();
@@ -602,9 +837,10 @@ if (
       return;
     }
 
-    setLoading(true);
+    paymentInProgress.current = true;
+setLoading(true);
 
-    try {
+try {
       const result =
         await processCheckout({
           campaign_id: campaign.id,
@@ -659,7 +895,8 @@ if (
   rememberReceipt(receiptData);
   setReceipt(receiptData);
   setReceiptOpen(true);
-  setLoading(false);
+  paymentInProgress.current = false;
+setLoading(false);
   return;
 }
 
@@ -670,7 +907,8 @@ if (
         rememberReceipt(receiptData);
         setReceipt(receiptData);
         setReceiptOpen(true);
-        setLoading(false);
+       paymentInProgress.current = false;
+setLoading(false);
         return;
       }
 
@@ -711,7 +949,8 @@ if (
           : "Something went wrong while processing your donation."
       );
 
-      setLoading(false);
+      paymentInProgress.current = false;
+setLoading(false);
     }
   }
 
@@ -1011,8 +1250,23 @@ if (!campaign) {
                       available: Boolean(bankGateway),
                       icon: "solar:buildings-2-linear",
                     },
-                  ].map((option) => {
-                    const selected = option.key === "mobile" ? paymentGroup === "somali-wallets" : paymentGroup === option.key;
+                 
+].filter((option) => {
+  if (option.key === "premier" && !SHOW_PREMIER_BANK) {
+    return false;
+  }
+
+  if (option.key === "bank" && !SHOW_OFFLINE_PAYMENT) {
+    return false;
+  }
+
+  return loadingGateways || option.available;
+}).map((option) => {
+  const selected =
+    option.key === "mobile"
+      ? paymentGroup === "somali-wallets"
+      : paymentGroup === option.key;
+
                     
                    if (!option.available) return null;
 
@@ -1226,11 +1480,24 @@ disabled={
           </div>
         </form>
 
-        <DonationReceiptDialog
-          open={receiptOpen}
-          receipt={receipt}
-          onOpenChange={setReceiptOpen}
-        />
+       
+<PaymentProcessingDialog
+  open={
+    loading &&
+    (
+      paymentGroup === "somali-wallets" ||
+      paymentGroup === "card"
+    )
+  }
+  isCard={paymentGroup === "card"}
+  walletNumber={walletNumber}
+/>
+
+<DonationReceiptDialog
+  open={receiptOpen}
+  receipt={receipt}
+  onOpenChange={setReceiptOpen}
+/>
 
       </div>
     </main>
