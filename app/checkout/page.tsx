@@ -1377,8 +1377,8 @@ if (!campaign) {
               <hr className="border-gray-100 dark:border-gray-800 my-8" />
 
               <section> 
-                  <div className="bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-8 sticky top-24">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">Donation summary</h3>
+                  <div className=" items-center mb-2 top-24">
+                <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-6">Donation summary</h3>
                 
                 <div className="space-y-4 text-sm mb-6">
                   <div className="flex justify-between items-center text-gray-600 dark:text-gray-400">
