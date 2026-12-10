@@ -10,7 +10,7 @@ import React, {
 import { Icon } from "@iconify/react";
 import SimpleBar from "simplebar-react";
 import "simplebar-react/dist/simplebar.min.css";
-
+import { adminToken } from "@/app/components/growfund/admin/adminApi";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,13 +41,21 @@ type Activity = {
   meta?: any;
 };
 
+type NotificationResponse = {
+  success?: boolean;
+  message?: string;
+  data?: Activity[];
+  count?: number;
+};
+
+
 function getActivityVisual(activity: Activity) {
   const type = String(activity.type || "").toLowerCase();
 
   const campaign =
     activity.campaign_title ||
     activity.data?.campaign_title ||
-    "your campaign";
+    "the campaign";
 
   let title = String(activity.type || "Campaign activity")
     .replace(/[-_]/g, " ")
@@ -57,17 +65,110 @@ function getActivityVisual(activity: Activity) {
   let icon = "solar:bell-bing-line-duotone";
   let color = "bg-lightprimary text-primary";
 
+  const green =
+    "bg-green-100 text-green-600 dark:bg-green-500/10";
+
+  const blue =
+    "bg-blue-100 text-blue-600 dark:bg-blue-500/10";
+
+  const red =
+    "bg-red-100 text-red-600 dark:bg-red-500/10";
+
+  const purple =
+    "bg-purple-100 text-purple-600 dark:bg-purple-500/10";
+
+  const amber =
+    "bg-amber-100 text-amber-600 dark:bg-amber-500/10";
+
   if (
+    type.includes("fundraiser") &&
+    (
+      type.includes("created") ||
+      type.includes("registered") ||
+      type.includes("joined")
+    )
+  ) {
+    title = "New fundraiser registered";
+    message = "A new fundraiser has joined HiilBox.";
+    icon = "solar:user-plus-bold-duotone";
+    color = blue;
+
+  } else if (
+    type.includes("campaign") &&
+    type.includes("created")
+  ) {
+    title = "Campaign created";
+    message = `${campaign} has been created.`;
+    icon = "solar:flag-bold-duotone";
+    color = purple;
+
+  } else if (
+    type.includes("rejected") ||
+    type.includes("declined") ||
+    type.includes("failed") ||
+    type.includes("cancelled")
+  ) {
+    icon = "solar:danger-triangle-bold-duotone";
+    color = red;
+
+    if (type.includes("donation")) {
+      title = type.includes("cancelled")
+        ? "Donation cancelled"
+        : "Donation failed";
+
+      message = `${title} for ${campaign}.`;
+    }
+
+  } else if (
     type.includes("donation") &&
-    (type.includes("completed") || type.includes("paid"))
+    (
+      type.includes("completed") ||
+      type.includes("paid")
+    )
   ) {
     title = "Donation received";
     message = `A donation was received for ${campaign}.`;
     icon = "solar:hand-money-bold-duotone";
-    color = "bg-green-100 text-green-600 dark:bg-green-500/10";
+    color = green;
+
   } else if (type.includes("donation")) {
-    icon = "solar:hand-money-bold-duotone";
+    title = type.includes("created")
+      ? "New donation initiated"
+      : title;
+
     message = `Donation activity for ${campaign}.`;
+    icon = "solar:hand-money-bold-duotone";
+    color = blue;
+
+  } else if (
+    type.includes("withdrawal") ||
+    type.includes("payout") ||
+    type.includes("grant")
+  ) {
+    icon = "solar:wallet-money-bold-duotone";
+    color = amber;
+
+    if (
+      type.includes("requested") ||
+      type.includes("created")
+    ) {
+      title = "Withdrawal requested";
+      message = "A new withdrawal request was submitted.";
+
+    } else if (type.includes("approved")) {
+      title = "Withdrawal approved";
+      message = "A withdrawal request has been approved.";
+      color = green;
+
+    } else if (
+      type.includes("completed") ||
+      type.includes("paid")
+    ) {
+      title = "Withdrawal completed";
+      message = "A withdrawal has been completed.";
+      color = green;
+    }
+
   } else if (
     type.includes("target") ||
     type.includes("goal")
@@ -75,7 +176,8 @@ function getActivityVisual(activity: Activity) {
     title = "Campaign target updated";
     message = `The fundraising target for ${campaign} has changed.`;
     icon = "solar:target-bold-duotone";
-    color = "bg-blue-100 text-blue-600 dark:bg-blue-500/10";
+    color = blue;
+
   } else if (
     type.includes("approved") ||
     type.includes("published")
@@ -89,24 +191,22 @@ function getActivityVisual(activity: Activity) {
     }.`;
 
     icon = "solar:check-circle-bold-duotone";
-    color = "bg-green-100 text-green-600 dark:bg-green-500/10";
+    color = green;
+
   } else if (
-    type.includes("grant") ||
-    type.includes("payout") ||
-    type.includes("withdrawal")
+    type.includes("pending") ||
+    type.includes("submitted")
   ) {
-    icon = "solar:wallet-money-bold-duotone";
-    color = "bg-green-100 text-green-600 dark:bg-green-500/10";
-  } else if (
-    type.includes("rejected") ||
-    type.includes("failed") ||
-    type.includes("cancelled")
-  ) {
-    icon = "solar:danger-triangle-bold-duotone";
-    color = "bg-red-100 text-red-600 dark:bg-red-500/10";
+    title = type.includes("campaign")
+      ? "Campaign awaiting review"
+      : title;
+
+    icon = "solar:clock-circle-bold-duotone";
+    color = amber;
+
   } else if (type.includes("update")) {
     icon = "solar:pen-new-square-bold-duotone";
-    color = "bg-blue-100 text-blue-600 dark:bg-blue-500/10";
+    color = blue;
   }
 
   const backendMessage = [
@@ -116,7 +216,8 @@ function getActivityVisual(activity: Activity) {
     activity.meta?.message,
   ].find(
     (value) =>
-      typeof value === "string" && value.trim().length > 0
+      typeof value === "string" &&
+      value.trim().length > 0
   );
 
   return {
@@ -126,6 +227,7 @@ function getActivityVisual(activity: Activity) {
     color,
   };
 }
+
 
 function formatTime(value?: string) {
   if (!value) return "";
@@ -166,46 +268,96 @@ const Messages = () => {
   const [error, setError] = useState("");
   const [visibleCount, setVisibleCount] = useState(10);
   const [enabled, setEnabled] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+ 
+const fetchActivities = useCallback(async () => {
+  const userId = currentUserId();
+  const role = dashboardRole(savedDashboardUser());
 
-  const fetchActivities = useCallback(async () => {
-    const userId = currentUserId();
-    const role = dashboardRole(savedDashboardUser());
+  const admin = role === "admin";
+  const fundraiser = role === "fundraiser";
 
-    if (!userId || role !== "fundraiser") {
-      setEnabled(false);
-      setActivities([]);
-      setLoading(false);
-      return;
-    }
+  setIsAdmin(admin);
 
-    setEnabled(true);
+  if (!userId || (!admin && !fundraiser)) {
+    setEnabled(false);
+    setActivities([]);
+    setLoading(false);
+    setError("");
+    return;
+  }
 
-    try {
-      const response = await dashboardApi(
-        `fundraiser/${userId}/activities?page=1&per_page=50`
-      );
+  setEnabled(true);
 
-      if (response?.success === false) {
-        throw new Error("Unable to load activities.");
+  try {
+    let response;
+
+    if (admin) {
+      const token = adminToken();
+
+      if (!token) {
+        throw new Error("Please sign in again.");
       }
 
-      const rows = dashboardRows(response) as Activity[];
+      const result = await fetch(
+        "/api/admin/notifications",
+        {
+          method: "GET",
+          cache: "no-store",
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
 
-      setActivities(rows);
-      setError("");
-    } catch (err) {
-      console.error("Notification fetch failed:", err);
-      setError("Unable to load notifications.");
-    } finally {
-      setLoading(false);
+      
+response = (await result.json().catch(() => null)) as NotificationResponse | null;
+
+
+      if (!result.ok || response?.success !== true) {
+        throw new Error(
+          response?.message ||
+          "Unable to load admin notifications."
+        );
+      }
+
+    } else {
+      // Preserve the existing fundraiser notifications.
+      response = await dashboardApi(
+        `fundraiser/${userId}/activities?page=1&per_page=50`
+      );
     }
-  }, []);
+
+    if (response?.success === false) {
+      throw new Error("Unable to load activities.");
+    }
+
+    const rows = dashboardRows(response) as Activity[];
+
+    setActivities(rows);
+    setError("");
+
+  } catch (err) {
+    console.error("Notification fetch failed:", err);
+    setError("Unable to load notifications.");
+
+  } finally {
+    setLoading(false);
+  }
+}, []);
+
 
   useEffect(() => {
     const userId = currentUserId();
 
     if (userId) {
-      const key = `hiilbox_notification_read_${userId}`;
+      const role = dashboardRole(savedDashboardUser());
+
+const key =
+  role === "admin"
+    ? `hiilbox_admin_notification_read_${userId}`
+    : `hiilbox_notification_read_${userId}`;
 
       setStorageKey(key);
 
@@ -317,9 +469,10 @@ const Messages = () => {
 
             <div className="mt-2 flex items-center justify-between">
               <p className="text-xs text-darklink">
-                Your campaign activity
-              </p>
-
+  {isAdmin
+    ? "Platform-wide activity"
+    : "Your campaign activity"}
+</p>
               {unreadCount > 0 && (
                 <button
                   type="button"
@@ -373,9 +526,11 @@ const Messages = () => {
                 </h4>
 
                 <p className="mt-1 text-xs text-darklink">
-                  {enabled
-                    ? "Your campaign activities will appear here."
-                    : "Campaign notifications are available for fundraisers."}
+{enabled
+  ? isAdmin
+    ? "Platform notifications will appear here."
+    : "Your campaign activities will appear here."
+  : "No notifications available for your account."}
                 </p>
               </div>
             ) : (

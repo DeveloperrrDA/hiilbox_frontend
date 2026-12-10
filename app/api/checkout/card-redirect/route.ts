@@ -14,45 +14,26 @@ interface CardPaymentResponse {
   order_id?: number;
   payment_status?: string;
   redirect_url?: string;
-  message?: string;
-  errors?: string[];
 }
 
 export const dynamic = "force-dynamic";
 
-
 export async function GET(request: NextRequest) {
-
-  // Temporary Cloudflare environment diagnostic.
-  if (request.nextUrl.searchParams.get("diagnostic") === "1") {
-    return NextResponse.json(
-      {
-        secretConfigured: Boolean(
-          process.env.HIILBOX_CHECKOUT_SECRET?.trim()
-        ),
-        directCardEnabled:
-          process.env.HIILBOX_DIRECT_CARD_PAYMENT === "true",
-      },
-      {
-        headers: {
-          "Cache-Control": "no-store",
-        },
-      }
-    );
-  }
-
   const id = Number(
     request.nextUrl.searchParams.get("order_id")
   );
-
 
   const key =
     request.nextUrl.searchParams.get("key") ?? "";
 
   const headers = {
-    "Cache-Control": "no-store",
+    "Cache-Control": "private, no-store",
     "Referrer-Policy": "no-referrer",
   };
+
+  const wordpress = "https://cms.hiilbox.com";
+
+  let stage = "ORDER_VERIFICATION";
 
   if (!Number.isSafeInteger(id) || id <= 0 || !key) {
     return NextResponse.json(
@@ -62,7 +43,6 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // Verify the existing WooCommerce order.
     const response = await fetch(
       wcUrl(`/orders/${id}`),
       {
@@ -71,19 +51,26 @@ export async function GET(request: NextRequest) {
           Accept: "application/json",
         },
         cache: "no-store",
+        redirect: "manual",
       }
     );
 
     if (!response.ok) {
       return NextResponse.json(
-        { message: "Order could not be verified." },
+        {
+          message: "Order could not be verified.",
+          code: "ORDER_VERIFICATION_FAILED",
+          upstream_status: response.status,
+        },
         { status: 502, headers }
       );
     }
 
-    const order = (await response.json()) as WooCommerceOrder;
+    const order =
+      (await response.json()) as WooCommerceOrder;
 
     if (
+      Number(order.id) !== id ||
       order.order_key !== key ||
       !/shalo|sifalo|card_pay/i.test(
         String(order.payment_method ?? "")
@@ -109,13 +96,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const wordpress = (
-      process.env.NEXT_PUBLIC_WORDPRESS_URL ||
-      "https://cms.hiilbox.com"
-    ).replace(/\/$/, "");
-
-    // Preserve the original checkout when direct
-    // card payments are disabled.
+    // Preserve the original checkout when disabled.
     if (
       process.env.HIILBOX_DIRECT_CARD_PAYMENT !== "true"
     ) {
@@ -127,13 +108,15 @@ export async function GET(request: NextRequest) {
       url.searchParams.set("pay_for_order", "true");
       url.searchParams.set("key", key);
 
-      return NextResponse.redirect(url, {
+      return new Response(null, {
         status: 303,
-        headers,
+        headers: {
+          ...headers,
+          Location: url.toString(),
+        },
       });
     }
 
-    // Only the original Sifalo card gateway is supported.
     if (order.payment_method !== "card_pay") {
       return NextResponse.json(
         { message: "Unsupported direct card gateway." },
@@ -141,24 +124,23 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    stage = "CARD_CONFIGURATION";
+
     const secret =
-      process.env.HIILBOX_CHECKOUT_SECRET;
+      process.env.HIILBOX_CHECKOUT_SECRET?.trim();
 
     if (!secret) {
-      console.error(
-        "[HiilBox Card] Checkout secret is missing."
-      );
-
       return NextResponse.json(
         {
-          message:
-            "Card payment configuration is unavailable.",
+          message: "Card payment configuration unavailable.",
+          code: "CARD_SECRET_MISSING",
         },
         { status: 503, headers }
       );
     }
 
-    // Initiate payment through the WordPress bridge.
+    stage = "CARD_BRIDGE_CONNECTION";
+
     const paymentResponse = await fetch(
       `${wordpress}/wp-json/hiilbox/v1/card-payment`,
       {
@@ -173,32 +155,44 @@ export async function GET(request: NextRequest) {
           order_key: key,
         }),
         cache: "no-store",
-        redirect: "error",
+        redirect: "manual",
       }
     );
 
-const payment = (await paymentResponse
-  .json()
-  .catch(() => null)) as CardPaymentResponse | null;
+    if (
+      paymentResponse.status >= 300 &&
+      paymentResponse.status < 400
+    ) {
+      return NextResponse.json(
+        {
+          message:
+            "Unexpected payment server redirect. Contact support before retrying.",
+          code: "CARD_BRIDGE_REDIRECT",
+          upstream_status: paymentResponse.status,
+          order_id: id,
+        },
+        { status: 502, headers }
+      );
+    }
 
+    stage = "CARD_BRIDGE_RESPONSE";
+
+    const payment = (await paymentResponse
+      .json()
+      .catch(() => null)) as CardPaymentResponse | null;
 
     if (
       !paymentResponse.ok ||
       payment?.success !== true ||
-      typeof payment?.redirect_url !== "string"
+      Number(payment.order_id) !== id ||
+      typeof payment.redirect_url !== "string"
     ) {
-      console.error(
-        "[HiilBox Card] Payment initiation failed.",
-        {
-          orderId: id,
-          status: paymentResponse.status,
-        }
-      );
-
       return NextResponse.json(
         {
           message:
-            "Unable to open secure card payment. Please contact support before retrying.",
+            "Unable to open secure card payment. Contact support before retrying.",
+          code: "CARD_BRIDGE_REJECTED",
+          upstream_status: paymentResponse.status,
           order_id: id,
         },
         {
@@ -209,7 +203,8 @@ const payment = (await paymentResponse
       );
     }
 
-    // Validate the hosted Sifalo payment destination.
+    stage = "SIFALO_URL_VALIDATION";
+
     const paymentUrl = new URL(payment.redirect_url);
 
     const allowedHosts = [
@@ -227,34 +222,42 @@ const payment = (await paymentResponse
       !paymentUrl.searchParams.get("key") ||
       !paymentUrl.searchParams.get("token")
     ) {
-      console.error(
-        "[HiilBox Card] Invalid payment destination.",
-        { orderId: id }
-      );
-
       return NextResponse.json(
         {
           message: "Invalid secure payment destination.",
+          code: "SIFALO_URL_INVALID",
+          order_id: id,
         },
         { status: 502, headers }
       );
     }
 
-    // Redirect directly to Sifalo hosted card checkout.
-    return NextResponse.redirect(paymentUrl, {
+    stage = "SIFALO_REDIRECT";
+
+    return new Response(null, {
       status: 303,
-      headers,
+      headers: {
+        ...headers,
+        Location: paymentUrl.toString(),
+      },
     });
 
-  } catch {
-    console.error(
-      "[HiilBox Card] Unexpected payment error.",
-      { orderId: id }
-    );
+  } catch (error) {
+    console.error("[HiilBox Card] Payment error", {
+      orderId: id,
+      stage,
+      errorType:
+        error instanceof Error
+          ? error.name
+          : "UnknownError",
+    });
 
     return NextResponse.json(
       {
-        message: "Unable to open secure payment page.",
+        message:
+          "Unable to open secure payment page. Contact support before retrying.",
+        code: stage + "_FAILED",
+        order_id: id,
       },
       { status: 502, headers }
     );
