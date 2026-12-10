@@ -990,10 +990,10 @@ if (!campaign) {
         </button>
 
         <form onSubmit={handleSubmit}>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="flex flex-col items-start">
 
             {/* LEFT (8 cols) */}
-            <div className="lg:col-span-8 bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-10 flex flex-col">
+            <div className=" w-full bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-10 flex flex-col">
 
               {/* Responsive campaign progress and title */}
               <div className="flex items-center gap-4 sm:gap-6">
@@ -1374,11 +1374,10 @@ if (!campaign) {
                 </div>
               </section>
 
-            </div>
+              <hr className="border-gray-100 dark:border-gray-800 my-8" />
 
-            {/* RIGHT SUMMARY (4 cols) */}
-            <div className="lg:col-span-4 mt-8 lg:mt-0 order-last">
-              <div className="bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-8 sticky top-24">
+              <section> 
+                  <div className="bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_10px_rgb(0,0,0,0.02)] dark:shadow-none border border-gray-100 dark:border-gray-800 p-6 md:p-8 sticky top-24">
                 <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">Donation summary</h3>
                 
                 <div className="space-y-4 text-sm mb-6">
@@ -1475,7 +1474,11 @@ disabled={
                   Secure payment powered by HiilBox
                 </div>
               </div>
+              </section>
+
             </div>
+
+            
 
           </div>
         </form>
