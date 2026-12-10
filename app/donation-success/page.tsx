@@ -8,6 +8,7 @@ import DonationReceiptDialog, { type DonationReceipt } from "@/components/Donati
 type OrderState = {
   order_id: number;
   donation_id?: number | null;
+  donation_uid?: string | null;
   transaction_id: string | null;
   payment_method: string;
   status: string;
@@ -16,6 +17,9 @@ type OrderState = {
   currency?: string;
   donation_amount?: string;
   tip_amount?: string;
+  original_amount?: string | number | null;
+  original_currency?: string | null;
+  exchange_rate?: string | number | null;
   campaign_id?: number | null;
   donor_name?: string;
   date_created?: string | null;
@@ -62,15 +66,33 @@ function DonationSuccessContent() {
           } catch {}
         }
 
+        const resolvedCurrency = String(remembered.currency ?? data.currency ?? "USD");
+        const rawRate = Number(
+          remembered.exchangeRate ?? data.exchange_rate ?? 0
+        );
+        const resolvedRate =
+          Number.isFinite(rawRate) && rawRate > 0
+            ? rawRate
+            : resolvedCurrency.toUpperCase() === "SOS"
+              ? 12000
+              : null;
+
         const built: DonationReceipt = {
           donationId: remembered.donationId ?? data.donation_id ?? null,
+          donationUid: remembered.donationUid ?? data.donation_uid ?? null,
           orderId: data.order_id,
           transactionId: data.transaction_id,
           campaignTitle,
           amount: Number(remembered.amount ?? data.donation_amount ?? data.total ?? 0),
           tipAmount: Number(remembered.tipAmount ?? data.tip_amount ?? 0),
           total: Number(remembered.total ?? data.total ?? 0),
-          currency: String(remembered.currency ?? data.currency ?? "USD"),
+          currency: resolvedCurrency,
+          originalAmount:
+            remembered.originalAmount ??
+            (data.original_amount != null ? Number(data.original_amount) : null),
+          originalCurrency:
+            remembered.originalCurrency ?? data.original_currency ?? null,
+          exchangeRate: resolvedRate,
           donorName: String(remembered.donorName ?? data.donor_name ?? "Anonymous"),
           paymentMethod: String(remembered.paymentMethod ?? data.payment_method ?? "Payment"),
           paymentStatus: data.payment_status,

@@ -536,13 +536,21 @@ if (
   function buildReceipt(result: {
     order_id: number;
     donation_id?: number | null;
+    donation_uid?: string | null;
     transaction_id?: string | null;
     payment_method?: string;
     payment_status?: string;
+    exchange_rate?: number | null;
   }): DonationReceipt {
     const selectedGateway = gateways.find((gateway) => gateway.id === paymentMethod);
+    const effectiveRate =
+      result.exchange_rate != null && Number(result.exchange_rate) > 0
+        ? Number(result.exchange_rate)
+        : selectedRate;
+
     return {
       donationId: result.donation_id ?? null,
+      donationUid: result.donation_uid ?? null,
       orderId: result.order_id,
       transactionId: result.transaction_id ?? null,
       campaignTitle: campaign?.title || "Campaign",
@@ -550,6 +558,9 @@ if (
       tipAmount,
       total,
       currency,
+      originalAmount: total,
+      originalCurrency: currency,
+      exchangeRate: effectiveRate,
       donorName: isAnonymous ? "Anonymous" : `${firstName.trim()} ${lastName.trim()}`.trim(),
       paymentMethod: selectedGateway?.title || result.payment_method || paymentMethod,
       paymentStatus: result.payment_status || "paid",

@@ -19,6 +19,9 @@ export type DonationReceipt = {
   tipAmount?: number;
   total: number;
   currency: string;
+  usdAmount?: number | null;
+  usdTipAmount?: number | null;
+  usdTotal?: number | null;
   originalAmount?: number | null;
   originalCurrency?: string | null;
   exchangeRate?: number | null;
@@ -34,6 +37,11 @@ function safe(value: unknown, fallback = "-") {
   return text || fallback;
 }
 
+function formatCurrencyCode(currencyCode: string): string {
+  const code = String(currencyCode || "USD").trim().toUpperCase();
+  return code === "SOS" ? "SLSH" : code;
+}
+
 function formatMoney(value: number, currencyCode: string): string {
   const formatted = Number(value || 0).toLocaleString("en-US", {
     minimumFractionDigits: 2,
@@ -41,7 +49,7 @@ function formatMoney(value: number, currencyCode: string): string {
   });
   const code = String(currencyCode || "USD").trim().toUpperCase();
   if (code === "USD") return `$${formatted}`;
-  return `${code} ${formatted}`;
+  return `${formatCurrencyCode(code)} ${formatted}`;
 }
 
 function formatDateObj(date: Date): string {
@@ -151,27 +159,37 @@ export default function DonationReceiptDialog({
   let displayTip = rawTip;
   let displayTotal = rawTotal;
 
-  let usdDonation: number | null = null;
-  let usdTip: number | null = null;
-  let usdTotal: number | null = null;
+  let usdDonation: number | null =
+    currentReceipt.usdAmount != null &&
+    Number.isFinite(Number(currentReceipt.usdAmount))
+      ? Number(currentReceipt.usdAmount)
+      : null;
+  let usdTip: number | null =
+    currentReceipt.usdTipAmount != null &&
+    Number.isFinite(Number(currentReceipt.usdTipAmount))
+      ? Number(currentReceipt.usdTipAmount)
+      : null;
+  let usdTotal: number | null =
+    currentReceipt.usdTotal != null &&
+    Number.isFinite(Number(currentReceipt.usdTotal))
+      ? Number(currentReceipt.usdTotal)
+      : null;
 
   if (isForeignCurrency) {
     if (primaryCurrency !== "USD") {
-      // Amounts on receipt are already in the foreign currency (e.g. SOS from checkout)
       displayDonation = rawDonation;
       displayTip = rawTip;
       displayTotal = rawTotal;
 
       if (hasExchangeRate) {
-        usdDonation = rawDonation / rate;
-        usdTip = rawTip / rate;
-        usdTotal = rawTotal / rate;
+        if (usdDonation === null) usdDonation = rawDonation / rate;
+        if (usdTip === null) usdTip = rawTip / rate;
+        if (usdTotal === null) usdTotal = rawTotal / rate;
       }
     } else {
-      // Amounts on receipt are in USD (e.g. loaded from WC order endpoint with originalCurrency)
-      usdDonation = rawDonation;
-      usdTip = rawTip;
-      usdTotal = rawTotal;
+      if (usdDonation === null) usdDonation = rawDonation;
+      if (usdTip === null) usdTip = rawTip;
+      if (usdTotal === null) usdTotal = rawTotal;
 
       if (hasExchangeRate) {
         displayDonation = rawDonation * rate;
@@ -263,9 +281,6 @@ export default function DonationReceiptDialog({
       ["Payment Status", status],
     ];
 
-    if (isForeignCurrency && hasExchangeRate) {
-      rows.push(["Exchange rate", `1 USD = ${rate} ${displayCurrency}`]);
-    }
     if (currentReceipt.donationUid) {
       rows.push(["Donation UID", currentReceipt.donationUid]);
     }
