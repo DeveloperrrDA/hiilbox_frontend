@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 
 const OPEN_SHARE_EVENT = "hiilbox:open-campaign-share";
+const HIILBOX_LOGO_URL =
+  "https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp";
 
 export function openCampaignShareModal() {
   if (typeof window !== "undefined") {
@@ -199,7 +201,7 @@ function encodeQrMatrix(rawText: string): boolean[][] {
   }
 
   const drawFormatBits = (mask: number) => {
-    const data = (1 << 3) | mask; // ECC Level L = 01
+    const data = (1 << 3) | mask;
     let rem = data;
     for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
     const word = ((data << 10) | rem) ^ 0x5412;
@@ -236,7 +238,6 @@ function encodeQrMatrix(rawText: string): boolean[][] {
     }
   }
 
-  // Mask 0: (row + col) % 2 === 0
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
       if (!isFunc[r][c] && (r + c) % 2 === 0) {
@@ -251,7 +252,7 @@ function encodeQrMatrix(rawText: string): boolean[][] {
 
 function QrCodeSvg({
   value,
-  size = 112,
+  size = 104,
 }: {
   value: string;
   size?: number;
@@ -291,8 +292,26 @@ function QrCodeSvg({
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Story Poster Canvas Generator (1080 x 1920 PNG)                           */
+/*  Canvas Helpers & Graphic Generators (Social Card + Vertical Story)        */
 /* -------------------------------------------------------------------------- */
+
+function loadCorsImage(url?: string): Promise<HTMLImageElement | null> {
+  if (!url || !url.trim()) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(null), 3500);
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
 
 function wrapCanvasText(
   ctx: CanvasRenderingContext2D,
@@ -300,24 +319,427 @@ function wrapCanvasText(
   maxWidth: number,
   maxLines: number
 ): string[] {
-  const words = text.split(/\s+/);
+  const words = text.trim().split(/\s+/);
   const lines: string[] = [];
   let current = "";
 
-  for (const word of words) {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
     const candidate = current ? `${current} ${word}` : word;
     if (ctx.measureText(candidate).width <= maxWidth) {
       current = candidate;
     } else {
+      if (lines.length === maxLines - 1) {
+        let truncated = current || word;
+        while (
+          truncated.length > 1 &&
+          ctx.measureText(`${truncated}…`).width > maxWidth
+        ) {
+          truncated = truncated.slice(0, -1);
+        }
+        lines.push(`${truncated}…`);
+        return lines;
+      }
       if (current) lines.push(current);
       current = word;
-      if (lines.length === maxLines - 1) break;
     }
   }
   if (current && lines.length < maxLines) {
     lines.push(current);
   }
   return lines;
+}
+
+function drawVectorHiilboxLogo(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  scale = 1,
+  centered = false,
+  lightText = false
+) {
+  ctx.save();
+  const totalWidth = 178 * scale;
+  const startX = centered ? x - totalWidth / 2 : x;
+  const startY = centered ? y - 22 * scale : y;
+
+  // Emerald rounded emblem
+  ctx.fillStyle = "#01A14B";
+  ctx.beginPath();
+  ctx.roundRect(startX, startY, 44 * scale, 44 * scale, 12 * scale);
+  ctx.fill();
+
+  // White H/heart spark inside emblem
+  ctx.strokeStyle = "#FFFFFF";
+  ctx.lineWidth = 4.2 * scale;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(startX + 14 * scale, startY + 13 * scale);
+  ctx.lineTo(startX + 14 * scale, startY + 31 * scale);
+  ctx.moveTo(startX + 30 * scale, startY + 13 * scale);
+  ctx.lineTo(startX + 30 * scale, startY + 31 * scale);
+  ctx.moveTo(startX + 14 * scale, startY + 22 * scale);
+  ctx.lineTo(startX + 30 * scale, startY + 22 * scale);
+  ctx.stroke();
+
+  // Wordmark
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = `800 ${34 * scale}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = lightText ? "#FFFFFF" : "#111C2D";
+  ctx.fillText("Hiil", startX + 54 * scale, startY + 23 * scale);
+  const hiilW = ctx.measureText("Hiil").width;
+  ctx.fillStyle = lightText ? "#34D399" : "#01A14B";
+  ctx.fillText("Box", startX + 54 * scale + hiilW, startY + 23 * scale);
+  ctx.restore();
+}
+
+function drawLogoOrFallback(
+  ctx: CanvasRenderingContext2D,
+  logoImg: HTMLImageElement | null,
+  x: number,
+  y: number,
+  targetHeight: number,
+  centered = false,
+  lightText = false
+) {
+  if (logoImg && logoImg.naturalWidth > 0) {
+    const ratio = logoImg.naturalWidth / logoImg.naturalHeight;
+    const drawW = targetHeight * ratio;
+    const drawX = centered ? x - drawW / 2 : x;
+    const drawY = centered ? y - targetHeight / 2 : y;
+    ctx.drawImage(logoImg, drawX, drawY, drawW, targetHeight);
+  } else {
+    drawVectorHiilboxLogo(
+      ctx,
+      x,
+      y,
+      targetHeight / 44,
+      centered,
+      lightText
+    );
+  }
+}
+
+function drawStickerPill(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    cx: number;
+    cy: number;
+    angleDeg: number;
+    text: string;
+    fill: string;
+    textColor: string;
+    fontSize: number;
+    padX: number;
+    padY: number;
+  }
+) {
+  ctx.save();
+  ctx.translate(opts.cx, opts.cy);
+  ctx.rotate((opts.angleDeg * Math.PI) / 180);
+  ctx.font = `800 ${opts.fontSize}px system-ui, -apple-system, sans-serif`;
+  const textW = ctx.measureText(opts.text).width;
+  const innerW = textW + opts.padX * 2;
+  const innerH = opts.fontSize + opts.padY * 2;
+  const border = 8;
+  const outerW = innerW + border * 2;
+  const outerH = innerH + border * 2;
+
+  ctx.shadowColor = "rgba(17, 28, 45, 0.14)";
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.roundRect(-outerW / 2, -outerH / 2, outerW, outerH, outerH / 2);
+  ctx.fill();
+
+  ctx.shadowColor = "transparent";
+  ctx.fillStyle = opts.fill;
+  ctx.beginPath();
+  ctx.roundRect(-innerW / 2, -innerH / 2, innerW, innerH, innerH / 2);
+  ctx.fill();
+
+  ctx.fillStyle = opts.textColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(opts.text, 0, 1);
+  ctx.restore();
+}
+
+function drawHeartSticker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  angleDeg = -12
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((angleDeg * Math.PI) / 180);
+
+  // Outer white sticker frame
+  ctx.shadowColor = "rgba(17, 28, 45, 0.16)";
+  ctx.shadowBlur = 20;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.roundRect(-50, -50, 100, 100, 26);
+  ctx.fill();
+
+  // Inner yellow square
+  ctx.shadowColor = "transparent";
+  ctx.fillStyle = "#FDE047";
+  ctx.beginPath();
+  ctx.roundRect(-41, -41, 82, 82, 20);
+  ctx.fill();
+
+  // Heart outline
+  ctx.strokeStyle = "#1F2937";
+  ctx.lineWidth = 3.6;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(0, 18);
+  ctx.bezierCurveTo(-24, 2, -26, -17, -12, -21);
+  ctx.bezierCurveTo(-4, -23, 0, -16, 0, -12);
+  ctx.bezierCurveTo(0, -16, 4, -23, 12, -21);
+  ctx.bezierCurveTo(26, -17, 24, 2, 0, 18);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+async function generateSocialCardDataUrl(opts: {
+  title: string;
+  fundraiserName: string;
+  raisedAmount: number;
+  progress: number;
+  imageUrl?: string;
+}): Promise<string> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1200;
+  canvas.height = 630;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+
+  const [campaignImg, logoImg] = await Promise.all([
+    loadCorsImage(opts.imageUrl),
+    loadCorsImage(HIILBOX_LOGO_URL),
+  ]);
+
+  // Soft neutral canvas backdrop
+  ctx.fillStyle = "#F3F4F6";
+  ctx.fillRect(0, 0, 1200, 630);
+
+  // Main white rounded card
+  const cardX = 48;
+  const cardY = 40;
+  const cardW = 1104;
+  const cardH = 550;
+  const radius = 36;
+
+  ctx.save();
+  ctx.shadowColor = "rgba(17, 28, 45, 0.08)";
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, radius);
+  ctx.fill();
+  ctx.restore();
+
+  // Clip inside card for right photo panel
+  const photoX = 492;
+  const photoY = cardY;
+  const photoW = cardX + cardW - photoX;
+  const photoH = 382;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, radius);
+  ctx.clip();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(photoX, photoY, photoW, photoH);
+  ctx.clip();
+
+  if (campaignImg && campaignImg.naturalWidth > 0) {
+    // Soft ambient background fill (handles portrait images cleanly)
+    const bgScale =
+      Math.max(photoW / campaignImg.naturalWidth, photoH / campaignImg.naturalHeight) *
+      1.15;
+    const bgW = campaignImg.naturalWidth * bgScale;
+    const bgH = campaignImg.naturalHeight * bgScale;
+    ctx.filter = "blur(22px) brightness(0.88)";
+    ctx.drawImage(
+      campaignImg,
+      photoX + (photoW - bgW) / 2,
+      photoY + (photoH - bgH) / 2,
+      bgW,
+      bgH
+    );
+    ctx.filter = "none";
+
+    // Crisp foreground image
+    const fgScale = Math.min(
+      photoW / campaignImg.naturalWidth,
+      photoH / campaignImg.naturalHeight
+    );
+    const coversWell =
+      campaignImg.naturalWidth / campaignImg.naturalHeight >= 1.15;
+    const finalScale = coversWell
+      ? Math.max(
+          photoW / campaignImg.naturalWidth,
+          photoH / campaignImg.naturalHeight
+        )
+      : fgScale;
+    const fgW = campaignImg.naturalWidth * finalScale;
+    const fgH = campaignImg.naturalHeight * finalScale;
+    ctx.drawImage(
+      campaignImg,
+      photoX + (photoW - fgW) / 2,
+      photoY + (photoH - fgH) / 2,
+      fgW,
+      fgH
+    );
+  } else {
+    // Branded HiilBox Logo Fallback Panel
+    const grad = ctx.createLinearGradient(
+      photoX,
+      photoY,
+      photoX + photoW,
+      photoY + photoH
+    );
+    grad.addColorStop(0, "#ECFDF5");
+    grad.addColorStop(0.5, "#D1FAE5");
+    grad.addColorStop(1, "#E6FFFA");
+    ctx.fillStyle = grad;
+    ctx.fillRect(photoX, photoY, photoW, photoH);
+
+    // Decorative soft rings
+    ctx.fillStyle = "rgba(1, 161, 75, 0.07)";
+    ctx.beginPath();
+    ctx.arc(photoX + photoW * 0.82, photoY + 70, 140, 0, Math.PI * 2);
+    ctx.fill();
+
+    drawLogoOrFallback(
+      ctx,
+      logoImg,
+      photoX + photoW / 2,
+      photoY + photoH / 2 - 10,
+      74,
+      true,
+      false
+    );
+  }
+  ctx.restore();
+  ctx.restore();
+
+  // Left Column: Brand Mark + Title + Organizer
+  drawLogoOrFallback(ctx, logoImg, cardX + 52, cardY + 50, 38, false, false);
+
+  ctx.fillStyle = "#18181B";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.font = "800 42px system-ui, -apple-system, sans-serif";
+  const titleLines = wrapCanvasText(ctx, opts.title, 355, 4);
+  titleLines.forEach((line, idx) => {
+    ctx.fillText(line, cardX + 52, cardY + 152 + idx * 52);
+  });
+
+  ctx.fillStyle = "#52525B";
+  ctx.font = "700 24px system-ui, -apple-system, sans-serif";
+  ctx.fillText("Organized by", cardX + 52, cardY + 432);
+
+  ctx.fillStyle = "#71717A";
+  ctx.font = "500 28px system-ui, -apple-system, sans-serif";
+  const orgLines = wrapCanvasText(ctx, opts.fundraiserName, 340, 1);
+  ctx.fillText(orgLines[0] || "Organizer", cardX + 52, cardY + 472);
+
+  // Sticker 1: Tilted Yellow Heart overlapping top-left of photo
+  drawHeartSticker(ctx, photoX + 8, cardY + 110, -13);
+
+  // Sticker 2: Circular Progress Gauge overlapping bottom-left of photo
+  const ringCx = photoX + 66;
+  const ringCy = cardY + 420;
+  ctx.save();
+  ctx.shadowColor = "rgba(17, 28, 45, 0.12)";
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.arc(ringCx, ringCy, 108, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Track ring
+  ctx.strokeStyle = "#F1F5F9";
+  ctx.lineWidth = 18;
+  ctx.beginPath();
+  ctx.arc(ringCx, ringCy, 80, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Active emerald arc
+  const clamped = Math.max(0, Math.min(100, opts.progress));
+  if (clamped > 0) {
+    const startAngle = -Math.PI / 2;
+    const endAngle = startAngle + (clamped / 100) * Math.PI * 2;
+    const ringGrad = ctx.createLinearGradient(
+      ringCx - 80,
+      ringCy - 80,
+      ringCx + 80,
+      ringCy + 80
+    );
+    ringGrad.addColorStop(0, "#86EFAC");
+    ringGrad.addColorStop(1, "#01A14B");
+    ctx.strokeStyle = ringGrad;
+    ctx.lineWidth = 18;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(ringCx, ringCy, 80, startAngle, endAngle);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = "#18181B";
+  ctx.font = "800 38px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`${clamped}%`, ringCx, ringCy + 2);
+
+  // Sticker 3: Tilted Mint-Lime "$X raised" Pill
+  drawStickerPill(ctx, {
+    cx: photoX + 318,
+    cy: cardY + 402,
+    angleDeg: -3.5,
+    text: `$${opts.raisedAmount.toLocaleString()} raised`,
+    fill: "#BEF264",
+    textColor: "#14532D",
+    fontSize: 29,
+    padX: 30,
+    padY: 13,
+  });
+
+  // Sticker 4: Tilted Warm-Amber "Donate now!" Pill
+  drawStickerPill(ctx, {
+    cx: photoX + 388,
+    cy: cardY + 474,
+    angleDeg: 2.5,
+    text: "Donate now!",
+    fill: "#FDE047",
+    textColor: "#18181B",
+    fontSize: 27,
+    padX: 28,
+    padY: 12,
+  });
+
+  try {
+    return canvas.toDataURL("image/png");
+  } catch {
+    return opts.imageUrl
+      ? generateSocialCardDataUrl({ ...opts, imageUrl: undefined })
+      : "";
+  }
 }
 
 async function generateStoryPosterDataUrl(opts: {
@@ -335,7 +757,11 @@ async function generateStoryPosterDataUrl(opts: {
   const ctx = canvas.getContext("2d");
   if (!ctx) return "";
 
-  // Rich emerald background gradient
+  const [campaignImg, logoImg] = await Promise.all([
+    loadCorsImage(opts.imageUrl),
+    loadCorsImage(HIILBOX_LOGO_URL),
+  ]);
+
   const bg = ctx.createLinearGradient(0, 0, 1080, 1920);
   bg.addColorStop(0, "#022A15");
   bg.addColorStop(0.5, "#043F21");
@@ -343,114 +769,97 @@ async function generateStoryPosterDataUrl(opts: {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 1080, 1920);
 
-  // Decorative glow
-  const glow = ctx.createRadialGradient(540, 320, 60, 540, 320, 620);
-  glow.addColorStop(0, "rgba(18, 196, 139, 0.28)");
+  const glow = ctx.createRadialGradient(540, 300, 50, 540, 300, 620);
+  glow.addColorStop(0, "rgba(18, 196, 139, 0.3)");
   glow.addColorStop(1, "rgba(18, 196, 139, 0)");
   ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, 1080, 1000);
+  ctx.fillRect(0, 0, 1080, 980);
 
-  // Brand pill header
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = "800 52px system-ui, -apple-system, sans-serif";
+  drawLogoOrFallback(ctx, logoImg, 540, 118, 56, true, true);
+
+  ctx.fillStyle = "rgba(255,255,255,0.75)";
   ctx.textAlign = "center";
-  ctx.fillText("HiilBox", 540, 130);
+  ctx.font = "700 24px system-ui, -apple-system, sans-serif";
+  ctx.fillText("OFFICIAL CAMPAIGN STORY", 540, 182);
 
-  ctx.fillStyle = "rgba(255,255,255,0.72)";
-  ctx.font = "600 26px system-ui, -apple-system, sans-serif";
-  ctx.fillText("VERIFIED CAMPAIGN", 540, 178);
-
-  // Main white story card
   const cardX = 76;
   const cardY = 235;
   const cardW = 928;
-  const cardH = 1480;
+  const cardH = 1485;
   ctx.fillStyle = "#FFFFFF";
   ctx.beginPath();
   ctx.roundRect(cardX, cardY, cardW, cardH, 44);
   ctx.fill();
 
-  // Attempt CORS-safe campaign image draw
-  let drewHeroImage = false;
-  if (opts.imageUrl) {
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        const timer = window.setTimeout(() => reject(new Error("timeout")), 2500);
-        el.crossOrigin = "anonymous";
-        el.onload = () => {
-          window.clearTimeout(timer);
-          resolve(el);
-        };
-        el.onerror = () => {
-          window.clearTimeout(timer);
-          reject(new Error("img-error"));
-        };
-        el.src = opts.imageUrl!;
-      });
+  const mediaX = cardX + 36;
+  const mediaY = cardY + 36;
+  const mediaW = cardW - 72;
+  const mediaH = 470;
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(cardX + 36, cardY + 36, cardW - 72, 460, 28);
-      ctx.clip();
-      const scale = Math.max(
-        (cardW - 72) / img.width,
-        460 / img.height
-      );
-      const dw = img.width * scale;
-      const dh = img.height * scale;
-      ctx.drawImage(
-        img,
-        cardX + 36 + (cardW - 72 - dw) / 2,
-        cardY + 36 + (460 - dh) / 2,
-        dw,
-        dh
-      );
-      ctx.restore();
-      drewHeroImage = true;
-    } catch {
-      drewHeroImage = false;
-    }
-  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(mediaX, mediaY, mediaW, mediaH, 30);
+  ctx.clip();
 
-  if (!drewHeroImage) {
-    const heroGrad = ctx.createLinearGradient(
-      cardX + 36,
-      cardY + 36,
-      cardX + cardW - 36,
-      cardY + 496
+  if (campaignImg && campaignImg.naturalWidth > 0) {
+    const scale = Math.max(
+      mediaW / campaignImg.naturalWidth,
+      mediaH / campaignImg.naturalHeight
     );
-    heroGrad.addColorStop(0, "#01A14B");
-    heroGrad.addColorStop(1, "#046C36");
+    const dw = campaignImg.naturalWidth * scale;
+    const dh = campaignImg.naturalHeight * scale;
+    ctx.drawImage(
+      campaignImg,
+      mediaX + (mediaW - dw) / 2,
+      mediaY + (mediaH - dh) / 2,
+      dw,
+      dh
+    );
+  } else {
+    // HiilBox Logo Fallback inside Story Hero
+    const heroGrad = ctx.createLinearGradient(
+      mediaX,
+      mediaY,
+      mediaX + mediaW,
+      mediaY + mediaH
+    );
+    heroGrad.addColorStop(0, "#ECFDF5");
+    heroGrad.addColorStop(1, "#D1FAE5");
     ctx.fillStyle = heroGrad;
-    ctx.beginPath();
-    ctx.roundRect(cardX + 36, cardY + 36, cardW - 72, 460, 28);
-    ctx.fill();
+    ctx.fillRect(mediaX, mediaY, mediaW, mediaH);
 
-    ctx.fillStyle = "rgba(255,255,255,0.92)";
-    ctx.font = "800 54px system-ui, -apple-system, sans-serif";
-    ctx.fillText("Support This Cause", 540, cardY + 280);
+    drawLogoOrFallback(
+      ctx,
+      logoImg,
+      mediaX + mediaW / 2,
+      mediaY + mediaH / 2,
+      92,
+      true,
+      false
+    );
   }
+  ctx.restore();
 
-  // Organizer & Title
+  // Playful Heart Sticker on corner of hero
+  drawHeartSticker(ctx, mediaX + mediaW - 74, mediaY + 66, 10);
+
   ctx.textAlign = "left";
   ctx.fillStyle = "#01A14B";
   ctx.font = "700 26px system-ui, -apple-system, sans-serif";
   ctx.fillText(
     `Organized by ${opts.fundraiserName}`,
     cardX + 56,
-    cardY + 565
+    cardY + 575
   );
 
   ctx.fillStyle = "#111C2D";
   ctx.font = "800 46px system-ui, -apple-system, sans-serif";
   const titleLines = wrapCanvasText(ctx, opts.title, cardW - 112, 3);
   titleLines.forEach((line, idx) => {
-    ctx.fillText(line, cardX + 56, cardY + 635 + idx * 58);
+    ctx.fillText(line, cardX + 56, cardY + 645 + idx * 58);
   });
 
-  // Progress bar
-  const barY = cardY + 850;
+  const barY = cardY + 855;
   const barW = cardW - 112;
   ctx.fillStyle = "#E5E7EB";
   ctx.beginPath();
@@ -479,7 +888,6 @@ async function generateStoryPosterDataUrl(opts: {
     barY + 128
   );
 
-  // QR Box inside poster
   const qrMatrix = encodeQrMatrix(opts.shareUrl);
   const qrBoxY = barY + 185;
   ctx.fillStyle = "#F8FAFC";
@@ -525,9 +933,8 @@ async function generateStoryPosterDataUrl(opts: {
     qrBoxY + 220
   );
 
-  // Footer URL
   ctx.textAlign = "center";
-  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.fillStyle = "rgba(255,255,255,0.86)";
   ctx.font = "600 26px system-ui, -apple-system, sans-serif";
   ctx.fillText(opts.shareUrl, 540, 1815);
 
@@ -538,6 +945,319 @@ async function generateStoryPosterDataUrl(opts: {
       ? generateStoryPosterDataUrl({ ...opts, imageUrl: undefined })
       : "";
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Live DOM Preview of the Shareable Sticker Graphic (with Logo Fallback)    */
+/* -------------------------------------------------------------------------- */
+
+function ShareableGraphicLiveCard({
+  title,
+  fundraiserName,
+  raisedAmount,
+  progress,
+  imageUrl,
+}: {
+  title: string;
+  fundraiserName: string;
+  raisedAmount: number;
+  progress: number;
+  imageUrl?: string;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
+
+  const hasCampaignImage = Boolean(imageUrl && imageUrl.trim()) && !imgFailed;
+  const clamped = Math.max(0, Math.min(100, progress));
+  const ringSize = 68;
+  const stroke = 6.5;
+  const r = (ringSize - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const offset = circ - (clamped / 100) * circ;
+
+  return (
+    <div className="relative overflow-hidden rounded-2xl border border-gray-200/90 dark:border-gray-700/80 bg-white dark:bg-[#161F30] shadow-sm select-none">
+      <div className="grid grid-cols-12 min-h-[196px]">
+        {/* Left Copy Column */}
+        <div className="col-span-5 flex flex-col justify-between p-4 pr-2 z-10">
+          <div>
+            <img
+              src={HIILBOX_LOGO_URL}
+              alt="HiilBox"
+              className="h-5 w-auto object-contain"
+            />
+            <p className="mt-2.5 line-clamp-3 text-[13px] sm:text-[14px] font-extrabold leading-snug text-[#111c2d] dark:text-white">
+              {title}
+            </p>
+          </div>
+
+          <div className="mt-4 pt-2">
+            <p className="text-[10px] font-bold text-gray-500 dark:text-gray-400">
+              Organized by
+            </p>
+            <p className="truncate text-[11px] font-medium text-gray-600 dark:text-gray-300">
+              {fundraiserName}
+            </p>
+          </div>
+        </div>
+
+        {/* Right Photo / Fallback Logo Column */}
+        <div className="col-span-7 relative flex flex-col">
+          <div className="relative h-[132px] w-full overflow-hidden bg-gradient-to-br from-emerald-50 via-emerald-100/70 to-teal-50 dark:from-emerald-950/60 dark:via-emerald-900/30 dark:to-gray-900">
+            {hasCampaignImage ? (
+              <>
+                <img
+                  src={imageUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full scale-110 object-cover blur-md opacity-75"
+                />
+                <img
+                  src={imageUrl}
+                  alt={title}
+                  onError={() => setImgFailed(true)}
+                  className="relative h-full w-full object-cover"
+                />
+              </>
+            ) : (
+              <div className="flex h-full w-full items-center justify-center p-6">
+                <img
+                  src={HIILBOX_LOGO_URL}
+                  alt="HiilBox"
+                  className="max-h-10 w-auto object-contain drop-shadow-xs"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Bottom white strip behind stickers */}
+          <div className="flex-1 bg-white dark:bg-[#161F30]" />
+
+          {/* Tilted Yellow Heart Sticker */}
+          <div className="absolute -left-3.5 top-4 -rotate-12 rounded-xl bg-white p-1 shadow-md">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FDE047] text-gray-900">
+              <svg
+                className="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+              </svg>
+            </div>
+          </div>
+
+          {/* Circular Progress Gauge Sticker */}
+          <div className="absolute -left-3 bottom-2.5 flex h-[76px] w-[76px] items-center justify-center rounded-full bg-white dark:bg-[#1E293B] p-1 shadow-md">
+            <svg
+              width={ringSize}
+              height={ringSize}
+              viewBox={`0 0 ${ringSize} ${ringSize}`}
+              className="-rotate-90"
+            >
+              <circle
+                cx={ringSize / 2}
+                cy={ringSize / 2}
+                r={r}
+                fill="transparent"
+                stroke="currentColor"
+                strokeWidth={stroke}
+                className="text-gray-100 dark:text-gray-700"
+              />
+              <circle
+                cx={ringSize / 2}
+                cy={ringSize / 2}
+                r={r}
+                fill="transparent"
+                stroke="#16A34A"
+                strokeWidth={stroke}
+                strokeLinecap="round"
+                strokeDasharray={circ}
+                strokeDashoffset={offset}
+              />
+            </svg>
+            <span className="absolute text-xs font-extrabold text-gray-900 dark:text-white">
+              {clamped}%
+            </span>
+          </div>
+
+          {/* Tilted Mint-Lime Raised Sticker */}
+          <div className="absolute left-14 bottom-9 -rotate-3 rounded-full bg-white p-0.5 shadow-md">
+            <div className="rounded-full bg-[#BEF264] px-2.5 py-0.5 text-[11px] font-extrabold text-[#14532D] whitespace-nowrap">
+              ${raisedAmount.toLocaleString()} raised
+            </div>
+          </div>
+
+          {/* Tilted Warm-Yellow Donate Now Sticker */}
+          <div className="absolute right-2.5 bottom-2 rotate-2 rounded-full bg-white p-0.5 shadow-md">
+            <div className="rounded-full bg-[#FDE047] px-2.5 py-0.5 text-[10.5px] font-extrabold text-gray-900 whitespace-nowrap">
+              Donate now!
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Website Widget Builder (Large, Medium, Small Live Preview + Embed HTML)   */
+/* -------------------------------------------------------------------------- */
+
+type WidgetSize = "large" | "medium" | "small";
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildEmbedWidgetHtml(opts: {
+  size: WidgetSize;
+  shareUrl: string;
+  donateUrl: string;
+  title: string;
+  imageUrl?: string;
+  raisedAmount: number;
+  goalAmount: number;
+  progress: number;
+}): string {
+  const safeTitle = escapeHtml(opts.title);
+  const clamped = Math.max(0, Math.min(100, opts.progress));
+  const hasImg = Boolean(opts.imageUrl && opts.imageUrl.trim());
+  const heroSrc = hasImg ? escapeHtml(opts.imageUrl!.trim()) : HIILBOX_LOGO_URL;
+
+  if (opts.size === "small") {
+    return `<div class="hiilbox-embed" data-url="${opts.shareUrl}/widget/small" style="max-width:260px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;padding:16px;box-sizing:border-box;box-shadow:0 4px 14px rgba(0,0,0,0.05);text-align:center;"><a href="${opts.shareUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-bottom:12px;text-decoration:none;"><img src="${HIILBOX_LOGO_URL}" alt="HiilBox" style="height:24px;width:auto;object-fit:contain;" /></a><a href="${opts.donateUrl}" target="_blank" rel="noopener noreferrer" style="display:block;width:100%;background:#043F21;color:#A7F3D0;font-weight:800;font-size:14px;padding:11px 18px;border-radius:9999px;text-decoration:none;box-sizing:border-box;">Donate</a></div>`;
+  }
+
+  const mediaBlock =
+    opts.size === "large"
+      ? hasImg
+        ? `<a href="${opts.shareUrl}" target="_blank" rel="noopener noreferrer" style="display:block;width:100%;height:170px;background:#ecfdf5;overflow:hidden;"><img src="${heroSrc}" alt="${safeTitle}" onerror="this.src='${HIILBOX_LOGO_URL}';this.style.objectFit='contain';this.style.padding='36px';" style="width:100%;height:100%;object-fit:cover;display:block;" /></a>`
+        : `<a href="${opts.shareUrl}" target="_blank" rel="noopener noreferrer" style="display:flex;align-items:center;justify-content:center;width:100%;height:170px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);text-decoration:none;"><img src="${HIILBOX_LOGO_URL}" alt="HiilBox" style="height:40px;width:auto;object-fit:contain;" /></a>`
+      : "";
+
+  return `<div class="hiilbox-embed" data-url="${opts.shareUrl}/widget/${opts.size}" style="max-width:300px;font-family:system-ui,-apple-system,sans-serif;background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;overflow:hidden;box-sizing:border-box;box-shadow:0 4px 16px rgba(0,0,0,0.06);"><div style="padding:14px 16px;text-align:center;background:#ffffff;"><a href="${opts.shareUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;"><img src="${HIILBOX_LOGO_URL}" alt="HiilBox" style="height:24px;width:auto;object-fit:contain;" /></a></div>${mediaBlock}<div style="padding:16px 18px 18px;"><a href="${opts.shareUrl}" target="_blank" rel="noopener noreferrer" style="display:block;color:#111c2d;font-weight:800;font-size:15px;line-height:1.35;text-decoration:none;margin-bottom:12px;">${safeTitle}</a><div style="height:8px;width:100%;background:#f1f5f9;border-radius:9999px;overflow:hidden;margin-bottom:10px;"><div style="height:100%;width:${clamped}%;background:linear-gradient(90deg,#4ade80,#01A14B);border-radius:9999px;"></div></div><div style="font-size:12.5px;font-weight:800;color:#111c2d;margin-bottom:16px;">$${opts.raisedAmount.toLocaleString()} raised of $${opts.goalAmount.toLocaleString()} goal</div><a href="${opts.donateUrl}" target="_blank" rel="noopener noreferrer" style="display:block;width:100%;background:#043F21;color:#A7F3D0;font-weight:800;font-size:14px;text-align:center;padding:12px 18px;border-radius:9999px;text-decoration:none;box-sizing:border-box;">Donate</a></div></div>`;
+}
+
+function WebsiteWidgetPreviewCard({
+  size,
+  title,
+  imageUrl,
+  raisedAmount,
+  goalAmount,
+  progress,
+}: {
+  size: WidgetSize;
+  title: string;
+  imageUrl?: string;
+  raisedAmount: number;
+  goalAmount: number;
+  progress: number;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
+
+  const hasCampaignImage = Boolean(imageUrl && imageUrl.trim()) && !imgFailed;
+  const clamped = Math.max(0, Math.min(100, progress));
+
+  if (size === "small") {
+    return (
+      <div className="mx-auto w-full max-w-[250px] rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161F30] p-4 text-center shadow-sm transition-all">
+        <div className="flex justify-center pb-3">
+          <img
+            src={HIILBOX_LOGO_URL}
+            alt="HiilBox"
+            className="h-6 w-auto object-contain"
+          />
+        </div>
+        <p className="mb-3 line-clamp-1 text-xs font-bold text-[#111c2d] dark:text-gray-200">
+          {title}
+        </p>
+        <div className="w-full rounded-full bg-[#043F21] py-2.5 text-center text-sm font-extrabold text-[#A7F3D0]">
+          Donate
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-[290px] overflow-hidden rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161F30] shadow-sm transition-all">
+      {/* Top Centered Brand Header */}
+      <div className="flex items-center justify-center py-3.5 px-4 bg-white dark:bg-[#161F30]">
+        <img
+          src={HIILBOX_LOGO_URL}
+          alt="HiilBox"
+          className="h-6 w-auto object-contain"
+        />
+      </div>
+
+      {/* Large Size Media Banner (Blurred backdrop + photo, or HiilBox Logo fallback) */}
+      {size === "large" && (
+        <div className="relative h-40 w-full overflow-hidden bg-gradient-to-br from-emerald-50 via-emerald-100/70 to-teal-50 dark:from-emerald-950/60 dark:to-gray-900">
+          {hasCampaignImage ? (
+            <>
+              <img
+                src={imageUrl}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full scale-110 object-cover blur-md opacity-80"
+              />
+              <img
+                src={imageUrl}
+                alt={title}
+                onError={() => setImgFailed(true)}
+                className="relative mx-auto h-full w-full object-contain"
+              />
+            </>
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6">
+              <img
+                src={HIILBOX_LOGO_URL}
+                alt="HiilBox"
+                className="h-9 w-auto object-contain"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Card Body */}
+      <div className="p-4.5 px-5 pb-5 pt-4 text-left">
+        <h4 className="line-clamp-2 text-[15px] font-extrabold leading-snug text-[#111c2d] dark:text-white">
+          {title}
+        </h4>
+
+        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[#52b946] to-[#01A14B]"
+            style={{ width: `${clamped}%` }}
+          />
+        </div>
+
+        <p className="mt-2.5 text-xs font-extrabold text-[#111c2d] dark:text-gray-200">
+          ${raisedAmount.toLocaleString()} raised of $
+          {goalAmount.toLocaleString()} goal
+        </p>
+
+        <div className="mt-4 w-full rounded-full bg-[#043F21] py-2.5 text-center text-sm font-extrabold text-[#A7F3D0]">
+          Donate
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -556,6 +1276,7 @@ export interface CampaignQuickShareModalProps {
 
 type ModalView = "main" | "poster" | "widget";
 type MessageLang = "en" | "so";
+type GraphicFormat = "card" | "story";
 
 export default function CampaignQuickShareModal({
   campaignId,
@@ -575,6 +1296,9 @@ export default function CampaignQuickShareModal({
   const [msgCopied, setMsgCopied] = useState(false);
   const [widgetCopied, setWidgetCopied] = useState(false);
 
+  const [widgetSize, setWidgetSize] = useState<WidgetSize>("large");
+  const [graphicFormat, setGraphicFormat] = useState<GraphicFormat>("card");
+
   const [lang, setLang] = useState<MessageLang>("en");
   const [customMessages, setCustomMessages] = useState<{
     en: string;
@@ -584,8 +1308,9 @@ export default function CampaignQuickShareModal({
     so: `Fadlan igala qayb qaado taageerada ololahan "${title}" ee HiilBox. Deeq kasta iyo faafin kastaba wax weyn ayay taraysaa!`,
   }));
 
-  const [posterUrl, setPosterUrl] = useState<string>("");
-  const [generatingPoster, setGeneratingPoster] = useState(false);
+  const [cardDataUrl, setCardDataUrl] = useState<string>("");
+  const [storyDataUrl, setStoryDataUrl] = useState<string>("");
+  const [generatingGraphic, setGeneratingGraphic] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -603,7 +1328,8 @@ export default function CampaignQuickShareModal({
     return () => window.removeEventListener(OPEN_SHARE_EVENT, handleOpen);
   }, []);
 
-  const shareUrl = `${origin}/campaigns/${campaignId}`;
+  const shareUrl = `${origin}/campaign/${campaignId}`;
+  const donateUrl = `${origin}/checkout?campaign=${campaignId}&title=${encodeURIComponent(title)}`;
   const activeMessage = customMessages[lang];
   const fullShareText = `${activeMessage}\n${shareUrl}`;
 
@@ -616,7 +1342,6 @@ export default function CampaignQuickShareModal({
       setter(true);
       window.setTimeout(() => setter(false), 2200);
     } catch {
-      // Fallback copy
       const ta = document.createElement("textarea");
       ta.value = text;
       document.body.appendChild(ta);
@@ -632,33 +1357,43 @@ export default function CampaignQuickShareModal({
     window.open(url, "_blank", "noopener,noreferrer,width=640,height=660");
   };
 
-  const handleOpenPoster = useCallback(
-    async (autoDownload = false) => {
-      setView("poster");
-      let dataUrl = posterUrl;
-      if (!dataUrl) {
-        setGeneratingPoster(true);
-        dataUrl = await generateStoryPosterDataUrl({
-          title,
-          fundraiserName,
-          raisedAmount,
-          goalAmount,
-          progress,
-          shareUrl,
-          imageUrl,
-        });
-        setPosterUrl(dataUrl);
-        setGeneratingPoster(false);
-      }
-      if (autoDownload && dataUrl) {
-        const a = document.createElement("a");
-        a.href = dataUrl;
-        a.download = `hiilbox-campaign-${campaignId}-story.png`;
-        a.click();
+  const ensureGraphicGenerated = useCallback(
+    async (format: GraphicFormat): Promise<string> => {
+      if (format === "card" && cardDataUrl) return cardDataUrl;
+      if (format === "story" && storyDataUrl) return storyDataUrl;
+
+      setGeneratingGraphic(true);
+      try {
+        if (format === "card") {
+          const url = await generateSocialCardDataUrl({
+            title,
+            fundraiserName,
+            raisedAmount,
+            progress,
+            imageUrl,
+          });
+          setCardDataUrl(url);
+          return url;
+        } else {
+          const url = await generateStoryPosterDataUrl({
+            title,
+            fundraiserName,
+            raisedAmount,
+            goalAmount,
+            progress,
+            shareUrl,
+            imageUrl,
+          });
+          setStoryDataUrl(url);
+          return url;
+        }
+      } finally {
+        setGeneratingGraphic(false);
       }
     },
     [
-      posterUrl,
+      cardDataUrl,
+      storyDataUrl,
       title,
       fundraiserName,
       raisedAmount,
@@ -666,9 +1401,31 @@ export default function CampaignQuickShareModal({
       progress,
       shareUrl,
       imageUrl,
-      campaignId,
     ]
   );
+
+  const handleOpenGraphicsStudio = useCallback(
+    async (format: GraphicFormat, autoDownload = false) => {
+      setGraphicFormat(format);
+      if (!autoDownload) {
+        setView("poster");
+      }
+      const dataUrl = await ensureGraphicGenerated(format);
+      if (autoDownload && dataUrl) {
+        const a = document.createElement("a");
+        a.href = dataUrl;
+        a.download = `hiilbox-campaign-${campaignId}-${format}.png`;
+        a.click();
+      }
+    },
+    [ensureGraphicGenerated, campaignId]
+  );
+
+  useEffect(() => {
+    if (view === "poster") {
+      ensureGraphicGenerated(graphicFormat);
+    }
+  }, [view, graphicFormat, ensureGraphicGenerated]);
 
   const handlePrintQr = () => {
     const matrix = encodeQrMatrix(shareUrl);
@@ -688,12 +1445,12 @@ export default function CampaignQuickShareModal({
     win.document.write(`<!doctype html>
       <html>
         <head>
-          <title>${title.replace(/</g, "&lt;")} - QR Poster</title>
+          <title>${escapeHtml(title)} - QR Flyer</title>
           <style>
             body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 48px 32px; text-align: center; color: #111c2d; }
             .card { max-width: 520px; margin: 0 auto; border: 2px solid #e5e7eb; border-radius: 28px; padding: 40px 32px; }
-            .brand { color: #01A14B; font-weight: 800; font-size: 28px; letter-spacing: -0.02em; }
-            h1 { font-size: 26px; line-height: 1.3; margin: 16px 0 8px; }
+            .logo { height: 34px; width: auto; object-fit: contain; }
+            h1 { font-size: 26px; line-height: 1.3; margin: 20px 0 8px; }
             .org { color: #5a6a85; font-size: 15px; margin-bottom: 28px; }
             .qr { display: inline-block; padding: 16px; border: 1px solid #e5e7eb; border-radius: 20px; background: #fff; }
             .cta { font-weight: 800; font-size: 20px; margin-top: 24px; color: #01A14B; }
@@ -702,9 +1459,9 @@ export default function CampaignQuickShareModal({
         </head>
         <body>
           <div class="card">
-            <div class="brand">HiilBox</div>
-            <h1>${title.replace(/</g, "&lt;")}</h1>
-            <div class="org">Organized by ${fundraiserName.replace(/</g, "&lt;")}</div>
+            <img src="${HIILBOX_LOGO_URL}" alt="HiilBox" class="logo" />
+            <h1>${escapeHtml(title)}</h1>
+            <div class="org">Organized by ${escapeHtml(fundraiserName)}</div>
             <div class="qr">
               <svg width="240" height="240" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges">
                 <rect width="${size}" height="${size}" fill="#FFFFFF"/>
@@ -720,7 +1477,32 @@ export default function CampaignQuickShareModal({
     win.document.close();
   };
 
-  const widgetSnippet = `<a href="${shareUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:10px;background:#01A14B;color:#ffffff;font-family:system-ui,sans-serif;font-weight:700;font-size:15px;padding:12px 24px;border-radius:9999px;text-decoration:none;box-shadow:0 6px 18px rgba(1,161,75,0.25);">Donate on HiilBox</a>`;
+  const widgetSnippet = useMemo(
+    () =>
+      buildEmbedWidgetHtml({
+        size: widgetSize,
+        shareUrl,
+        donateUrl,
+        title,
+        imageUrl,
+        raisedAmount,
+        goalAmount,
+        progress,
+      }),
+    [
+      widgetSize,
+      shareUrl,
+      donateUrl,
+      title,
+      imageUrl,
+      raisedAmount,
+      goalAmount,
+      progress,
+    ]
+  );
+
+  const activeGraphicUrl =
+    graphicFormat === "card" ? cardDataUrl : storyDataUrl;
 
   return (
     <Dialog
@@ -730,43 +1512,40 @@ export default function CampaignQuickShareModal({
     >
       {/* Frosted Backdrop */}
       <div
-        className="fixed inset-0 bg-black/55 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-black/55 backdrop-blur-sm transition-opacity"
         aria-hidden="true"
       />
 
       <div className="fixed inset-0 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-        <DialogPanel className="relative flex max-h-[92dvh] w-full sm:max-w-[500px] flex-col overflow-hidden rounded-t-[28px] sm:rounded-[26px] border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-[#111827] text-[#111c2d] dark:text-white shadow-[0_24px_70px_rgba(0,0,0,0.35)] transition-all">
-          {/* Sticky Header */}
-          <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800/90 px-6 py-4 shrink-0">
-            <div className="flex items-center gap-2.5">
-              {view !== "main" && (
-                <button
-                  type="button"
-                  onClick={() => setView("main")}
-                  aria-label="Back to quick share"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+        <DialogPanel className="relative flex max-h-[92dvh] w-full sm:max-w-[520px] flex-col overflow-hidden rounded-t-[28px] sm:rounded-[28px] border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-[#0F172A] text-[#111c2d] dark:text-white shadow-[0_28px_80px_rgba(0,0,0,0.4)] transition-all">
+          {/* Top Navigation Bar */}
+          <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800/80 px-6 py-4 shrink-0 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md">
+            {view !== "main" ? (
+              <button
+                type="button"
+                onClick={() => setView("main")}
+                aria-label="Back to quick share"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800 transition-colors"
+              >
+                <svg
+                  className="h-5 w-5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                 >
-                  <svg
-                    className="h-4 w-4"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="m15 18-6-6 6-6" />
-                  </svg>
-                </button>
-              )}
-              <DialogTitle className="text-[20px] font-extrabold tracking-tight text-[#111c2d] dark:text-white">
-                {view === "poster"
-                  ? "Shareable Story Poster"
-                  : view === "widget"
-                    ? "Website Donate Button"
-                    : "Quick share"}
-              </DialogTitle>
-            </div>
+                  <path d="m15 18-6-6 6-6" />
+                </svg>
+              </button>
+            ) : (
+              <div>
+                <DialogTitle className="text-[21px] font-extrabold tracking-tight text-[#111c2d] dark:text-white">
+                  Quick share
+                </DialogTitle>
+              </div>
+            )}
 
             <button
               type="button"
@@ -793,14 +1572,14 @@ export default function CampaignQuickShareModal({
           <div className="overflow-y-auto px-6 py-5 space-y-6">
             {view === "main" && (
               <>
-                {/* 1. Unique Link Copy Box */}
+                {/* 1. Unique Link Copy Bar */}
                 <div className="space-y-2.5">
-                  <div className="flex items-stretch rounded-2xl border border-gray-200 dark:border-gray-700/90 bg-gray-50/70 dark:bg-gray-900/70 p-1.5 focus-within:border-[#01A14B] transition-colors">
-                    <div className="min-w-0 flex-1 px-3 py-1">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  <div className="flex items-center gap-2 rounded-2xl border border-gray-200 dark:border-gray-700/80 bg-[#F8FAFC] dark:bg-gray-900/80 p-2 pl-4 focus-within:border-[#01A14B] transition-colors">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400">
                         Your unique link
                       </p>
-                      <p className="truncate text-sm font-semibold text-[#111c2d] dark:text-gray-100">
+                      <p className="truncate text-sm font-bold text-[#111c2d] dark:text-gray-100">
                         {shareUrl}
                       </p>
                     </div>
@@ -808,10 +1587,10 @@ export default function CampaignQuickShareModal({
                     <button
                       type="button"
                       onClick={() => copyText(shareUrl, setLinkCopied)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold transition-all ${
+                      className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-extrabold transition-all ${
                         linkCopied
-                          ? "bg-[#01A14B] text-white shadow-xs"
-                          : "bg-white dark:bg-gray-800 text-[#111c2d] dark:text-white border border-gray-200 dark:border-gray-700 hover:border-[#01A14B] dark:hover:border-[#12C48B]"
+                          ? "bg-[#01A14B] text-white shadow-sm"
+                          : "bg-white dark:bg-gray-800 text-[#111c2d] dark:text-white border border-gray-200 dark:border-gray-700 hover:border-[#01A14B] dark:hover:border-[#12C48B] shadow-sm"
                       }`}
                     >
                       {linkCopied ? (
@@ -836,19 +1615,12 @@ export default function CampaignQuickShareModal({
                             viewBox="0 0 24 24"
                             fill="none"
                             stroke="currentColor"
-                            strokeWidth="2.1"
+                            strokeWidth="2"
                             strokeLinecap="round"
                             strokeLinejoin="round"
                           >
-                            <rect
-                              width="14"
-                              height="14"
-                              x="8"
-                              y="8"
-                              rx="2"
-                              ry="2"
-                            />
-                            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
                           </svg>
                           Copy link
                         </>
@@ -868,7 +1640,7 @@ export default function CampaignQuickShareModal({
                           })
                           .catch(() => {});
                       }}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-50 dark:bg-[#01A14B]/15 py-2.5 text-xs font-bold text-[#01A14B] dark:text-[#12C48B] hover:bg-emerald-100/80 dark:hover:bg-[#01A14B]/25 transition-colors"
+                      className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-50 dark:bg-[#01A14B]/15 py-2.5 text-xs font-bold text-[#01A14B] dark:text-[#34D399] hover:bg-emerald-100/80 dark:hover:bg-[#01A14B]/25 transition-colors"
                     >
                       <svg
                         className="h-4 w-4"
@@ -883,14 +1655,14 @@ export default function CampaignQuickShareModal({
                         <polyline points="16 6 12 2 8 6" />
                         <line x1="12" x2="12" y1="2" y2="15" />
                       </svg>
-                      Share directly via your device apps
+                      Share via your device apps
                     </button>
                   )}
                 </div>
 
                 {/* 2. Reach More Donors + Bilingual Tailored Message */}
                 <div>
-                  <h3 className="text-[17px] font-extrabold text-[#111c2d] dark:text-white">
+                  <h3 className="text-[18px] font-extrabold tracking-tight text-[#111c2d] dark:text-white">
                     Reach more donors by sharing
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-[#5a6a85] dark:text-gray-400">
@@ -898,16 +1670,16 @@ export default function CampaignQuickShareModal({
                     posters based on this fundraiser for you to share.
                   </p>
 
-                  {/* Tailored Message Switcher */}
-                  <div className="mt-3.5 rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-900/60 p-3.5">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="inline-flex rounded-lg bg-gray-200/70 dark:bg-gray-800 p-0.5 text-xs font-bold">
+                  {/* Bilingual Tailored Note */}
+                  <div className="mt-3.5 rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-[#F8FAFC] dark:bg-gray-900/60 p-3.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="inline-flex rounded-full bg-gray-200/75 dark:bg-gray-800 p-0.5 text-xs font-bold">
                         <button
                           type="button"
                           onClick={() => setLang("en")}
-                          className={`rounded-md px-2.5 py-1 transition-colors ${
+                          className={`cursor-pointer rounded-full px-3 py-1 transition-all ${
                             lang === "en"
-                              ? "bg-white dark:bg-gray-700 text-[#111c2d] dark:text-white shadow-2xs"
+                              ? "bg-white dark:bg-gray-700 text-[#111c2d] dark:text-white shadow-sm"
                               : "text-gray-600 dark:text-gray-400"
                           }`}
                         >
@@ -916,9 +1688,9 @@ export default function CampaignQuickShareModal({
                         <button
                           type="button"
                           onClick={() => setLang("so")}
-                          className={`rounded-md px-2.5 py-1 transition-colors ${
+                          className={`cursor-pointer rounded-full px-3 py-1 transition-all ${
                             lang === "so"
-                              ? "bg-white dark:bg-gray-700 text-[#111c2d] dark:text-white shadow-2xs"
+                              ? "bg-white dark:bg-gray-700 text-[#111c2d] dark:text-white shadow-sm"
                               : "text-gray-600 dark:text-gray-400"
                           }`}
                         >
@@ -929,9 +1701,9 @@ export default function CampaignQuickShareModal({
                       <button
                         type="button"
                         onClick={() => copyText(fullShareText, setMsgCopied)}
-                        className="text-xs font-bold text-[#01A14B] dark:text-[#12C48B] hover:underline"
+                        className="cursor-pointer text-xs font-extrabold text-[#01A14B] dark:text-[#34D399] hover:underline"
                       >
-                        {msgCopied ? "Message copied!" : "Copy message"}
+                        {msgCopied ? "Copied!" : "Copy message"}
                       </button>
                     </div>
 
@@ -949,32 +1721,8 @@ export default function CampaignQuickShareModal({
                     />
                   </div>
 
-                  {/* 3. Two-Column Social & Action Grid */}
+                  {/* 3. Polished Two-Column Channel Tiles */}
                   <div className="mt-4 grid grid-cols-2 gap-2.5">
-                    {/* WhatsApp */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openPopupWindow(
-                          `https://api.whatsapp.com/send?text=${encodeURIComponent(fullShareText)}`
-                        )
-                      }
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-white shadow-xs group-hover:scale-105 transition-transform">
-                        <svg
-                          className="h-5 w-5"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                        >
-                          <path d="M12.03 2c-5.52 0-10 4.48-10 10 0 1.77.46 3.49 1.34 5.01L2 22l5.13-1.34A9.96 9.96 0 0 0 12.03 22c5.52 0 10-4.48 10-10s-4.48-10-10-10Zm5.82 14.15c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.83-.11-.42-.14-.97-.32-1.67-.62-2.94-1.27-4.86-4.24-5.01-4.44-.15-.2-1.2-1.59-1.2-3.04 0-1.44.76-2.15 1.03-2.45.27-.29.59-.37.79-.37.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.59.84 2.05.91 2.2.07.15.12.32.02.52-.1.2-.15.32-.3.49-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.76 1.26 1.64 2.04 1.13 1 2.08 1.31 2.37 1.46.29.15.46.12.63-.07.17-.2.74-.86.94-1.15.2-.29.39-.25.66-.15.27.1 1.72.81 2.02.96.29.15.49.22.56.34.08.13.08.73-.17 1.41Z" />
-                        </svg>
-                      </span>
-                      <span className="text-sm font-bold text-[#111c2d] dark:text-gray-100">
-                        WhatsApp
-                      </span>
-                    </button>
-
                     {/* Facebook */}
                     <button
                       type="button"
@@ -983,9 +1731,9 @@ export default function CampaignQuickShareModal({
                           `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}&quote=${encodeURIComponent(activeMessage)}`
                         )
                       }
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-white shadow-xs group-hover:scale-105 transition-transform">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1877F2] text-white shadow-sm group-hover:scale-105 transition-transform">
                         <svg
                           className="h-5 w-5"
                           viewBox="0 0 24 24"
@@ -999,13 +1747,61 @@ export default function CampaignQuickShareModal({
                       </span>
                     </button>
 
+                    {/* WhatsApp */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPopupWindow(
+                          `https://api.whatsapp.com/send?text=${encodeURIComponent(fullShareText)}`
+                        )
+                      }
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                    >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-white shadow-sm group-hover:scale-105 transition-transform">
+                        <svg
+                          className="h-5 w-5"
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                        >
+                          <path d="M12.03 2c-5.52 0-10 4.48-10 10 0 1.77.46 3.49 1.34 5.01L2 22l5.13-1.34A9.96 9.96 0 0 0 12.03 22c5.52 0 10-4.48 10-10s-4.48-10-10-10Zm5.82 14.15c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.83-.11-.42-.14-.97-.32-1.67-.62-2.94-1.27-4.86-4.24-5.01-4.44-.15-.2-1.2-1.59-1.2-3.04 0-1.44.76-2.15 1.03-2.45.27-.29.59-.37.79-.37.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.59.84 2.05.91 2.2.07.15.12.32.02.52-.1.2-.15.32-.3.49-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.76 1.26 1.64 2.04 1.13 1 2.08 1.31 2.37 1.46.29.15.46.12.63-.07.17-.2.74-.86.94-1.15.2-.29.39-.25.66-.15.27.1 1.72.81 2.02.96.29.15.49.22.56.34.08.13.08.73-.17 1.41Z" />
+                        </svg>
+                      </span>
+                      <span className="text-sm font-bold text-[#111c2d] dark:text-gray-100">
+                        WhatsApp
+                      </span>
+                    </button>
+
+                    {/* Telegram */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPopupWindow(
+                          `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(activeMessage)}`
+                        )
+                      }
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                    >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#229ED9] text-white shadow-sm group-hover:scale-105 transition-transform">
+                        <svg
+                          className="h-5 w-5"
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                        >
+                          <path d="M11.94 2C6.45 2 2 6.45 2 11.94s4.45 9.94 9.94 9.94 9.94-4.45 9.94-9.94S17.43 2 11.94 2Zm4.87 6.82-1.64 7.73c-.12.55-.45.68-.9.42l-2.5-1.84-1.2 1.16c-.14.13-.25.25-.51.25l.18-2.55 4.64-4.19c.2-.18-.04-.28-.31-.1l-5.73 3.61-2.47-.77c-.54-.17-.55-.54.11-.8l9.65-3.72c.45-.16.84.11.68.8Z" />
+                        </svg>
+                      </span>
+                      <span className="text-sm font-bold text-[#111c2d] dark:text-gray-100">
+                        Telegram
+                      </span>
+                    </button>
+
                     {/* Story Poster (NEW!) */}
                     <button
                       type="button"
-                      onClick={() => handleOpenPoster(false)}
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      onClick={() => handleOpenGraphicsStudio("story", false)}
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] text-white shadow-xs group-hover:scale-105 transition-transform">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] text-white shadow-sm group-hover:scale-105 transition-transform">
                         <svg
                           className="h-5 w-5"
                           viewBox="0 0 24 24"
@@ -1024,45 +1820,26 @@ export default function CampaignQuickShareModal({
                             ry="5"
                           />
                           <circle cx="12" cy="12" r="4" />
-                          <circle cx="17.5" cy="6.5" r="1" fill="currentColor" />
+                          <circle
+                            cx="17.5"
+                            cy="6.5"
+                            r="1"
+                            fill="currentColor"
+                          />
                         </svg>
                       </span>
                       <span className="flex items-center gap-1.5 text-sm font-bold text-[#111c2d] dark:text-gray-100">
                         Story
-                        <span className="rounded-full bg-emerald-100 dark:bg-[#01A14B]/25 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-[#01A14B] dark:text-[#12C48B]">
+                        <span className="rounded-full bg-[#BEF264] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-[#14532D]">
                           NEW!
                         </span>
-                      </span>
-                    </button>
-
-                    {/* Telegram */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openPopupWindow(
-                          `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(activeMessage)}`
-                        )
-                      }
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#229ED9] text-white shadow-xs group-hover:scale-105 transition-transform">
-                        <svg
-                          className="h-5 w-5"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                        >
-                          <path d="M11.94 2C6.45 2 2 6.45 2 11.94s4.45 9.94 9.94 9.94 9.94-4.45 9.94-9.94S17.43 2 11.94 2Zm4.87 6.82-1.64 7.73c-.12.55-.45.68-.9.42l-2.5-1.84-1.2 1.16c-.14.13-.25.25-.51.25l.18-2.55 4.64-4.19c.2-.18-.04-.28-.31-.1l-5.73 3.61-2.47-.77c-.54-.17-.55-.54.11-.8l9.65-3.72c.45-.16.84.11.68.8Z" />
-                        </svg>
-                      </span>
-                      <span className="text-sm font-bold text-[#111c2d] dark:text-gray-100">
-                        Telegram
                       </span>
                     </button>
 
                     {/* Email */}
                     <a
                       href={`mailto:?subject=${encodeURIComponent(`Support "${title}" on HiilBox`)}&body=${encodeURIComponent(fullShareText)}`}
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      className="group flex items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 group-hover:scale-105 transition-transform">
                         <svg
@@ -1091,9 +1868,9 @@ export default function CampaignQuickShareModal({
                           `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`
                         )
                       }
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0A66C2] text-white shadow-xs group-hover:scale-105 transition-transform">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0A66C2] text-white shadow-sm group-hover:scale-105 transition-transform">
                         <svg
                           className="h-4 w-4"
                           viewBox="0 0 24 24"
@@ -1115,9 +1892,9 @@ export default function CampaignQuickShareModal({
                           `https://twitter.com/intent/tweet?text=${encodeURIComponent(activeMessage)}&url=${encodeURIComponent(shareUrl)}`
                         )
                       }
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black dark:bg-white text-white dark:text-black shadow-xs group-hover:scale-105 transition-transform">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black dark:bg-white text-white dark:text-black shadow-sm group-hover:scale-105 transition-transform">
                         <svg
                           className="h-4 w-4"
                           viewBox="0 0 24 24"
@@ -1135,7 +1912,7 @@ export default function CampaignQuickShareModal({
                     <button
                       type="button"
                       onClick={handlePrintQr}
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 group-hover:scale-105 transition-transform">
                         <svg
@@ -1169,8 +1946,11 @@ export default function CampaignQuickShareModal({
                     {/* Website Widget */}
                     <button
                       type="button"
-                      onClick={() => setView("widget")}
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      onClick={() => {
+                        setWidgetCopied(false);
+                        setView("widget");
+                      }}
+                      className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 group-hover:scale-105 transition-transform">
                         <svg
@@ -1191,10 +1971,10 @@ export default function CampaignQuickShareModal({
                       </span>
                     </button>
 
-                    {/* SMS / Text Message */}
+                    {/* SMS / Text */}
                     <a
                       href={`sms:?&body=${encodeURIComponent(fullShareText)}`}
-                      className="group flex items-center gap-3 rounded-xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
+                      className="group flex items-center gap-3 rounded-2xl border border-gray-100 dark:border-gray-800/90 bg-gray-50/50 dark:bg-gray-900/40 hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-100/70 dark:hover:bg-gray-800/70 p-2.5 text-left transition-all"
                     >
                       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 group-hover:scale-105 transition-transform">
                         <svg
@@ -1216,112 +1996,260 @@ export default function CampaignQuickShareModal({
                   </div>
                 </div>
 
-                {/* 4. Scannable QR Code Card */}
+                {/* 4. Scannable QR Card */}
                 <div className="flex items-center gap-4 rounded-2xl border border-gray-200/70 dark:border-gray-800 bg-[#F5F7F9] dark:bg-gray-900/80 p-4">
-                  <div className="shrink-0 rounded-xl bg-white p-2 shadow-xs">
-                    <QrCodeSvg value={shareUrl} size={104} />
+                  <div className="shrink-0 rounded-xl bg-white p-2 shadow-sm">
+                    <QrCodeSvg value={shareUrl} size={96} />
                   </div>
                   <div className="min-w-0 flex-1">
                     <h4 className="text-sm font-extrabold text-[#111c2d] dark:text-white">
                       Prefer to share from your phone?
                     </h4>
                     <p className="mt-1 text-xs leading-relaxed text-[#5a6a85] dark:text-gray-400">
-                      Scan using your mobile camera to open this campaign and
-                      share via your favorite apps.
+                      Scan using your mobile camera to share via your favorite
+                      apps.
                     </p>
                   </div>
                 </div>
 
-                {/* 5. Shareable Graphics Callout Card */}
-                <div className="rounded-2xl border border-amber-200/80 dark:border-emerald-500/25 bg-[#FEF6E4] dark:bg-gradient-to-br dark:from-emerald-950/60 dark:to-gray-900 p-4">
-                  <div className="flex items-start gap-3.5">
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-300/70 dark:bg-[#01A14B]/25 text-amber-950 dark:text-[#12C48B]">
-                      <svg
-                        className="h-5 w-5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <rect
-                          width="18"
-                          height="18"
-                          x="3"
-                          y="3"
-                          rx="2"
-                          ry="2"
-                        />
-                        <circle cx="9" cy="9" r="2" />
-                        <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
-                      </svg>
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <h4 className="text-sm font-extrabold text-gray-900 dark:text-white">
-                        Shareable graphics
-                      </h4>
-                      <p className="mt-0.5 text-xs leading-relaxed text-gray-700 dark:text-gray-300">
-                        Download an auto-generated story poster to post on
-                        WhatsApp Status, Instagram, or TikTok.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenPoster(true)}
-                        className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-gray-300/90 dark:border-emerald-500/40 bg-white dark:bg-[#01A14B] px-4 py-1.5 text-xs font-extrabold text-gray-900 dark:text-white shadow-2xs hover:bg-gray-50 dark:hover:bg-[#018b41] transition-colors"
-                      >
+                {/* 5. Shareable Graphics Showcase + Live Sticker Card Preview */}
+                <div className="rounded-2xl border border-amber-200/80 dark:border-gray-800 bg-[#FEF7E6] dark:bg-gray-900/90 p-4 space-y-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FDE047] text-gray-900 shadow-sm">
                         <svg
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                           viewBox="0 0 24 24"
                           fill="none"
                           stroke="currentColor"
-                          strokeWidth="2.4"
+                          strokeWidth="2.2"
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         >
-                          <path d="M12 3v12" />
-                          <path d="m7 10 5 5 5-5" />
-                          <path d="M5 20h14" />
+                          <rect
+                            width="18"
+                            height="18"
+                            x="3"
+                            y="3"
+                            rx="2"
+                            ry="2"
+                          />
+                          <circle cx="9" cy="9" r="2" />
+                          <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
                         </svg>
-                        Download
-                      </button>
+                      </span>
+                      <div>
+                        <h4 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                          Shareable graphics
+                        </h4>
+                        <p className="mt-0.5 text-xs text-gray-700 dark:text-gray-400">
+                          Auto-generated social cards &amp; story posters ready
+                          to post.
+                        </p>
+                      </div>
                     </div>
+                  </div>
+
+                  {/* Live Personalized Sticker Card Preview */}
+                  <ShareableGraphicLiveCard
+                    title={title}
+                    fundraiserName={fundraiserName}
+                    raisedAmount={raisedAmount}
+                    progress={progress}
+                    imageUrl={imageUrl}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenGraphicsStudio("card", true)}
+                      disabled={generatingGraphic}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-gray-300 dark:border-gray-700 bg-white dark:bg-[#01A14B] px-4 py-2 text-xs font-extrabold text-gray-900 dark:text-white shadow-sm hover:bg-gray-50 dark:hover:bg-[#018b41] transition-colors disabled:opacity-60"
+                    >
+                      <svg
+                        className="h-3.5 w-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M12 3v12" />
+                        <path d="m7 10 5 5 5-5" />
+                        <path d="M5 20h14" />
+                      </svg>
+                      {generatingGraphic ? "Preparing..." : "Download"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenGraphicsStudio("card", false)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-2 text-xs font-bold text-gray-700 hover:bg-black/5 dark:text-gray-300 dark:hover:bg-white/5 transition-colors"
+                    >
+                      More sizes (Story &amp; Feed) →
+                    </button>
                   </div>
                 </div>
               </>
             )}
 
-            {/* Sub-view: Story Poster Preview & Download */}
-            {view === "poster" && (
-              <div className="space-y-4 text-center">
-                <p className="text-xs text-[#5a6a85] dark:text-gray-400">
-                  Sized for WhatsApp Status, Instagram Stories, and TikTok
-                  (1080×1920).
-                </p>
+            {/* Sub-view 1: Website Widget (Large / Medium / Small Tabs) */}
+            {view === "widget" && (
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-2xl font-extrabold tracking-tight text-[#111c2d] dark:text-white">
+                    Website widget
+                  </h2>
+                  <p className="mt-1.5 text-sm text-[#5a6a85] dark:text-gray-400">
+                    Embed your fundraiser so others can donate directly on your
+                    website.
+                  </p>
+                </div>
 
-                <div className="mx-auto flex min-h-[340px] max-w-[240px] items-center justify-center overflow-hidden rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-100 dark:bg-gray-900 shadow-md">
-                  {generatingPoster ? (
-                    <p className="px-4 text-xs font-semibold text-gray-500 dark:text-gray-400">
-                      Generating your poster...
-                    </p>
-                  ) : posterUrl ? (
+                {/* Paste HTML Section */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-extrabold text-[#111c2d] dark:text-white">
+                      Paste this HTML into your website
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(widgetSnippet, setWidgetCopied)}
+                      className={`cursor-pointer rounded-full border px-4 py-1.5 text-xs font-extrabold transition-all ${
+                        widgetCopied
+                          ? "border-[#01A14B] bg-[#01A14B] text-white"
+                          : "border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-[#111c2d] dark:text-white hover:border-gray-900 dark:hover:border-gray-500"
+                      }`}
+                    >
+                      {widgetCopied ? "Copied!" : "Copy code"}
+                    </button>
+                  </div>
+
+                  <div className="max-h-24 overflow-y-auto rounded-2xl border border-gray-200 dark:border-gray-800 bg-[#F4F5F7] dark:bg-gray-900 p-4 text-xs leading-relaxed font-mono text-gray-700 dark:text-gray-300 break-all">
+                    {widgetSnippet}
+                  </div>
+                </div>
+
+                {/* Choose Your Widget Size Section */}
+                <div className="space-y-3">
+                  <h3 className="text-sm font-extrabold text-[#111c2d] dark:text-white">
+                    Choose your widget size
+                  </h3>
+
+                  <div className="rounded-2xl bg-[#F8F9FA] dark:bg-gray-900/70 border border-gray-100 dark:border-gray-800/90 p-5 space-y-5">
+                    {/* Large | Medium | Small Pill Tabs */}
+                    <div className="flex items-center justify-center gap-1.5">
+                      {(["large", "medium", "small"] as WidgetSize[]).map(
+                        (sz) => {
+                          const active = widgetSize === sz;
+                          const label =
+                            sz.charAt(0).toUpperCase() + sz.slice(1);
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => {
+                                setWidgetSize(sz);
+                                setWidgetCopied(false);
+                              }}
+                              className={`cursor-pointer rounded-full px-4 py-1.5 text-xs font-bold transition-all ${
+                                active
+                                  ? "bg-[#1F242D] text-white dark:bg-white dark:text-[#111c2d] shadow-sm"
+                                  : "text-gray-700 hover:bg-gray-200/70 dark:text-gray-300 dark:hover:bg-gray-800"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+
+                    {/* Live Widget Card Preview */}
+                    <WebsiteWidgetPreviewCard
+                      size={widgetSize}
+                      title={title}
+                      imageUrl={imageUrl}
+                      raisedAmount={raisedAmount}
+                      goalAmount={goalAmount}
+                      progress={progress}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Sub-view 2: Shareable Graphics Studio (Social Card + Story Poster) */}
+            {view === "poster" && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-2xl font-extrabold tracking-tight text-[#111c2d] dark:text-white">
+                    Shareable graphics
+                  </h2>
+                  <p className="mt-1 text-sm text-[#5a6a85] dark:text-gray-400">
+                    Choose a format to download and post on social media.
+                  </p>
+                </div>
+
+                {/* Format Switcher Pills */}
+                <div className="flex items-center justify-center gap-2 rounded-2xl bg-[#F8F9FA] dark:bg-gray-900/70 p-2 border border-gray-100 dark:border-gray-800">
+                  <button
+                    type="button"
+                    onClick={() => setGraphicFormat("card")}
+                    className={`flex-1 cursor-pointer rounded-xl py-2 text-xs font-extrabold transition-all ${
+                      graphicFormat === "card"
+                        ? "bg-[#1F242D] text-white dark:bg-white dark:text-[#111c2d] shadow-sm"
+                        : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+                    }`}
+                  >
+                    Social Card (Feed / Link)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGraphicFormat("story")}
+                    className={`flex-1 cursor-pointer rounded-xl py-2 text-xs font-extrabold transition-all ${
+                      graphicFormat === "story"
+                        ? "bg-[#1F242D] text-white dark:bg-white dark:text-[#111c2d] shadow-sm"
+                        : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+                    }`}
+                  >
+                    Story Poster (9:16)
+                  </button>
+                </div>
+
+                {/* Preview Stage */}
+                <div className="rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-[#F4F5F7] dark:bg-gray-900/80 p-4">
+                  {generatingGraphic ? (
+                    <div className="flex min-h-[220px] items-center justify-center text-xs font-bold text-gray-500 dark:text-gray-400">
+                      Rendering high-resolution graphic...
+                    </div>
+                  ) : activeGraphicUrl ? (
                     <img
-                      src={posterUrl}
-                      alt={`${title} shareable poster`}
-                      className="h-auto w-full object-contain"
+                      src={activeGraphicUrl}
+                      alt={`${title} shareable graphic`}
+                      className={`mx-auto rounded-xl shadow-md object-contain ${
+                        graphicFormat === "story"
+                          ? "max-h-[340px] w-auto"
+                          : "w-full h-auto"
+                      }`}
                     />
                   ) : (
-                    <p className="px-4 text-xs text-gray-500">
-                      Unable to preview poster.
-                    </p>
+                    <ShareableGraphicLiveCard
+                      title={title}
+                      fundraiserName={fundraiserName}
+                      raisedAmount={raisedAmount}
+                      progress={progress}
+                      imageUrl={imageUrl}
+                    />
                   )}
                 </div>
 
-                {posterUrl && (
+                {activeGraphicUrl && (
                   <a
-                    href={posterUrl}
-                    download={`hiilbox-campaign-${campaignId}-story.png`}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#01A14B] hover:bg-[#018b41] py-3.5 text-sm font-extrabold text-white transition-colors"
+                    href={activeGraphicUrl}
+                    download={`hiilbox-campaign-${campaignId}-${graphicFormat}.png`}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-[#01A14B] hover:bg-[#018b41] py-3.5 text-sm font-extrabold text-white shadow-sm transition-colors"
                   >
                     <svg
                       className="h-4 w-4"
@@ -1336,40 +2264,12 @@ export default function CampaignQuickShareModal({
                       <path d="m7 10 5 5 5-5" />
                       <path d="M5 20h14" />
                     </svg>
-                    Download HD Story Poster
+                    Download{" "}
+                    {graphicFormat === "card"
+                      ? "Social Card PNG"
+                      : "Story Poster PNG"}
                   </a>
                 )}
-              </div>
-            )}
-
-            {/* Sub-view: Website Embed Widget */}
-            {view === "widget" && (
-              <div className="space-y-4">
-                <p className="text-xs leading-relaxed text-[#5a6a85] dark:text-gray-400">
-                  Copy and paste this snippet into your website, blog, or
-                  community page to link directly to this campaign.
-                </p>
-
-                <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 p-6">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                    Live Button Preview
-                  </span>
-                  <span className="inline-flex items-center gap-2 rounded-full bg-[#01A14B] px-6 py-3 text-sm font-bold text-white shadow-md">
-                    Donate on HiilBox
-                  </span>
-                </div>
-
-                <pre className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-950 p-3.5 text-[11px] leading-relaxed text-emerald-300">
-                  <code>{widgetSnippet}</code>
-                </pre>
-
-                <button
-                  type="button"
-                  onClick={() => copyText(widgetSnippet, setWidgetCopied)}
-                  className="w-full rounded-full bg-[#01A14B] hover:bg-[#018b41] py-3.5 text-sm font-extrabold text-white transition-colors"
-                >
-                  {widgetCopied ? "Embed Code Copied!" : "Copy Embed Code"}
-                </button>
               </div>
             )}
           </div>
