@@ -87,11 +87,10 @@ function parseSuggestedAmounts(value: unknown): number[] {
 function PaymentProcessingDialog({
   open,
   isCard,
-  walletNumber,
 }: {
   open: boolean;
   isCard: boolean;
-  walletNumber: string;
+  walletNumber?: string;
 }) {
   return (
     <Dialog
@@ -99,7 +98,7 @@ function PaymentProcessingDialog({
       onClose={() => { }}
       className="relative z-[9999]"
     >
-      {/* Dimmed unblurred backdrop so page elements refract through the frosted card */}
+      {/* Dimmed backdrop so checkout elements refract through the frosted glass card */}
       <div
         className="fixed inset-0 bg-black/45 transition-opacity"
         aria-hidden="true"
@@ -107,173 +106,73 @@ function PaymentProcessingDialog({
 
       {/* Popup container */}
       <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
-        <DialogPanel className="relative w-full max-w-[380px] overflow-hidden rounded-[28px] border border-white/65 dark:border-white/15 bg-white/75 dark:bg-[#111916]/75 p-6 sm:p-8 shadow-[0_24px_60px_rgba(0,0,0,0.28)] ring-1 ring-black/5 dark:ring-white/10 backdrop-blur-2xl backdrop-saturate-150 transition-all">
+        <DialogPanel className="relative w-full max-w-[345px] overflow-hidden rounded-[28px] border border-white/65 dark:border-white/15 bg-white/75 dark:bg-[#111916]/75 px-7 py-10 text-center shadow-[0_24px_60px_rgba(0,0,0,0.28)] ring-1 ring-black/5 dark:ring-white/10 backdrop-blur-2xl backdrop-saturate-150 transition-all">
           {/* Subtle top specular glass sheen */}
           <div
             className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-white/45 to-transparent dark:from-white/10"
             aria-hidden="true"
           />
 
-          {/* Solid emerald circular badge with subtle spinning ring */}
-          <div className="relative mx-auto mb-5 flex h-[74px] w-[74px] items-center justify-center">
-            <div className="absolute inset-0 rounded-full border-2 border-white/60 dark:border-white/15" />
-            <div className="absolute inset-0 animate-spin rounded-full border-2 border-transparent border-t-[#10b981]" />
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#12B886] shadow-[0_10px_24px_rgba(18,184,134,0.38)]">
-              <Icon
-                icon={
-                  isCard
-                    ? "solar:card-linear"
-                    : "solar:smartphone-2-linear"
-                }
-                className="h-8 w-8 text-white"
-              />
-            </div>
-          </div>
-
-          {/* Heading */}
-          <DialogTitle className="text-center text-[22px] font-extrabold tracking-tight text-gray-900 dark:text-white">
-            {isCard
-              ? "Redirecting to secure payment"
-              : "Check your phone"}
-          </DialogTitle>
-
-          {/* Description */}
-          <p className="mt-2.5 text-center text-sm leading-relaxed text-gray-700 dark:text-gray-200">
-            {isCard
-              ? "You are being redirected to Sifalo Pay's secure card payment page to complete your donation."
-              : "A payment confirmation request from Sifalo Pay should appear on the mobile number you provided."}
-          </p>
-
-          {/* Mobile number pill */}
-          {!isCard && walletNumber && (
-            <div className="mt-4 text-center">
-              <span className="inline-flex items-center gap-2 rounded-full border border-white/70 dark:border-white/15 bg-white/55 dark:bg-white/10 px-4 py-1.5 text-sm font-bold text-gray-900 dark:text-white shadow-sm backdrop-blur-md">
+          {isCard ? (
+            <>
+              {/* Solid emerald card icon badge */}
+              <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-[#12B886] shadow-[0_10px_24px_rgba(18,184,134,0.35)]">
                 <Icon
-                  icon="solar:phone-linear"
-                  className="h-4 w-4 text-[#01995B] dark:text-[#12C48B]"
+                  icon="solar:card-linear"
+                  className="h-8 w-8 text-white"
                 />
-                {walletNumber}
-              </span>
-            </div>
+              </div>
+
+              <DialogTitle className="text-[22px] font-extrabold tracking-tight text-gray-900 dark:text-white">
+                Redirecting to secure payment
+              </DialogTitle>
+
+              <p className="mt-3 text-sm leading-relaxed text-gray-700 dark:text-gray-200">
+                You are being redirected to
+              </p>
+
+              <p className="mt-1.5 text-[32px] leading-none font-extrabold tracking-tight text-[#01995B] dark:text-[#12C48B]">
+                SifaloPay
+              </p>
+
+              <p className="mt-3 text-sm text-gray-700 dark:text-gray-200">
+                Please complete your card payment on the secure page.
+              </p>
+            </>
+          ) : (
+            <>
+              {/* Solid emerald smartphone badge matching screenshot */}
+              <div className="relative mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#12B886] shadow-[0_10px_24px_rgba(18,184,134,0.35)]">
+                <Icon
+                  icon="solar:smartphone-linear"
+                  className="h-8 w-8 text-white"
+                />
+              </div>
+
+              {/* Heading */}
+              <DialogTitle className="mt-5 text-[22px] sm:text-2xl font-extrabold tracking-tight text-gray-900 dark:text-white">
+                Check your phone
+              </DialogTitle>
+
+              {/* Somali prompt text */}
+              <p className="mt-3 text-[15px] font-medium text-gray-700 dark:text-gray-200">
+                Magaca waxa kuso bixi doona
+              </p>
+
+              {/* Large SifaloPay wordmark */}
+              <p className="mt-2 text-[34px] sm:text-[38px] leading-none font-extrabold tracking-tight text-[#01995B] dark:text-[#12C48B]">
+                SifaloPay
+              </p>
+
+              {/* PIN instruction */}
+              <p className="mt-3.5 text-[15px] font-medium text-gray-700 dark:text-gray-200">
+                Kadib Geli{" "}
+                <strong className="font-bold text-gray-900 dark:text-white">
+                  PIN Numberka
+                </strong>
+              </p>
+            </>
           )}
-
-          {/* Frosted instruction steps */}
-          <div className="mt-5 space-y-3 rounded-2xl border border-white/60 dark:border-white/10 bg-white/45 dark:bg-white/[0.06] p-4 backdrop-blur-md">
-            {isCard ? (
-              <>
-                <div className="flex items-start gap-3">
-                  <Icon
-                    icon="solar:shield-check-linear"
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#01995B] dark:text-[#12C48B]"
-                  />
-                  <p className="text-sm text-gray-800 dark:text-gray-100">
-                    Wait while we redirect you to
-                    <strong className="font-extrabold text-[#01995B] dark:text-[#12C48B]">
-                      {" "}
-                      Sifalo Pay.
-                    </strong>
-                  </p>
-                </div>
-
-                <div className="flex items-start gap-3">
-                  <Icon
-                    icon="solar:card-linear"
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#01995B] dark:text-[#12C48B]"
-                  />
-                  <p className="text-sm text-gray-800 dark:text-gray-100">
-                    Enter your card details on the secure
-                    payment page.
-                  </p>
-                </div>
-
-                <div className="flex items-start gap-3">
-                  <Icon
-                    icon="solar:check-circle-linear"
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#01995B] dark:text-[#12C48B]"
-                  />
-                  <p className="text-sm text-gray-800 dark:text-gray-100">
-                    Follow the instructions to complete
-                    your donation.
-                  </p>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex items-start gap-3">
-                  <Icon
-                    icon="solar:smartphone-2-linear"
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#01995B] dark:text-[#12C48B]"
-                  />
-                  <p className="text-sm text-gray-800 dark:text-gray-100">
-                    Check your phone for a payment popup.
-                  </p>
-                </div>
-
-                <div className="flex items-start gap-3">
-                  <Icon
-                    icon="solar:bell-bing-linear"
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#01995B] dark:text-[#12C48B]"
-                  />
-                  <p className="text-sm text-gray-800 dark:text-gray-100">
-                    The payment request will be under the
-                    name
-                    <strong className="font-extrabold text-[#01995B] dark:text-[#12C48B]">
-                      {" "}
-                      Sifalo Pay.
-                    </strong>
-                  </p>
-                </div>
-
-                <div className="flex items-start gap-3">
-                  <Icon
-                    icon="solar:lock-password-linear"
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#01995B] dark:text-[#12C48B]"
-                  />
-                  <p className="text-sm text-gray-800 dark:text-gray-100">
-                    Verify the amount and authorize the
-                    payment using your mobile wallet.
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Processing status */}
-          <div
-            role="status"
-            aria-live="polite"
-            className="mt-5 flex items-center justify-center gap-2"
-          >
-            <Icon
-              icon="solar:refresh-circle-linear"
-              className="h-5 w-5 animate-spin text-[#01995B] dark:text-[#12C48B]"
-            />
-
-            <span className="text-sm font-bold text-[#01995B] dark:text-[#12C48B]">
-              {isCard
-                ? "Preparing secure checkout..."
-                : "Waiting for payment confirmation..."}
-            </span>
-          </div>
-
-          {/* Footer */}
-          <div className="mt-5 border-t border-black/10 dark:border-white/10 pt-4 text-center">
-            <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-              Please do not close or refresh this page
-              while your payment is being processed.
-            </p>
-
-            <div className="mt-2.5 flex items-center justify-center gap-1.5">
-              <Icon
-                icon="solar:shield-check-linear"
-                className="h-4 w-4 text-[#01995B] dark:text-[#12C48B]"
-              />
-
-              <span className="text-[11px] font-semibold text-gray-700 dark:text-gray-200">
-                Secure payment powered by HiilBox
-              </span>
-            </div>
-          </div>
         </DialogPanel>
       </div>
     </Dialog>
