@@ -14,6 +14,9 @@ import CampaignRecentDonations from "@/components/CampaignRecentDonations";
 import MobileStickyCTA from "@/components/MobileStickyCTA";
 import CampaignCard from "@/app/components/front-pages/CampaignCard";
 import CampaignTabs from "@/components/CampaignTabs"; 
+import CampaignQuickShareModal, {
+  CampaignShareButton,
+} from "@/components/CampaignQuickShareModal";
 
 interface CampaignPageProps {
   params: Promise<{ id: string }>;
@@ -157,10 +160,13 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                   </div>
 
                   <div className="mb-6 flex gap-3">
-                    <Link href="#" className="flex-1 rounded-xl bg-lightprimary dark:bg-primary/20 py-3.5 text-center text-[15px] font-bold text-primary dark:text-white transition-colors">
+                    <CampaignShareButton className="flex-1 cursor-pointer rounded-xl bg-lightprimary dark:bg-primary/20 py-3.5 text-center text-[15px] font-bold text-primary dark:text-white transition-colors hover:bg-primary hover:text-white">
                       Share
-                    </Link>
-                    <Link href={`/checkout?campaign=${campaign.id}&title=${encodeURIComponent(campaign.title)}`} className="flex-1 rounded-xl bg-primary py-3.5 text-center text-[15px] font-bold text-white transition-colors hover:bg-primary/80">
+                    </CampaignShareButton>
+                    <Link
+                      href={`/checkout?campaign=${campaign.id}&title=${encodeURIComponent(campaign.title)}`}
+                      className="flex-1 rounded-xl bg-primary py-3.5 text-center text-[15px] font-bold text-white transition-colors hover:bg-primary/80"
+                    >
                       Donate
                     </Link>
                   </div>
@@ -215,12 +221,15 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                     </div>
                   </div>
 
-                  <Link href={`/checkout?campaign=${campaign.id}&title=${encodeURIComponent(campaign.title)}`} className="mt-7 block w-full rounded-full bg-primary px-6 py-3.5 text-center text-base font-bold text-white transition-colors hover:bg-primary/80">
+                  <Link
+                    href={`/checkout?campaign=${campaign.id}&title=${encodeURIComponent(campaign.title)}`}
+                    className="mt-7 block w-full rounded-full bg-primary px-6 py-3.5 text-center text-base font-bold text-white transition-colors hover:bg-primary/80"
+                  >
                     Donate
                   </Link>
-                  <Link href={`#`} className="mt-3 block w-full rounded-full bg-lightprimary dark:bg-primary/20 px-6 py-3.5 text-center text-base font-bold text-primary dark:text-white transition-colors hover:bg-primary hover:text-white">
+                  <CampaignShareButton className="mt-3 block w-full cursor-pointer rounded-full bg-lightprimary dark:bg-primary/20 px-6 py-3.5 text-center text-base font-bold text-primary dark:text-white transition-colors hover:bg-primary hover:text-white">
                     Share
-                  </Link>
+                  </CampaignShareButton>
 
                   <CampaignRecentDonations campaignId={campaignId} initialDonations={recentDonations} totalCount={totalDonations} />
                   
@@ -257,13 +266,27 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
           </section>
         )}
 
+        <CampaignQuickShareModal
+          campaignId={campaign.id}
+          title={campaign.title}
+          fundraiserName={fundraiserName}
+          imageUrl={imageUrl}
+          raisedAmount={campaign.raised_amount}
+          goalAmount={campaign.goal}
+          progress={progress}
+        />
+        
         <MobileStickyCTA
           campaignId={campaign.id}
           title={campaign.title}
           progress={progress}
           raisedAmount={campaign.raised_amount}
           goalAmount={campaign.goal}
-          lastDonationName={recentDonations[0]?.is_anonymous ? "Anonymous" : recentDonations[0]?.donor_name || "Anonymous"}
+          lastDonationName={
+            recentDonations[0]?.is_anonymous
+              ? "Anonymous"
+              : recentDonations[0]?.donor_name || "Anonymous"
+          }
           lastDonationAmount={Number(recentDonations[0]?.amount || 0)}
         />
       </main>
