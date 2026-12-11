@@ -939,11 +939,11 @@ export default function AdminDonationManager() {
 
       const parsedSummary: DonationSummary | null = hasServerSummary
         ? {
-            all: Number(data.summary.all ?? 0),
-            completed: Number(data.summary.completed ?? 0),
-            pending: Number(data.summary.pending ?? 0),
-            failed: Number(data.summary.failed ?? 0),
-          }
+          all: Number(data.summary.all ?? 0),
+          completed: Number(data.summary.completed ?? 0),
+          pending: Number(data.summary.pending ?? 0),
+          failed: Number(data.summary.failed ?? 0),
+        }
         : null;
 
       return {
@@ -967,12 +967,12 @@ export default function AdminDonationManager() {
     () =>
       needsWpSummary
         ? ([
-            "admin_donations_wp_summary",
-            debouncedCampaignId,
-            debouncedSearch,
-            queryDates.start,
-            queryDates.end,
-          ] as const)
+          "admin_donations_wp_summary",
+          debouncedCampaignId,
+          debouncedSearch,
+          queryDates.start,
+          queryDates.end,
+        ] as const)
         : null,
     [
       needsWpSummary,
@@ -1502,90 +1502,90 @@ export default function AdminDonationManager() {
         campaignId.trim() ||
         search.trim() ||
         hasDateFilter) && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium">Active filters:</span>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">Active filters:</span>
 
-          {status !== "all" && (
+            {status !== "all" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatus("all");
+                  setPage(1);
+                }}
+                className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              >
+                Status: {status} ×
+              </button>
+            )}
+
+            {campaignId.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCampaignId("");
+                  setDebouncedCampaignId("");
+                  setPage(1);
+                }}
+                className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              >
+                Campaign ID: {normalizeCampaignIdInput(campaignId)} ×
+              </button>
+            )}
+
+            {search.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setDebouncedSearch("");
+                  setPage(1);
+                }}
+                className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              >
+                Search: {search.trim()} ×
+              </button>
+            )}
+
+            {hasDateFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateRange("all");
+                  setStartDate("");
+                  setEndDate("");
+                  setPage(1);
+                }}
+                className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              >
+                {dateRange === "custom"
+                  ? "Date: " +
+                  (startDate || "…") +
+                  " – " +
+                  (endDate || "Select end")
+                  : "Date: " + dateRange.replaceAll("_", " ")}{" "}
+                ×
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 setStatus("all");
-                setPage(1);
-              }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
-            >
-              Status: {status} ×
-            </button>
-          )}
-
-          {campaignId.trim() && (
-            <button
-              type="button"
-              onClick={() => {
                 setCampaignId("");
                 setDebouncedCampaignId("");
-                setPage(1);
-              }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
-            >
-              Campaign ID: {normalizeCampaignIdInput(campaignId)} ×
-            </button>
-          )}
-
-          {search.trim() && (
-            <button
-              type="button"
-              onClick={() => {
                 setSearch("");
                 setDebouncedSearch("");
-                setPage(1);
-              }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
-            >
-              Search: {search.trim()} ×
-            </button>
-          )}
-
-          {hasDateFilter && (
-            <button
-              type="button"
-              onClick={() => {
                 setDateRange("all");
                 setStartDate("");
                 setEndDate("");
                 setPage(1);
               }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              className="text-xs font-medium text-primary hover:underline"
             >
-              {dateRange === "custom"
-                ? "Date: " +
-                  (startDate || "…") +
-                  " – " +
-                  (endDate || "Select end")
-                : "Date: " + dateRange.replaceAll("_", " ")}{" "}
-              ×
+              Clear all
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setStatus("all");
-              setCampaignId("");
-              setDebouncedCampaignId("");
-              setSearch("");
-              setDebouncedSearch("");
-              setDateRange("all");
-              setStartDate("");
-              setEndDate("");
-              setPage(1);
-            }}
-            className="text-xs font-medium text-primary hover:underline"
-          >
-            Clear all
-          </button>
-        </div>
-      )}
+          </div>
+        )}
 
       {notice && (
         <div className="mt-4 rounded-md bg-lightsuccess px-4 py-3 text-sm text-success">
