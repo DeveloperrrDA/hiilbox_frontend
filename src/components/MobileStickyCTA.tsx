@@ -154,7 +154,7 @@ export default function MobileStickyCTA({
         <button
           type="button"
           onClick={openCampaignShareModal}
-          className="flex-1 cursor-pointer rounded-full bg-lightprimary dark:bg-primary/20 py-3.5 text-center text-[15px] font-extrabold text-primary dark:text-white transition-colors hover:bg-primary hover:text-white"
+          className="flex-1 cursor-pointer rounded-full bg-[#043F21] dark:bg-primary/20 py-3.5 text-center text-[15px] font-extrabold text-white dark:text-white transition-colors hover:bg-primary hover:text-white"
         >
           Share
         </button>

@@ -305,7 +305,7 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                     >
                       Donate
                     </Link>
-                    <CampaignShareButton className="flex-1 cursor-pointer rounded-full bg-[#043F21] dark:bg-primary/20 py-3.5 text-center text-[15px] font-extrabold text-[#A7F3D0] dark:text-white transition-colors hover:bg-[#033019] dark:hover:bg-primary">
+                    <CampaignShareButton className="flex-1 cursor-pointer rounded-full bg-[#043F21] dark:bg-primary/20 py-3.5 text-center text-[15px] font-extrabold text-white dark:text-white transition-colors hover:bg-[#033019] dark:hover:bg-primary">
                       Share
                     </CampaignShareButton>
                   </div>
