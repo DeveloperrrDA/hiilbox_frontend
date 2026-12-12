@@ -78,7 +78,7 @@ function parseSuggestedAmounts(value: unknown): number[] {
       const raw: unknown =
         item && typeof item === "object"
           ? (item as Record<string, unknown>).amount ??
-            (item as Record<string, unknown>).value
+          (item as Record<string, unknown>).value
           : item;
       const n = Number(
         typeof raw === "string" ? raw.replace(/[^\d.]/g, "") : raw
@@ -98,7 +98,7 @@ function PaymentProcessingDialog({
   walletNumber?: string;
 }) {
   return (
-    <Dialog open={open} onClose={() => {}} className="relative z-[9999]">
+    <Dialog open={open} onClose={() => { }} className="relative z-[9999]">
       {/* Dimmed backdrop so checkout elements refract through the frosted glass card */}
       <div
         className="fixed inset-0 bg-black/45 transition-opacity"
@@ -195,7 +195,7 @@ function CheckoutContent() {
 
   // Keep checkout completely empty initially.
   const [amount, setAmount] = useState("");
-  const [tipPreset, setTipPreset] = useState<0 | 5 | 10 | 15 | "other">(10);
+  const [tipPreset, setTipPreset] = useState<number | "other">(10);
   const [manualTip, setManualTip] = useState<string | null>(null);
   const tipInputRef = useRef<HTMLInputElement>(null);
 
@@ -293,25 +293,25 @@ function CheckoutContent() {
 
         const fundraiserSuggestedAmounts = parseSuggestedAmounts(
           raw?.suggested_amounts ??
-            raw?.suggested_donation_amounts ??
-            raw?.donation_suggestions ??
-            raw?.suggested_donations ??
-            raw?.meta?.suggested_amounts ??
-            raw?.meta?.suggested_donation_amounts ??
-            raw?.suggested_amount ??
-            raw?.meta?.suggested_amount
+          raw?.suggested_donation_amounts ??
+          raw?.donation_suggestions ??
+          raw?.suggested_donations ??
+          raw?.meta?.suggested_amounts ??
+          raw?.meta?.suggested_donation_amounts ??
+          raw?.suggested_amount ??
+          raw?.meta?.suggested_amount
         );
         const suggestedAmounts = fundraiserSuggestedAmounts.length
           ? fundraiserSuggestedAmounts
           : [300, 200, 100, 50, 25, 10];
         const recommendation = Number(
           raw?.recommended_amount ??
-            raw?.suggested_amount ??
-            raw?.meta?.recommended_amount
+          raw?.suggested_amount ??
+          raw?.meta?.recommended_amount
         );
         const recommendedAmount =
           Number.isFinite(recommendation) &&
-          suggestedAmounts.includes(recommendation)
+            suggestedAmounts.includes(recommendation)
             ? recommendation
             : fundraiserSuggestedAmounts.length === 0
               ? 50
@@ -843,14 +843,13 @@ function CheckoutContent() {
     maximumFractionDigits: 2,
   });
 
-  const tipPresets: Array<{ label: string; value: 0 | 5 | 10 | 15 | "other" }> =
-    [
-      { label: "0%", value: 0 },
-      { label: "5%", value: 5 },
-      { label: "10%", value: 10 },
-      { label: "15%", value: 15 },
-      { label: "Other", value: "other" },
-    ];
+  const tipPresets: Array<{ label: string; value: number | "other" }> = [
+    { label: "2.5%", value: 2.5 },
+    { label: "5%", value: 5 },
+    { label: "10%", value: 10 },
+    { label: "15%", value: 15 },
+    { label: "Other", value: "other" },
+  ];
 
   return (
     <ThemeShell>
@@ -958,27 +957,24 @@ function CheckoutContent() {
                             type="button"
                             disabled={loading}
                             onClick={() => setAmount(String(convertedValue))}
-                            className={`flex flex-col items-center justify-center py-2.5 px-1 rounded-xl transition-all relative group ${
-                              selected
+                            className={`flex flex-col items-center justify-center py-2.5 px-1 rounded-xl transition-all relative group ${selected
                                 ? "border-[1.5px] border-[#15803d] bg-[#eff8f3] dark:border-emerald-500 dark:bg-primary/15 text-[#15803d] dark:text-emerald-400"
                                 : "border border-gray-200 dark:border-gray-700 bg-white dark:bg-dark/60 hover:border-[#15803d] dark:hover:border-primary"
-                            } disabled:cursor-not-allowed disabled:opacity-60`}
+                              } disabled:cursor-not-allowed disabled:opacity-60`}
                           >
                             <span
-                              className={`text-[10px] font-semibold uppercase ${
-                                selected
+                              className={`text-[10px] font-semibold uppercase ${selected
                                   ? "text-[#15803d] dark:text-emerald-400"
                                   : "text-gray-400 dark:text-gray-400 group-hover:text-[#15803d]"
-                              }`}
+                                }`}
                             >
                               {currencyLabel}
                             </span>
                             <span
-                              className={`font-extrabold text-sm sm:text-[15px] leading-tight mt-0.5 ${
-                                selected
+                              className={`font-extrabold text-sm sm:text-[15px] leading-tight mt-0.5 ${selected
                                   ? "text-gray-900 dark:text-white"
                                   : "text-gray-900 dark:text-white group-hover:text-[#15803d]"
-                              }`}
+                                }`}
                             >
                               {convertedValue.toLocaleString("en-US")}
                             </span>
@@ -1012,20 +1008,20 @@ function CheckoutContent() {
                           current === ""
                             ? ""
                             : String(
-                                Number(
-                                  (Number(current) * conversionFactor).toFixed(2)
-                                )
+                              Number(
+                                (Number(current) * conversionFactor).toFixed(2)
                               )
+                            )
                         );
 
                         setManualTip((current) =>
                           current === null || current === ""
                             ? current
                             : String(
-                                Number(
-                                  (Number(current) * conversionFactor).toFixed(2)
-                                )
+                              Number(
+                                (Number(current) * conversionFactor).toFixed(2)
                               )
+                            )
                         );
 
                         setCurrency(nextCurrency);
@@ -1099,11 +1095,10 @@ function CheckoutContent() {
                             setManualTip(null);
                           }
                         }}
-                        className={`py-2 rounded-lg text-xs font-semibold transition-all ${
-                          active
+                        className={`py-2 rounded-lg text-xs font-semibold transition-all ${active
                             ? "border-[1.5px] border-[#15803d] bg-[#eff8f3] text-[#15803d] dark:border-emerald-500 dark:bg-primary/15 dark:text-emerald-400"
                             : "border border-gray-200 dark:border-gray-700 bg-white dark:bg-dark/60 text-gray-700 dark:text-gray-300 hover:border-[#15803d]"
-                        } disabled:cursor-not-allowed disabled:opacity-60`}
+                          } disabled:cursor-not-allowed disabled:opacity-60`}
                       >
                         {preset.label}
                       </button>
@@ -1321,26 +1316,23 @@ function CheckoutContent() {
                               }}
                             />
                             <div
-                              className={`border rounded-xl px-4 py-3.5 transition-all ${
-                                selected
+                              className={`border rounded-xl px-4 py-3.5 transition-all ${selected
                                   ? "border-[#15803d] bg-[#eff8f3]/40 dark:border-emerald-500 dark:bg-primary/10"
                                   : "border-gray-200 dark:border-gray-700 bg-white dark:bg-dark/40 hover:border-gray-300"
-                              }`}
+                                }`}
                             >
                               <div className="flex items-center gap-3">
                                 <div
-                                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                                    selected
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${selected
                                       ? "border-[#15803d] dark:border-emerald-400"
                                       : "border-gray-300 dark:border-gray-600"
-                                  }`}
+                                    }`}
                                 >
                                   <div
-                                    className={`w-2 h-2 rounded-full transition-transform ${
-                                      selected
+                                    className={`w-2 h-2 rounded-full transition-transform ${selected
                                         ? "bg-[#15803d] dark:bg-emerald-400 scale-100"
                                         : "scale-0"
-                                    }`}
+                                      }`}
                                   />
                                 </div>
 
@@ -1379,11 +1371,10 @@ function CheckoutContent() {
 
                                   {detectedMobileProvider ? (
                                     <p
-                                      className={`mt-1.5 text-xs font-semibold ${
-                                        detectedMobileGateway
+                                      className={`mt-1.5 text-xs font-semibold ${detectedMobileGateway
                                           ? "text-emerald-600 dark:text-emerald-400"
                                           : "text-amber-600 dark:text-amber-400"
-                                      }`}
+                                        }`}
                                     >
                                       {detectedMobileGateway
                                         ? `Payment method: ${detectedMobileProvider.name}`
@@ -1522,9 +1513,9 @@ function CheckoutContent() {
                     Boolean(
                       gateways.find((gateway) => gateway.id === paymentMethod)
                         ?.requires_account &&
-                        paymentGroup !== "bank" &&
-                        !["bacs", "cod"].includes(paymentMethod) &&
-                        !walletNumber.trim()
+                      paymentGroup !== "bank" &&
+                      !["bacs", "cod"].includes(paymentMethod) &&
+                      !walletNumber.trim()
                     )
                   }
                   className="w-full bg-[#166534] hover:bg-[#14532d] dark:bg-[#15803d] dark:hover:bg-[#166534] text-white font-bold py-3.5 rounded-xl transition-colors shadow-sm flex justify-center items-center gap-2 text-sm sm:text-[15px] disabled:opacity-60 disabled:cursor-not-allowed"
