@@ -1,6 +1,12 @@
 ﻿"use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Dialog, DialogPanel } from "@headlessui/react";
 import { Icon } from "@iconify/react";
 import { getYouTubeId } from "@/lib/youtube";
@@ -65,9 +71,26 @@ export default function CampaignMediaSlider({
     {}
   );
 
+  // Custom filmstrip scrollbar metrics & interaction state
+  const [scrollMetrics, setScrollMetrics] = useState({
+    canScroll: false,
+    thumbWidthPct: 100,
+    thumbLeftPct: 0,
+  });
+  const [isMouseHovered, setIsMouseHovered] = useState(false);
+  const [isTransientActive, setIsTransientActive] = useState(false);
+  const [isDraggingThumb, setIsDraggingThumb] = useState(false);
+
   const filmstripRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
   const thumbRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const hideScrollbarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const isTouchingStripRef = useRef(false);
+  const hasMountedRef = useRef(false);
+  const isProgrammaticScrollRef = useRef(false);
 
   const mediaList = useMemo<MediaItem[]>(() => {
     const items: MediaItem[] = [];
@@ -125,6 +148,86 @@ export default function CampaignMediaSlider({
     mediaList.length > 0 ? Math.min(activeIndex, mediaList.length - 1) : 0;
   const activeMedia = mediaList[safeIndex];
 
+  const updateScrollMetrics = useCallback(() => {
+    const el = filmstripRef.current;
+    if (!el) return;
+
+    const { clientWidth, scrollWidth, scrollLeft } = el;
+    const maxScroll = scrollWidth - clientWidth;
+    const canScroll = maxScroll > 2;
+
+    if (!canScroll) {
+      setScrollMetrics((prev) =>
+        !prev.canScroll
+          ? prev
+          : { canScroll: false, thumbWidthPct: 100, thumbLeftPct: 0 }
+      );
+      return;
+    }
+
+    const visibleRatio = clientWidth / scrollWidth;
+    const thumbWidthPct = Math.max(18, Math.min(100, visibleRatio * 100));
+    const progress = Math.min(1, Math.max(0, scrollLeft / maxScroll));
+    const thumbLeftPct = progress * (100 - thumbWidthPct);
+
+    setScrollMetrics({
+      canScroll: true,
+      thumbWidthPct,
+      thumbLeftPct,
+    });
+  }, []);
+
+  const scheduleScrollbarHide = useCallback((delayMs = 1100) => {
+    if (hideScrollbarTimerRef.current) {
+      clearTimeout(hideScrollbarTimerRef.current);
+    }
+    hideScrollbarTimerRef.current = setTimeout(() => {
+      if (!isTouchingStripRef.current) {
+        setIsTransientActive(false);
+      }
+    }, delayMs);
+  }, []);
+
+  const revealScrollbarForInteraction = useCallback(
+    (keepOpen = false) => {
+      if (hideScrollbarTimerRef.current) {
+        clearTimeout(hideScrollbarTimerRef.current);
+      }
+      setIsTransientActive(true);
+      if (!keepOpen) {
+        scheduleScrollbarHide(1100);
+      }
+    },
+    [scheduleScrollbarHide]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hideScrollbarTimerRef.current) {
+        clearTimeout(hideScrollbarTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Measure filmstrip overflow on mount & resize
+  useEffect(() => {
+    const el = filmstripRef.current;
+    if (!el) return;
+
+    updateScrollMetrics();
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", updateScrollMetrics);
+      return () => window.removeEventListener("resize", updateScrollMetrics);
+    }
+
+    const observer = new ResizeObserver(() => {
+      updateScrollMetrics();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mediaList.length, updateScrollMetrics]);
+
   const goToSlide = useCallback(
     (nextIdx: number) => {
       if (mediaList.length <= 1) return;
@@ -143,22 +246,35 @@ export default function CampaignMediaSlider({
     goToSlide(safeIndex + 1);
   }, [goToSlide, safeIndex]);
 
-  // Center active thumbnail inside the desktop filmstrip without scrolling the window
+  // Center active thumbnail inside the filmstrip without flashing scrollbar on initial page load
   useEffect(() => {
     const container = filmstripRef.current;
     const activeThumb = thumbRefs.current[safeIndex];
     if (!container || !activeThumb) return;
+
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      updateScrollMetrics();
+      return;
+    }
 
     const targetLeft =
       activeThumb.offsetLeft -
       container.clientWidth / 2 +
       activeThumb.clientWidth / 2;
 
+    isProgrammaticScrollRef.current = true;
     container.scrollTo({
       left: Math.max(0, targetLeft),
       behavior: "smooth",
     });
-  }, [safeIndex]);
+
+    const resetTimer = setTimeout(() => {
+      isProgrammaticScrollRef.current = false;
+    }, 450);
+
+    return () => clearTimeout(resetTimer);
+  }, [safeIndex, updateScrollMetrics]);
 
   // Keyboard navigation when Lightbox is open
   useEffect(() => {
@@ -171,7 +287,7 @@ export default function CampaignMediaSlider({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lightboxOpen, handlePrev, handleNext]);
 
-  // Touch swipe handlers (ignores vertical scroll gestures)
+  // Touch swipe handlers on main hero stage (ignores vertical scroll gestures)
   const onTouchStart = (e: React.TouchEvent) => {
     if (isVideoPlaying) return;
     const touch = e.touches[0];
@@ -189,6 +305,73 @@ export default function CampaignMediaSlider({
       if (dx < 0) handleNext();
       else handlePrev();
     }
+  };
+
+  // Click on custom scrollbar track to jump
+  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const container = filmstripRef.current;
+    const track = trackRef.current;
+    if (!container || !track || !scrollMetrics.canScroll) return;
+
+    revealScrollbarForInteraction(false);
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    const clickPct = ((e.clientX - rect.left) / rect.width) * 100;
+    const travelRange = Math.max(1, 100 - scrollMetrics.thumbWidthPct);
+    const targetProgress = Math.min(
+      1,
+      Math.max(0, (clickPct - scrollMetrics.thumbWidthPct / 2) / travelRange)
+    );
+
+    container.scrollTo({
+      left: targetProgress * (container.scrollWidth - container.clientWidth),
+      behavior: "smooth",
+    });
+  };
+
+  // Drag custom scrollbar thumb smoothly on desktop or touch
+  const handleThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+
+    const container = filmstripRef.current;
+    const track = trackRef.current;
+    if (!container || !track || !scrollMetrics.canScroll) return;
+
+    setIsDraggingThumb(true);
+    if (hideScrollbarTimerRef.current) {
+      clearTimeout(hideScrollbarTimerRef.current);
+    }
+
+    const startX = e.clientX;
+    const startScrollLeft = container.scrollLeft;
+    const thumbWidthPct = scrollMetrics.thumbWidthPct;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const trackWidth = track.getBoundingClientRect().width;
+      if (trackWidth <= 0) return;
+
+      const thumbPx = (thumbWidthPct / 100) * trackWidth;
+      const usableTrackPx = Math.max(1, trackWidth - thumbPx);
+      const maxScroll = container.scrollWidth - container.clientWidth;
+      const deltaX = moveEvent.clientX - startX;
+
+      container.scrollLeft =
+        startScrollLeft + (deltaX / usableTrackPx) * maxScroll;
+    };
+
+    const onPointerUp = () => {
+      setIsDraggingThumb(false);
+      scheduleScrollbarHide(900);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
   };
 
   const resolvePosterUrl = (item: MediaItem) => {
@@ -226,7 +409,7 @@ export default function CampaignMediaSlider({
   // Branded Fallback if Campaign Has Zero Media
   if (!activeMedia) {
     return (
-      <div className="relative mb-6 lg:mb-8 flex aspect-[4/4.3] sm:aspect-[16/9] w-full flex-col items-center justify-center overflow-hidden lg:rounded-[22px] bg-gradient-to-br from-[#022A15] via-[#044A25] to-[#021f12] p-6 text-white">
+      <div className="relative mb-6 lg:mb-8 flex aspect-[4/4.3] sm:aspect-[16/9] w-full max-w-full flex-col items-center justify-center overflow-hidden lg:rounded-[22px] bg-gradient-to-br from-[#022A15] via-[#044A25] to-[#021f12] p-6 text-white">
         <img
           src={HIILBOX_LOGO_URL}
           alt="HiilBox"
@@ -242,17 +425,20 @@ export default function CampaignMediaSlider({
   const activePoster = resolvePosterUrl(activeMedia);
   const isPortrait = Boolean(portraitMap[activeMedia.id]);
   const showMobileOverlay = !isVideoPlaying;
+  const showCustomScrollbar =
+    scrollMetrics.canScroll &&
+    (isMouseHovered || isTransientActive || isDraggingThumb);
 
   return (
     <>
-      <div className="w-full min-w-0 max-w-full select-none">
+      <div className="w-full min-w-0 max-w-full overflow-hidden select-none">
         {/* MAIN STAGE: Immersive 4:4.5 Hero on Mobile, Rounded 16:9 Cinema Stage on Desktop */}
         <div
           onTouchStart={onTouchStart}
           onTouchEnd={onTouchEnd}
           className="group relative w-full aspect-[4/4.5] sm:aspect-[16/10] lg:aspect-[16/9] overflow-hidden rounded-none lg:rounded-[22px] bg-[#0B131E] lg:ring-1 lg:ring-black/5 dark:lg:ring-white/10 lg:shadow-[0_12px_36px_rgba(17,28,45,0.08)]"
         >
-          {/* 1. Ambient Color-Matched Blurred Backdrop (eliminates black bars on portrait photos) */}
+          {/* 1. Ambient Color-Matched Blurred Backdrop */}
           <img
             src={activePoster}
             alt=""
@@ -300,7 +486,7 @@ export default function CampaignMediaSlider({
                 }`}
               />
 
-              {/* Custom Lite YouTube Play Button (Zero YouTube Chrome Clutter) */}
+              {/* Custom Lite YouTube Play Button */}
               {activeMedia.type === "video" && (
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/20 transition-colors group-hover:bg-black/30">
                   <span className="relative flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center">
@@ -323,7 +509,6 @@ export default function CampaignMediaSlider({
           {/* 3. Top Bar: Mobile Organizer Pill (Left) + Counter & Fullscreen Expand (Right) */}
           {showMobileOverlay && (
             <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 bg-gradient-to-b from-black/65 via-black/25 to-transparent p-4 lg:from-black/35 lg:via-transparent lg:p-4">
-              {/* Mobile Organizer Header (GoFundMe-style top overlay) */}
               {fundraiserName ? (
                 <div className="flex min-w-0 items-center gap-2.5 lg:hidden">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/35 bg-[#01A14B] text-xs font-extrabold text-white shadow-sm">
@@ -342,7 +527,7 @@ export default function CampaignMediaSlider({
               <span className="hidden lg:block" />
 
               {/* Top-Right Counter & Fullscreen Zoom Trigger */}
-              <div className="pointer-events-auto flex items-center gap-2">
+              <div className="pointer-events-auto flex shrink-0 items-center gap-2">
                 {mediaList.length > 1 && (
                   <span className="rounded-full border border-white/20 bg-black/50 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-md">
                     {safeIndex + 1} / {mediaList.length}
@@ -367,7 +552,7 @@ export default function CampaignMediaSlider({
 
           {/* 4. Mobile Bottom Cinematic Gradient: Campaign Title + Social Proof Badges + Pill Dots */}
           {showMobileOverlay && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/55 to-transparent px-5 pb-4 pt-16 lg:hidden">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 sm:px-5 pb-4 pt-16 lg:hidden">
               <h2 className="text-center text-[21px] sm:text-2xl font-extrabold leading-snug tracking-tight text-white drop-shadow-sm line-clamp-3">
                 {title}
               </h2>
@@ -421,7 +606,6 @@ export default function CampaignMediaSlider({
           {/* 5. Desktop Bottom Bar: Pill Dots (Bottom-Left) + Paired Circular Arrows (Bottom-Right) */}
           {mediaList.length > 1 && !isVideoPlaying && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 hidden lg:flex items-center justify-between bg-gradient-to-t from-black/65 via-black/20 to-transparent px-5 pb-4 pt-10">
-              {/* Pill-Dot Indicators */}
               <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-black/35 px-3 py-1.5 backdrop-blur-md">
                 {mediaList.map((item, idx) => {
                   const isActive = idx === safeIndex;
@@ -444,7 +628,6 @@ export default function CampaignMediaSlider({
                 })}
               </div>
 
-              {/* Paired Circular Glassmorphic Arrow Controls (GoFundMe Desktop Upgrade) */}
               <div className="pointer-events-auto flex items-center gap-2">
                 <button
                   type="button"
@@ -498,59 +681,131 @@ export default function CampaignMediaSlider({
           )}
         </div>
 
-        {/* DESKTOP FILMSTRIP THUMBNAILS (Real YouTube Poster + Active Emerald Ring) */}
+        {/* MOBILE + DESKTOP FILMSTRIP THUMBNAIL CARDS + ON-INTERACTION CUSTOM SCROLLBAR */}
         {mediaList.length > 1 && (
           <div
-            ref={filmstripRef}
-            className="mt-3.5 hidden lg:flex w-full items-center gap-3 overflow-x-auto px-0.5 py-1.5 scrollbar-hide"
+            onPointerEnter={(e) => {
+              if (e.pointerType === "mouse") {
+                setIsMouseHovered(true);
+                updateScrollMetrics();
+              }
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === "mouse") {
+                setIsMouseHovered(false);
+              }
+            }}
+            onTouchStart={() => {
+              isTouchingStripRef.current = true;
+              updateScrollMetrics();
+              revealScrollbarForInteraction(true);
+            }}
+            onTouchEnd={() => {
+              isTouchingStripRef.current = false;
+              scheduleScrollbarHide(1100);
+            }}
+            onTouchCancel={() => {
+              isTouchingStripRef.current = false;
+              scheduleScrollbarHide(1100);
+            }}
+            onWheel={() => {
+              revealScrollbarForInteraction(false);
+            }}
+            className="mt-2.5 lg:mt-3.5 w-full min-w-0 max-w-full"
           >
-            {mediaList.map((item, idx) => {
-              const isActive = idx === safeIndex;
-              const thumbSrc =
-                item.type === "video" && item.youtubeId
-                  ? ytFallbackMap[item.youtubeId]
-                    ? `https://i.ytimg.com/vi/${item.youtubeId}/hqdefault.jpg`
-                    : `https://i.ytimg.com/vi/${item.youtubeId}/mqdefault.jpg`
-                  : item.thumbnail;
+            <div
+              ref={filmstripRef}
+              onScroll={() => {
+                updateScrollMetrics();
+                if (!isProgrammaticScrollRef.current) {
+                  revealScrollbarForInteraction(isTouchingStripRef.current);
+                }
+              }}
+              className="relative flex w-full min-w-0 max-w-full items-center gap-2.5 lg:gap-3 overflow-x-auto overscroll-x-contain px-4 sm:px-6 lg:px-1 py-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {mediaList.map((item, idx) => {
+                const isActive = idx === safeIndex;
+                const thumbSrc =
+                  item.type === "video" && item.youtubeId
+                    ? ytFallbackMap[item.youtubeId]
+                      ? `https://i.ytimg.com/vi/${item.youtubeId}/hqdefault.jpg`
+                      : `https://i.ytimg.com/vi/${item.youtubeId}/mqdefault.jpg`
+                    : item.thumbnail;
 
-              return (
-                <button
-                  key={item.id}
-                  ref={(el) => {
-                    thumbRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  onClick={() => goToSlide(idx)}
-                  aria-label={
-                    item.type === "video"
-                      ? "Play campaign video"
-                      : `View photo ${idx + 1}`
-                  }
-                  className={`group/thumb relative h-[62px] w-[96px] shrink-0 cursor-pointer overflow-hidden rounded-xl transition-all duration-200 ${
-                    isActive
-                      ? "ring-2 ring-[#01A14B] ring-offset-2 ring-offset-white dark:ring-offset-darkgray opacity-100 scale-[1.02]"
-                      : "opacity-65 hover:opacity-100 ring-1 ring-black/10 dark:ring-white/10"
-                  }`}
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      thumbRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    onClick={() => {
+                      revealScrollbarForInteraction(false);
+                      goToSlide(idx);
+                    }}
+                    aria-label={
+                      item.type === "video"
+                        ? "Play campaign video"
+                        : `View photo ${idx + 1}`
+                    }
+                    className={`group/thumb relative h-[58px] w-[86px] sm:h-[60px] sm:w-[92px] lg:h-[62px] lg:w-[96px] shrink-0 cursor-pointer overflow-hidden rounded-xl transition-all duration-200 ${
+                      isActive
+                        ? "ring-2 ring-[#01A14B] ring-offset-2 ring-offset-white dark:ring-offset-darkgray opacity-100 scale-[1.02]"
+                        : "opacity-70 hover:opacity-100 ring-1 ring-black/10 dark:ring-white/15"
+                    }`}
+                  >
+                    <img
+                      src={thumbSrc}
+                      alt={`${title} thumbnail ${idx + 1}`}
+                      onLoad={updateScrollMetrics}
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover/thumb:scale-105"
+                    />
+
+                    {item.type === "video" && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/35">
+                        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#01A14B] text-white shadow-md">
+                          <Icon
+                            icon="solar:play-bold"
+                            className="ml-0.5 h-3.5 w-3.5"
+                          />
+                        </span>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Sleek Custom Pill Scrollbar (Appears only while interacting with the cards) */}
+            {scrollMetrics.canScroll && (
+              <div
+                aria-hidden="true"
+                className={`px-4 sm:px-6 lg:px-1 pt-0.5 transition-opacity duration-300 ${
+                  showCustomScrollbar
+                    ? "opacity-100"
+                    : "pointer-events-none opacity-0"
+                }`}
+              >
+                <div
+                  ref={trackRef}
+                  onPointerDown={handleTrackPointerDown}
+                  className="relative h-1 lg:h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-gray-200/85 dark:bg-white/10"
                 >
-                  <img
-                    src={thumbSrc}
-                    alt={`${title} thumbnail ${idx + 1}`}
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover/thumb:scale-105"
+                  <div
+                    onPointerDown={handleThumbPointerDown}
+                    style={{
+                      width: `${scrollMetrics.thumbWidthPct}%`,
+                      left: `${scrollMetrics.thumbLeftPct}%`,
+                    }}
+                    className={`absolute inset-y-0 rounded-full transition-colors duration-150 ${
+                      isDraggingThumb
+                        ? "cursor-grabbing bg-[#018b41] dark:bg-emerald-300"
+                        : "cursor-grab bg-[#01A14B]/85 hover:bg-[#01A14B] dark:bg-emerald-400/85 dark:hover:bg-emerald-400"
+                    }`}
                   />
-
-                  {item.type === "video" && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/35">
-                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#01A14B] text-white shadow-md">
-                        <Icon
-                          icon="solar:play-bold"
-                          className="ml-0.5 h-3.5 w-3.5"
-                        />
-                      </span>
-                    </div>
-                  )}
-                </button>
-              );
-            })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -567,7 +822,6 @@ export default function CampaignMediaSlider({
         />
 
         <div className="fixed inset-0 flex flex-col justify-between p-4 sm:p-6">
-          {/* Lightbox Header */}
           <div className="flex items-center justify-between gap-4 text-white">
             <div className="min-w-0">
               <p className="truncate text-sm font-bold text-white/95">
@@ -590,7 +844,6 @@ export default function CampaignMediaSlider({
             </button>
           </div>
 
-          {/* Lightbox Center Stage */}
           <DialogPanel
             onTouchStart={onTouchStart}
             onTouchEnd={onTouchEnd}
@@ -636,9 +889,8 @@ export default function CampaignMediaSlider({
             )}
           </DialogPanel>
 
-          {/* Lightbox Thumbnail Strip */}
           {mediaList.length > 1 && (
-            <div className="mx-auto flex max-w-full items-center gap-2.5 overflow-x-auto py-1 scrollbar-hide">
+            <div className="mx-auto flex max-w-full items-center gap-2.5 overflow-x-auto py-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
               {mediaList.map((item, idx) => {
                 const isActive = idx === safeIndex;
                 const thumbSrc =

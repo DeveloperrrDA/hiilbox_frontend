@@ -57,15 +57,15 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
   if (!response.success || !response.data) {
     return (
       <ThemeShell>
-        <main className="min-h-[60vh] bg-[#FAFAFA] dark:bg-darkgray transition-colors duration-300">
-          <div className="mx-auto max-w-[1218px] px-6 py-10 dark:bg-darkgray">
+        <main className="min-h-[60vh] w-full max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-darkgray transition-colors duration-300">
+          <div className="mx-auto max-w-[1218px] px-4 sm:px-6 py-10 dark:bg-darkgray">
             <Link
               href="/campaigns"
               className="text-sm font-medium text-[#5a6a85] dark:text-gray-400 transition-colors hover:text-[#01A14B]"
             >
               ← Back to campaigns
             </Link>
-            <div className="mt-10 rounded-[16px] bg-white dark:bg-dark p-10 border border-gray-100 dark:border-gray-800">
+            <div className="mt-10 rounded-[16px] bg-white dark:bg-dark p-6 sm:p-10 border border-gray-100 dark:border-gray-800">
               <h1 className="text-2xl font-bold text-[#111c2d] dark:text-white">
                 Campaign not found
               </h1>
@@ -151,7 +151,7 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
 
   return (
     <ThemeShell>
-      <main className="min-h-screen bg-white dark:bg-darkgray transition-colors duration-300">
+      <main className="min-h-screen w-full max-w-full overflow-x-hidden lg:overflow-x-clip bg-white dark:bg-darkgray transition-colors duration-300">
         {/* BACK BUTTON (Hidden on mobile so the immersive hero sits cleanly at top, visible on desktop) */}
         <div className="hidden lg:block bg-white dark:bg-darkgray">
           <div className="mx-auto max-w-[1218px] px-6 pt-5 pb-1">
@@ -165,16 +165,16 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
         </div>
 
         {/* MAIN CONTENT */}
-        <div className="mx-auto max-w-[1218px] px-6 pb-10 pt-0 lg:pt-6">
-          <div className="grid gap-10 xl:gap-12 lg:grid-cols-[1fr_380px]">
-            <div className="min-w-0">
+        <div className="mx-auto w-full max-w-[1218px] px-0 lg:px-6 pb-10 pt-0 lg:pt-6">
+          <div className="grid w-full grid-cols-1 gap-8 lg:gap-10 xl:gap-12 lg:grid-cols-[minmax(0,1fr)_380px]">
+            <div className="min-w-0 w-full max-w-full">
               {/* Desktop Authoritative Title (Mobile renders title over the immersive hero stage) */}
               <h1 className="hidden lg:block mb-5 text-[30px] xl:text-[34px] font-extrabold leading-[1.18] tracking-tight text-[#111c2d] dark:text-white">
                 {campaign.title}
               </h1>
 
-              {/* Upgraded Responsive Media Slider */}
-              <div className="-mx-6 mb-5 lg:mx-0 lg:mb-0">
+              {/* Full-Width Responsive Media Slider + Filmstrip Cards */}
+              <div className="mb-3 w-full min-w-0 lg:mb-0">
                 <CampaignMediaSlider
                   video={campaign.video}
                   images={campaign.images}
@@ -241,9 +241,9 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
               </div>
 
               {/* MOBILE DONATE & STORY FLOW */}
-              <div className="block lg:hidden min-w-0">
+              <div className="block lg:hidden min-w-0 w-full max-w-full px-4 sm:px-6">
                 <div id="mobile-donate-section" className="pt-1">
-                  {/* Circular Progress Gauge + Raised Stats (GoFundMe Mobile Upgrade) */}
+                  {/* Circular Progress Gauge + Raised Stats */}
                   <div className="mb-5 flex items-center gap-4">
                     <div
                       className="relative flex shrink-0 items-center justify-center"
@@ -312,13 +312,13 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                 </div>
 
                 <div className="mb-8 border-t border-gray-100 dark:border-gray-800 pt-6">
-                  <p className="whitespace-pre-line break-words text-[15px] leading-relaxed text-[#111c2d] dark:text-gray-300">
+                  <p className="whitespace-pre-line break-words [overflow-wrap:anywhere] text-[15px] leading-relaxed text-[#111c2d] dark:text-gray-300">
                     {htmlToText(campaign.story) ||
                       "No story available for this campaign."}
                   </p>
                 </div>
 
-                <div className="mb-8 border-t border-gray-100 dark:border-gray-800 pt-6">
+                <div className="mb-8 min-w-0 max-w-full border-t border-gray-100 dark:border-gray-800 pt-6">
                   <CampaignRecentDonations
                     campaignId={campaignId}
                     initialDonations={recentDonations}
@@ -326,12 +326,12 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                   />
                 </div>
 
-                <div className="border-t border-gray-100 dark:border-gray-800 pt-6">
+                <div className="min-w-0 max-w-full overflow-x-hidden border-t border-gray-100 dark:border-gray-800 pt-6">
                   <CampaignTabs campaign={campaign} hideStoryTab={true} />
                 </div>
               </div>
 
-              <div className="hidden lg:block py-6">
+              <div className="hidden lg:block min-w-0 py-6">
                 <CampaignTabs campaign={campaign} />
               </div>
             </div>
@@ -416,8 +416,8 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
         </div>
 
         {relatedCampaigns.length > 0 && (
-          <section className="border-t border-[#e0e6eb] dark:border-gray-800 bg-[#FAFAFA] dark:bg-dark py-12 md:py-16">
-            <div className="mx-auto max-w-[1218px] px-6">
+          <section className="w-full max-w-full overflow-x-hidden border-t border-[#e0e6eb] dark:border-gray-800 bg-[#FAFAFA] dark:bg-dark py-12 md:py-16">
+            <div className="mx-auto max-w-[1218px] px-4 sm:px-6">
               <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
                 <div>
                   <h2 className="text-2xl font-bold text-[#111c2d] dark:text-white">
