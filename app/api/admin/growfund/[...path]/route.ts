@@ -417,6 +417,60 @@ async function getEdgeEnv(): Promise<{ db: any; kv: KVNamespace | null }> {
   }
 }
 
+function decodeBase64ToUint8Array(base64: string): Uint8Array {
+  const cleaned = base64.replace(/\s+/g, "");
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(cleaned, "base64"));
+  }
+  const binaryString = atob(cleaned);
+  const bytes = new Uint8Array(binaryString.length);
+  for (let i = 0; i < binaryString.length; i += 1) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function buildWithdrawalMultipartBody(params: {
+  withdrawalRequestId: number | string;
+  action: string;
+  fileBytes: Uint8Array;
+  fileName: string;
+  mimeType: string;
+}): { body: Uint8Array; contentType: string } {
+  const boundary =
+    "----HiilBoxBoundary" +
+    Date.now().toString(36) +
+    Math.random().toString(36).slice(2, 10);
+  const encoder = new TextEncoder();
+  const safeName = params.fileName.replace(/[\r\n"]/g, "_") || "invoice.png";
+  const safeMime = params.mimeType || "application/octet-stream";
+
+  const preamble = encoder.encode(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="withdrawal_request_id"\r\n\r\n` +
+      `${params.withdrawalRequestId}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="action"\r\n\r\n` +
+      `${params.action}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="attachment"; filename="${safeName}"\r\n` +
+      `Content-Type: ${safeMime}\r\n\r\n`
+  );
+  const epilogue = encoder.encode(`\r\n--${boundary}--\r\n`);
+
+  const combined = new Uint8Array(
+    preamble.byteLength + params.fileBytes.byteLength + epilogue.byteLength
+  );
+  combined.set(preamble, 0);
+  combined.set(params.fileBytes, preamble.byteLength);
+  combined.set(epilogue, preamble.byteLength + params.fileBytes.byteLength);
+
+  return {
+    body: combined,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
 async function proxy(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
@@ -1540,9 +1594,21 @@ async function proxy(
                 }
               : null;
 
+        const hasAttachment = Boolean(
+          row.has_attachment === true ||
+            row.has_attachment === 1 ||
+            row.has_attachment === "1" ||
+            String(row.has_attachment ?? "").trim().toLowerCase() === "true" ||
+            (typeof row.attachment === "string" &&
+              row.attachment.trim() !== "" &&
+              row.attachment.trim().toLowerCase() !== "null" &&
+              row.attachment.trim() !== "0")
+        );
+
         return {
           ...row,
           withdrawal_request_id: row.id,
+          has_attachment: hasAttachment,
           fundraiser: fundraiserObj,
         };
       });
@@ -2892,34 +2958,200 @@ async function proxy(
     headers["X-API-Key"] = apiKey;
   }
 
-  let body: string | undefined;
+  const incomingContentType = req.headers.get("content-type") || "";
+  const isMultipartOrBinary =
+    incomingContentType.toLowerCase().includes("multipart/form-data") ||
+    incomingContentType.toLowerCase().includes("application/octet-stream");
+
+  let body: BodyInit | undefined;
+  let sendViaDirectBinaryFetch = false;
+  let withdrawalMutationMeta: {
+    id?: number;
+    action?: string;
+    hasAttachment?: boolean;
+  } | null = null;
+
   if (method !== "GET") {
-    body = await req.text();
-    if (body) headers["Content-Type"] = req.headers.get("content-type") || "application/json";
+    if (isMultipartOrBinary) {
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      if (bytes.byteLength > 0) {
+        body = bytes as unknown as BodyInit;
+        headers["Content-Type"] = incomingContentType;
+        sendViaDirectBinaryFetch = true;
+
+        if (backendPath === "fundraiser/withdrawal/request/update-status") {
+          const headText = new TextDecoder().decode(
+            bytes.subarray(0, Math.min(bytes.byteLength, 2048))
+          );
+          const idMatch = headText.match(
+            /name="withdrawal_request_id"\r?\n\r?\n(\d+)/
+          );
+          const actionMatch = headText.match(
+            /name="action"\r?\n\r?\n(approve|decline)/
+          );
+          const hasFilePart = /name="attachment";\s*filename="[^"]+"/.test(
+            headText
+          );
+          withdrawalMutationMeta = {
+            id: idMatch ? Number(idMatch[1]) : undefined,
+            action: actionMatch ? actionMatch[1] : undefined,
+            hasAttachment: hasFilePart,
+          };
+        }
+      }
+    } else {
+      const textBody = await req.text();
+      if (textBody) {
+        let convertedToMultipart = false;
+
+        if (backendPath === "fundraiser/withdrawal/request/update-status") {
+          try {
+            const parsed = JSON.parse(textBody);
+            const reqId = Number(parsed?.withdrawal_request_id || 0) || undefined;
+            const act =
+              typeof parsed?.action === "string" ? parsed.action : undefined;
+            const base64File =
+              typeof parsed?.attachment_base64 === "string"
+                ? parsed.attachment_base64.trim()
+                : "";
+
+            withdrawalMutationMeta = {
+              id: reqId,
+              action: act,
+              hasAttachment: Boolean(base64File),
+            };
+
+            if (reqId && act === "approve" && base64File) {
+              const fileBytes = decodeBase64ToUint8Array(base64File);
+              const multipart = buildWithdrawalMultipartBody({
+                withdrawalRequestId: reqId,
+                action: act,
+                fileBytes,
+                fileName:
+                  typeof parsed?.attachment_name === "string" &&
+                  parsed.attachment_name.trim()
+                    ? parsed.attachment_name.trim()
+                    : "invoice.png",
+                mimeType:
+                  typeof parsed?.attachment_type === "string" &&
+                  parsed.attachment_type.trim()
+                    ? parsed.attachment_type.trim()
+                    : "image/png",
+              });
+
+              body = multipart.body as unknown as BodyInit;
+              headers["Content-Type"] = multipart.contentType;
+              sendViaDirectBinaryFetch = true;
+              convertedToMultipart = true;
+            } else if (reqId && act === "approve") {
+              // Strip any extra keys so WP receives clean JSON without 'note'
+              body = JSON.stringify({
+                withdrawal_request_id: reqId,
+                action: "approve",
+              });
+              headers["Content-Type"] = "application/json";
+              convertedToMultipart = true;
+            }
+          } catch {
+            // Fall through to standard text forwarding
+          }
+        }
+
+        if (!convertedToMultipart) {
+          body = textBody;
+          headers["Content-Type"] = incomingContentType || "application/json";
+        }
+      }
+    }
   }
 
-  try {
-    let { response, data }: { response: any; data: any } = await growfundJson(target.toString(), {
+  const sendUpstream = async () => {
+    if (!sendViaDirectBinaryFetch) {
+      return growfundJson(target.toString(), {
+        method,
+        headers,
+        body,
+      });
+    }
+
+    const directRes = await fetch(target.toString(), {
       method,
       headers,
-      body: body || undefined,
+      body,
+      cache: "no-store",
     });
+    const rawText = await directRes.text();
+    let parsedData: any = null;
+    try {
+      parsedData = rawText ? JSON.parse(rawText.trim()) : {};
+    } catch {
+      parsedData = {
+        success: directRes.ok,
+        message: rawText || `Upstream status ${directRes.status}`,
+      };
+    }
+    return { response: directRes, data: parsedData };
+  };
+
+  try {
+    let { response, data }: { response: any; data: any } = await sendUpstream();
 
     // If WordPress rejected the cached system token early, force-refresh once and retry
-    if (needsSystemToken && apiKey && (response.status === 401 || response.status === 403)) {
+    if (
+      needsSystemToken &&
+      apiKey &&
+      (response.status === 401 || response.status === 403)
+    ) {
       try {
         const refreshedToken = await getSystemToken(req.nextUrl.origin, {
           forceRefresh: true,
           kvOverride: kv,
         });
         headers.Authorization = `Bearer ${refreshedToken}`;
-        ({ response, data } = await growfundJson(target.toString(), {
-          method,
-          headers,
-          body: body || undefined,
-        }));
+        ({ response, data } = await sendUpstream());
       } catch {
         // Keep original 401/403 response if refresh also fails
+      }
+    }
+
+    // Write-through status & has_attachment update to D1 so the Withdrawals table updates immediately
+    if (
+      db &&
+      response.ok &&
+      data?.success !== false &&
+      backendPath === "fundraiser/withdrawal/request/update-status" &&
+      withdrawalMutationMeta?.id &&
+      (withdrawalMutationMeta.action === "approve" ||
+        withdrawalMutationMeta.action === "decline")
+    ) {
+      const nextD1Status =
+        withdrawalMutationMeta.action === "approve" ? "approved" : "rejected";
+      try {
+        if (
+          withdrawalMutationMeta.action === "approve" &&
+          withdrawalMutationMeta.hasAttachment
+        ) {
+          try {
+            await db
+              .prepare(
+                `UPDATE withdrawal_requests SET status = ?, has_attachment = 1 WHERE id = ?`
+              )
+              .bind(nextD1Status, withdrawalMutationMeta.id)
+              .run();
+          } catch {
+            await db
+              .prepare(`UPDATE withdrawal_requests SET status = ? WHERE id = ?`)
+              .bind(nextD1Status, withdrawalMutationMeta.id)
+              .run();
+          }
+        } else {
+          await db
+            .prepare(`UPDATE withdrawal_requests SET status = ? WHERE id = ?`)
+            .bind(nextD1Status, withdrawalMutationMeta.id)
+            .run();
+        }
+      } catch (d1Err) {
+        console.warn("D1 withdrawal write-through skipped:", d1Err);
       }
     }
 
@@ -2942,7 +3174,11 @@ async function proxy(
   } catch (error) {
     console.error("🔥 PROXY CRASHED:", error);
     return NextResponse.json(
-      { success: false, message: error instanceof Error ? error.message : "Admin request failed." },
+      {
+        success: false,
+        message:
+          error instanceof Error ? error.message : "Admin request failed.",
+      },
       { status: 500 }
     );
   }

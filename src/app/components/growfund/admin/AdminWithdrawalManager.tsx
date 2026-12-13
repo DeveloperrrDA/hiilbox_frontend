@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  ChangeEvent,
+  DragEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -14,6 +16,12 @@ import DatePresetSelect from "@/app/components/growfund/shared/DatePresetSelect"
 import ListPagination from "@/app/components/growfund/shared/ListPagination";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Table,
   TableBody,
@@ -46,10 +54,160 @@ interface WithdrawalServerSummary {
   total_pending_fundraisers: number;
 }
 
-function deepValue(
-  input: any,
-  keys: string[]
-): any {
+const CMS_BASE_URL = "https://cms.hiilbox.com";
+
+const ALLOWED_INVOICE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/pjpeg",
+  "image/png",
+  "image/x-png",
+  "application/pdf",
+]);
+
+const ALLOWED_INVOICE_EXTENSIONS = /\.(jpe?g|png|pdf)$/i;
+const MAX_INVOICE_BYTES = 15 * 1024 * 1024; // 15 MB
+
+function isPdfFile(file: File): boolean {
+  return (
+    (file.type || "").toLowerCase() === "application/pdf" ||
+    /\.pdf$/i.test(file.name)
+  );
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function validateInvoiceFile(file: File): string | null {
+  const mime = (file.type || "").toLowerCase();
+
+  if (mime === "image/svg+xml" || /\.svg$/i.test(file.name)) {
+    return "SVG files are not supported. Please upload a JPG, PNG, or PDF invoice.";
+  }
+
+  const hasAllowedExt = ALLOWED_INVOICE_EXTENSIONS.test(file.name);
+  const hasAllowedMime = mime === "" || ALLOWED_INVOICE_MIME_TYPES.has(mime);
+
+  if (!hasAllowedExt || !hasAllowedMime) {
+    return "Invalid file type. Please upload a JPG, PNG, or PDF invoice.";
+  }
+
+  if (file.size <= 0) {
+    return "The selected file is empty.";
+  }
+
+  if (file.size > MAX_INVOICE_BYTES) {
+    return "File is too large. Maximum allowed size is 15 MB.";
+  }
+
+  return null;
+}
+
+function resolveCanonicalMimeType(file: File): string {
+  const raw = (file.type || "").toLowerCase().trim();
+  if (
+    raw === "image/png" ||
+    raw === "image/x-png" ||
+    /\.png$/i.test(file.name)
+  ) {
+    return "image/png";
+  }
+  if (
+    raw === "image/jpeg" ||
+    raw === "image/jpg" ||
+    raw === "image/pjpeg" ||
+    /\.jpe?g$/i.test(file.name)
+  ) {
+    return "image/jpeg";
+  }
+  if (raw === "application/pdf" || /\.pdf$/i.test(file.name)) {
+    return "application/pdf";
+  }
+  return raw || "application/octet-stream";
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      if (!base64) {
+        reject(new Error("Unable to read the selected invoice file."));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.onerror = () => {
+      reject(new Error("Failed to read the selected invoice file."));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Sends pure 7-bit ASCII Base64 JSON to Next.js so OpenNext/Edge request streams
+ * never corrupt binary image/PDF bytes; `route.ts` decodes it back into an exact
+ * binary RFC 7578 multipart/form-data upload for WordPress.
+ */
+async function submitApproveWithdrawal(
+  withdrawalRequestId: number,
+  file: File | null
+): Promise<any> {
+  const payload: Record<string, unknown> = {
+    withdrawal_request_id: withdrawalRequestId,
+    action: "approve",
+  };
+
+  if (file) {
+    payload.attachment_base64 = await fileToBase64(file);
+    payload.attachment_name = file.name;
+    payload.attachment_type = resolveCanonicalMimeType(file);
+  }
+
+  return adminApi("fundraiser/withdrawal/request/update-status", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+function hasInvoiceAttachment(row: any): boolean {
+  if (!row || typeof row !== "object") return false;
+
+  const flag = row.has_attachment ?? row.hasAttachment;
+  if (
+    flag === true ||
+    flag === 1 ||
+    flag === "1" ||
+    String(flag ?? "").trim().toLowerCase() === "true"
+  ) {
+    return true;
+  }
+
+  const rawAttachment = row.attachment;
+  if (typeof rawAttachment === "string") {
+    const trimmed = rawAttachment.trim().toLowerCase();
+    return (
+      trimmed !== "" &&
+      trimmed !== "null" &&
+      trimmed !== "false" &&
+      trimmed !== "0"
+    );
+  }
+
+  return Boolean(rawAttachment && typeof rawAttachment === "object");
+}
+
+function invoiceDownloadUrl(id: number): string {
+  return `${CMS_BASE_URL}/withdrawal-requests/${id}/invoices/download`;
+}
+
+function deepValue(input: any, keys: string[]): any {
   if (!input || typeof input !== "object") {
     return undefined;
   }
@@ -131,14 +289,7 @@ function statusVariant(
     return "lightError";
   }
 
-  if (
-    [
-      "pending",
-      "processing",
-      "review",
-      "submitted",
-    ].includes(status)
-  ) {
+  if (["pending", "processing", "review", "submitted"].includes(status)) {
     return "lightWarning";
   }
 
@@ -146,25 +297,72 @@ function statusVariant(
 }
 
 function fundraiserFromRow(row: any) {
-  return (
+  const raw =
     row?.fundraiser ??
     row?.user ??
     row?.requester ??
     row?.owner ??
-    null
-  );
+    null;
+
+  if (typeof raw === "string" && raw.trim().startsWith("{")) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  return raw;
 }
 
 function fundraiserIdFromRow(row: any) {
+  const fundraiser = fundraiserFromRow(row);
   return Number(
     row?.fundraiser_id ??
-      row?.fundraiser?.id ??
-      row?.fundraiser?.ID ??
+      fundraiser?.id ??
+      fundraiser?.ID ??
       row?.user_id ??
-      row?.user?.id ??
-      row?.user?.ID ??
       0
   );
+}
+
+function resolveFundraiserDisplayName(row: any): string {
+  if (!row) return "Fundraiser";
+  const fundraiser = fundraiserFromRow(row);
+  const fundraiserId = fundraiserIdFromRow(row);
+  const resolved =
+    nameOf(fundraiser) ||
+    String(
+      deepValue(row, ["fundraiser_name", "display_name", "user_name"]) ?? ""
+    ).trim();
+
+  if (resolved) return resolved;
+  if (fundraiserId > 0) return `Fundraiser #${fundraiserId}`;
+  return "Fundraiser";
+}
+
+function resolveFormattedAmount(row: any): string {
+  if (!row) return money(0);
+  const rowCurrency = String(
+    deepValue(row, ["currency", "currency_code", "currency_symbol"]) ?? "$"
+  );
+  const amount = deepValue(row, [
+    "amount",
+    "withdrawal_amount",
+    "requested_amount",
+  ]);
+  return money(amount ?? 0, rowCurrency);
+}
+
+function resolveMethodLabel(row: any): string {
+  if (!row) return "";
+  const method = deepValue(row, [
+    "method",
+    "payment_method",
+    "payout_method",
+    "withdrawal_method",
+  ]);
+  return method ? String(method).trim() : "";
 }
 
 function decisionDate(row: any, status: string) {
@@ -280,7 +478,6 @@ async function fetchAllWithdrawalPages(): Promise<{
     if (currentPage > 50) break;
   }
 
-  // Dedupe by request ID and sort newest-first
   const seen = new Set<number>();
   const deduped: any[] = [];
   for (const row of allRows) {
@@ -324,6 +521,23 @@ export default function AdminWithdrawalManager() {
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
 
+  // Approve modal state
+  const [approveTarget, setApproveTarget] = useState<any | null>(null);
+  const [invoiceFile, setInvoiceFile] = useState<File | null>(null);
+  const [invoicePreviewUrl, setInvoicePreviewUrl] = useState<string | null>(
+    null
+  );
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [approveModalError, setApproveModalError] = useState("");
+  const invoiceInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Decline modal state
+  const [declineTarget, setDeclineTarget] = useState<any | null>(null);
+  const [declineNote, setDeclineNote] = useState("");
+  const [declining, setDeclining] = useState(false);
+  const [declineModalError, setDeclineModalError] = useState("");
+
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -338,6 +552,21 @@ export default function AdminWithdrawalManager() {
   });
 
   const [page, setPage] = useState(1);
+
+  // Create & clean up object URL preview for selected image invoices
+  useEffect(() => {
+    if (!invoiceFile || isPdfFile(invoiceFile)) {
+      setInvoicePreviewUrl(null);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(invoiceFile);
+    setInvoicePreviewUrl(objectUrl);
+
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [invoiceFile]);
 
   // Debounce search input by 250ms (instant clear)
   useEffect(() => {
@@ -379,7 +608,7 @@ export default function AdminWithdrawalManager() {
     return next;
   }, [dateRange, startDate, endDate]);
 
-  // 1. SWR Fetcher for Withdrawal Requests (D1 intercept with automatic WP fallback)
+  // 1. SWR Fetcher for Withdrawal Requests
   const {
     data: fetchResult,
     error: swrError,
@@ -425,12 +654,8 @@ export default function AdminWithdrawalManager() {
   const serverSummary = fetchResult?.serverSummary ?? null;
   const totalPayable = totalPayableResult ?? null;
 
-  // Withdrawal table & local summary cards only wait for withdrawal data
   const loading = isRowsLoading;
-
-  // Only the "Total Payable" card waits on /api/admin/total-payable
   const payableLoading = isPayableLoading;
-
   const isValidating = isRowsValidating || isPayableValidating;
 
   const displayError =
@@ -446,7 +671,6 @@ export default function AdminWithdrawalManager() {
         ? "Unable to load total payable."
         : "");
 
-  // Client-side fallback summary (used when WordPress handled the request without D1 summary)
   const localSummary = useMemo(() => {
     let totalPending = 0;
     let totalApproved = 0;
@@ -537,16 +761,8 @@ export default function AdminWithdrawalManager() {
           nameOf(fundraiser),
           fundraiser?.email,
           fundraiser?.user_email,
-          deepValue(row, [
-            "fundraiser_name",
-            "display_name",
-            "user_name",
-          ]),
-          deepValue(row, [
-            "fundraiser_email",
-            "email",
-            "user_email",
-          ]),
+          deepValue(row, ["fundraiser_name", "display_name", "user_name"]),
+          deepValue(row, ["fundraiser_email", "email", "user_email"]),
           deepValue(row, [
             "method",
             "payment_method",
@@ -579,13 +795,7 @@ export default function AdminWithdrawalManager() {
 
       return true;
     });
-  }, [
-    rows,
-    debouncedSearch,
-    status,
-    activeDates.start,
-    activeDates.end,
-  ]);
+  }, [rows, debouncedSearch, status, activeDates.start, activeDates.end]);
 
   const totalPages = Math.max(1, Math.ceil(visibleRows.length / 10));
   const pageRows = useMemo(
@@ -601,34 +811,157 @@ export default function AdminWithdrawalManager() {
     await Promise.all([mutateRows(), mutatePayable()]);
   }, [mutateRows, mutatePayable]);
 
-  async function updateStatus(
-    row: any,
-    action: "approve" | "decline"
-  ) {
+  function openApproveDialog(row: any) {
     const id = requestId(row);
-
     if (!id) {
       setActionError("Unable to identify this withdrawal request.");
       return;
     }
+    setActionError("");
+    setApproveModalError("");
+    setInvoiceFile(null);
+    setIsDragOver(false);
+    setApproving(false);
+    if (invoiceInputRef.current) {
+      invoiceInputRef.current.value = "";
+    }
+    setApproveTarget(row);
+  }
 
-    if (
-      !confirm(
-        `${
-          action === "approve" ? "Approve" : "Decline"
-        } withdrawal request #${id}?`
-      )
-    ) {
+  function closeApproveDialog() {
+    if (approving) return;
+    setApproveTarget(null);
+    setInvoiceFile(null);
+    setIsDragOver(false);
+    setApproveModalError("");
+    if (invoiceInputRef.current) {
+      invoiceInputRef.current.value = "";
+    }
+  }
+
+  function handleSelectInvoiceFile(file: File | null | undefined) {
+    if (!file) return;
+    const validationError = validateInvoiceFile(file);
+    if (validationError) {
+      setApproveModalError(validationError);
+      if (invoiceInputRef.current) {
+        invoiceInputRef.current.value = "";
+      }
+      return;
+    }
+    setApproveModalError("");
+    setInvoiceFile(file);
+  }
+
+  function handleInvoiceInputChange(e: ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files?.[0];
+    handleSelectInvoiceFile(picked);
+  }
+
+  function handleInvoiceDragOver(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (approving) return;
+    if (!isDragOver) setIsDragOver(true);
+  }
+
+  function handleInvoiceDragLeave(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      return;
+    }
+    setIsDragOver(false);
+  }
+
+  function handleInvoiceDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    if (approving) return;
+    const droppedFile = e.dataTransfer.files?.[0];
+    handleSelectInvoiceFile(droppedFile);
+  }
+
+  async function submitApprove() {
+    if (!approveTarget || approving) return;
+
+    const id = requestId(approveTarget);
+    if (!id) {
+      setApproveModalError("Unable to identify this withdrawal request.");
       return;
     }
 
-    const note = prompt("Optional note:", "");
-    if (note === null) {
-      return;
-    }
-
+    setApproving(true);
     setBusy(id);
     setActionError("");
+    setApproveModalError("");
+    setNotice("");
+
+    try {
+      const response = await submitApproveWithdrawal(id, invoiceFile);
+
+      setNotice(
+        response?.message || "Withdrawal request approved successfully."
+      );
+      setApproveTarget(null);
+      setInvoiceFile(null);
+      if (invoiceInputRef.current) {
+        invoiceInputRef.current.value = "";
+      }
+      await refreshAll();
+    } catch (e) {
+      setApproveModalError(
+        e instanceof Error
+          ? e.message
+          : "Unable to approve withdrawal request."
+      );
+    } finally {
+      setApproving(false);
+      setBusy(null);
+    }
+  }
+
+  function openDeclineDialog(row: any) {
+    const id = requestId(row);
+    if (!id) {
+      setActionError("Unable to identify this withdrawal request.");
+      return;
+    }
+    setActionError("");
+    setDeclineModalError("");
+    setDeclineNote("");
+    setDeclineTarget(row);
+  }
+
+  function closeDeclineDialog() {
+    if (declining) return;
+    setDeclineTarget(null);
+    setDeclineNote("");
+    setDeclineModalError("");
+  }
+
+  async function submitDecline() {
+    if (!declineTarget || declining) return;
+
+    const id = requestId(declineTarget);
+    if (!id) {
+      setDeclineModalError("Unable to identify this withdrawal request.");
+      return;
+    }
+
+    const trimmedNote = declineNote.trim();
+    if (!trimmedNote) {
+      setDeclineModalError(
+        "Please enter a decline reason for this withdrawal request."
+      );
+      return;
+    }
+
+    setDeclining(true);
+    setBusy(id);
+    setActionError("");
+    setDeclineModalError("");
     setNotice("");
 
     try {
@@ -638,32 +971,41 @@ export default function AdminWithdrawalManager() {
           method: "POST",
           body: JSON.stringify({
             withdrawal_request_id: id,
-            action,
-            ...(note.trim() ? { note: note.trim() } : {}),
+            action: "decline",
+            note: trimmedNote,
           }),
         }
       );
 
       setNotice(
-        response?.message ||
-          `Withdrawal ${
-            action === "approve" ? "approved" : "declined"
-          }.`
+        response?.message || "Withdrawal request declined successfully."
       );
-
+      setDeclineTarget(null);
+      setDeclineNote("");
       await refreshAll();
     } catch (e) {
-      setActionError(
+      setDeclineModalError(
         e instanceof Error
           ? e.message
-          : "Unable to update withdrawal request."
+          : "Unable to decline withdrawal request."
       );
     } finally {
+      setDeclining(false);
       setBusy(null);
     }
   }
 
   const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
+
+  const approveFundraiserName = resolveFundraiserDisplayName(approveTarget);
+  const approveAmountFormatted = resolveFormattedAmount(approveTarget);
+  const approveRequestId = approveTarget ? requestId(approveTarget) : 0;
+  const approveMethod = resolveMethodLabel(approveTarget);
+
+  const declineFundraiserName = resolveFundraiserDisplayName(declineTarget);
+  const declineAmountFormatted = resolveFormattedAmount(declineTarget);
+  const declineRequestId = declineTarget ? requestId(declineTarget) : 0;
+  const declineMethod = resolveMethodLabel(declineTarget);
 
   return (
     <CardBox className="w-full !max-w-none">
@@ -757,9 +1099,7 @@ export default function AdminWithdrawalManager() {
               </p>
 
               <h4 className="mt-2 text-2xl font-semibold">
-                {loading
-                  ? "…"
-                  : effectiveSummary.totalPendingFundraisers}
+                {loading ? "…" : effectiveSummary.totalPendingFundraisers}
               </h4>
             </div>
 
@@ -918,16 +1258,9 @@ export default function AdminWithdrawalManager() {
                 const statusDate = decisionDate(row, st);
                 const fundraiser = fundraiserFromRow(row);
                 const fundraiserId = fundraiserIdFromRow(row);
+                const hasAttachment = id > 0 && hasInvoiceAttachment(row);
 
-                const fundraiserName =
-                  nameOf(fundraiser) ||
-                  String(
-                    deepValue(row, [
-                      "fundraiser_name",
-                      "display_name",
-                      "user_name",
-                    ]) ?? ""
-                  );
+                const fundraiserName = resolveFundraiserDisplayName(row);
 
                 const fundraiserEmail =
                   fundraiser?.email ||
@@ -938,26 +1271,8 @@ export default function AdminWithdrawalManager() {
                     "user_email",
                   ]);
 
-                const rowCurrency = String(
-                  deepValue(row, [
-                    "currency",
-                    "currency_code",
-                    "currency_symbol",
-                  ]) ?? "$"
-                );
-
-                const amount = deepValue(row, [
-                  "amount",
-                  "withdrawal_amount",
-                  "requested_amount",
-                ]);
-
-                const method = deepValue(row, [
-                  "method",
-                  "payment_method",
-                  "payout_method",
-                  "withdrawal_method",
-                ]);
+                const formattedAmount = resolveFormattedAmount(row);
+                const method = resolveMethodLabel(row);
 
                 const date = deepValue(row, [
                   "created_at",
@@ -974,6 +1289,23 @@ export default function AdminWithdrawalManager() {
                   "processing",
                 ].includes(st);
 
+                const invoiceBadge = hasAttachment ? (
+                  <a
+                    href={invoiceDownloadUrl(id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download
+                    title={`Download invoice for withdrawal #${id}`}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-lightprimary px-3 py-1 text-xs font-semibold text-primary transition-all hover:border-primary hover:bg-primary hover:text-white dark:border-primary/35 dark:bg-primary/15 dark:hover:bg-primary dark:hover:text-white"
+                  >
+                    <Icon
+                      icon="solar:download-minimalistic-bold"
+                      className="shrink-0 text-sm"
+                    />
+                    <span>Invoice</span>
+                  </a>
+                ) : null;
+
                 return (
                   <TableRow
                     key={`${id || "request"}-${
@@ -983,23 +1315,18 @@ export default function AdminWithdrawalManager() {
                     <TableCell>#{id || "—"}</TableCell>
 
                     <TableCell>
-                      <div className="font-medium">
-                        {fundraiserName ||
-                          (fundraiserId
-                            ? `Fundraiser #${fundraiserId}`
-                            : "—")}
-                      </div>
+                      <div className="font-medium">{fundraiserName}</div>
 
                       <div className="text-xs text-darklink">
                         {fundraiserEmail || "—"}
                       </div>
                     </TableCell>
 
-                    <TableCell className="font-medium">
-                      {money(amount ?? 0, rowCurrency)}
+                    <TableCell className="font-medium tabular-nums">
+                      {formattedAmount}
                     </TableCell>
 
-                    <TableCell>{String(method ?? "—")}</TableCell>
+                    <TableCell>{method || "—"}</TableCell>
 
                     <TableCell>
                       <div className="flex items-center gap-2">
@@ -1026,29 +1353,36 @@ export default function AdminWithdrawalManager() {
                     <TableCell>{fmtDate(date)}</TableCell>
 
                     <TableCell className="text-right">
-                      {canReview ? (
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-success"
-                            disabled={busy === id}
-                            onClick={() => void updateStatus(row, "approve")}
-                          >
-                            <Icon icon="solar:check-circle-line-duotone" />
-                            Approve
-                          </Button>
+                      {canReview || invoiceBadge ? (
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {invoiceBadge}
+                          {canReview && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="text-success"
+                                disabled={busy === id}
+                                onClick={() => openApproveDialog(row)}
+                              >
+                                <Icon icon="solar:check-circle-line-duotone" />
+                                Approve
+                              </Button>
 
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-error"
-                            disabled={busy === id}
-                            onClick={() => void updateStatus(row, "decline")}
-                          >
-                            <Icon icon="solar:close-circle-line-duotone" />
-                            Decline
-                          </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="text-error"
+                                disabled={busy === id}
+                                onClick={() => openDeclineDialog(row)}
+                              >
+                                <Icon icon="solar:close-circle-line-duotone" />
+                                Decline
+                              </Button>
+                            </>
+                          )}
                         </div>
                       ) : (
                         "—"
@@ -1069,6 +1403,474 @@ export default function AdminWithdrawalManager() {
         pageSize={10}
         onPageChange={setPage}
       />
+
+      {/* =====================================================================
+          APPROVE WITHDRAWAL DIALOG (WITH DRAG & DROP INVOICE UPLOAD)
+      ===================================================================== */}
+      <Dialog
+        open={Boolean(approveTarget)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) closeApproveDialog();
+        }}
+      >
+        <DialogContent
+          className="
+            w-[calc(100%-2rem)] max-w-[490px]
+            max-h-[90dvh] overflow-y-auto
+            rounded-[28px]
+            border border-white/50 dark:border-white/15
+            bg-white/[0.9] dark:bg-neutral-900/[0.9]
+            backdrop-blur-2xl
+            shadow-[0_20px_80px_rgba(0,0,0,0.18)]
+            p-0 gap-0
+          "
+        >
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+            <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-primary/15 blur-[80px]" />
+            <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-primary/5 blur-[70px]" />
+          </div>
+
+          <div className="relative p-6 sm:p-7">
+            <div
+              className="
+                mb-5 flex h-14 w-14 items-center justify-center
+                rounded-2xl border border-primary/25
+                bg-primary/10 text-primary
+                shadow-[0_0_25px_rgba(1,161,75,0.15)]
+                backdrop-blur-md
+              "
+            >
+              <Icon
+                icon="solar:check-circle-bold-duotone"
+                className="text-[32px]"
+              />
+            </div>
+
+            <div className="mb-1.5 flex items-center gap-2">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+              <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">
+                Withdrawal Request #{approveRequestId || "—"}
+              </span>
+            </div>
+
+            <DialogHeader className="text-left">
+              <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+                Approve withdrawal request?
+              </DialogTitle>
+            </DialogHeader>
+
+            <p className="mt-2.5 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+              Please confirm that you want to approve the{" "}
+              <span className="font-bold tabular-nums text-neutral-900 dark:text-white">
+                {approveAmountFormatted}
+              </span>{" "}
+              payout requested by{" "}
+              <span className="font-semibold text-neutral-900 dark:text-white">
+                {approveFundraiserName}
+              </span>
+              .
+            </p>
+
+            {/* Fundraiser & Amount Summary Box */}
+            <div className="mt-4 rounded-2xl border border-neutral-200/80 bg-white/70 text-sm dark:border-white/10 dark:bg-white/[0.04]">
+              <div className="flex items-center justify-between gap-4 border-b border-neutral-200/70 px-4 py-3 dark:border-white/10">
+                <span className="text-neutral-500 dark:text-neutral-400">
+                  Fundraiser
+                </span>
+                <span className="truncate font-semibold text-neutral-900 dark:text-white">
+                  {approveFundraiserName}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <span className="text-neutral-500 dark:text-neutral-400">
+                  Payout Amount
+                </span>
+                <div className="flex items-center gap-2">
+                  {approveMethod && (
+                    <span className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 dark:bg-white/10 dark:text-neutral-300">
+                      {approveMethod}
+                    </span>
+                  )}
+                  <strong className="text-base font-bold tabular-nums text-primary">
+                    {approveAmountFormatted}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Invoice Drag & Drop Upload Field (JPG, PNG & PDF only) */}
+            <div className="mt-5">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300">
+                  Payout Invoice / Receipt
+                </span>
+                <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                  JPG, PNG or PDF · Max 15 MB
+                </span>
+              </div>
+
+              <input
+                ref={invoiceInputRef}
+                type="file"
+                accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf"
+                disabled={approving}
+                onChange={handleInvoiceInputChange}
+                className="sr-only"
+              />
+
+              {!invoiceFile ? (
+                <div
+                  role="button"
+                  tabIndex={approving ? -1 : 0}
+                  onClick={() => {
+                    if (!approving) invoiceInputRef.current?.click();
+                  }}
+                  onKeyDown={(e) => {
+                    if (!approving && (e.key === "Enter" || e.key === " ")) {
+                      e.preventDefault();
+                      invoiceInputRef.current?.click();
+                    }
+                  }}
+                  onDragEnter={handleInvoiceDragOver}
+                  onDragOver={handleInvoiceDragOver}
+                  onDragLeave={handleInvoiceDragLeave}
+                  onDrop={handleInvoiceDrop}
+                  className={`group flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition-all duration-200 ${
+                    isDragOver
+                      ? "border-primary bg-primary/10 scale-[1.01]"
+                      : "border-neutral-300/80 bg-white/50 hover:border-primary/60 hover:bg-primary/[0.04] dark:border-white/15 dark:bg-white/[0.03] dark:hover:border-primary/60"
+                  }`}
+                >
+                  <span
+                    className={`mb-2.5 flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+                      isDragOver
+                        ? "bg-primary text-white"
+                        : "bg-primary/10 text-primary group-hover:bg-primary/15"
+                    }`}
+                  >
+                    <Icon
+                      icon="solar:cloud-upload-bold-duotone"
+                      className="text-2xl"
+                    />
+                  </span>
+
+                  <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+                    {isDragOver
+                      ? "Drop invoice file here"
+                      : "Drag & drop invoice here, or click to browse"}
+                  </p>
+                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                    Supports JPG, PNG, and PDF files only
+                  </p>
+                </div>
+              ) : (
+                <div
+                  onDragEnter={handleInvoiceDragOver}
+                  onDragOver={handleInvoiceDragOver}
+                  onDragLeave={handleInvoiceDragLeave}
+                  onDrop={handleInvoiceDrop}
+                  className={`flex items-center justify-between gap-3 rounded-2xl border p-3 transition-colors ${
+                    isDragOver
+                      ? "border-primary bg-primary/10"
+                      : "border-primary/30 bg-primary/[0.05] dark:border-primary/30 dark:bg-primary/10"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    {invoicePreviewUrl ? (
+                      <img
+                        src={invoicePreviewUrl}
+                        alt="Invoice preview"
+                        className="h-12 w-12 shrink-0 rounded-xl border border-black/10 object-cover dark:border-white/10"
+                      />
+                    ) : (
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                        <Icon
+                          icon="solar:document-text-bold-duotone"
+                          className="text-2xl"
+                        />
+                      </span>
+                    )}
+
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-neutral-900 dark:text-white">
+                        {invoiceFile.name}
+                      </p>
+                      <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                        {isPdfFile(invoiceFile) ? "PDF Document" : "Image File"}{" "}
+                        · {formatFileSize(invoiceFile.size)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={approving}
+                      onClick={() => invoiceInputRef.current?.click()}
+                      className="h-8 px-2.5 text-xs"
+                    >
+                      Replace
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={approving}
+                      onClick={() => {
+                        setInvoiceFile(null);
+                        setApproveModalError("");
+                        if (invoiceInputRef.current) {
+                          invoiceInputRef.current.value = "";
+                        }
+                      }}
+                      aria-label="Remove attached invoice"
+                      title="Remove attached invoice"
+                      className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-error/10 hover:text-error disabled:opacity-50 dark:text-neutral-400"
+                    >
+                      <Icon
+                        icon="solar:trash-bin-trash-line-duotone"
+                        className="text-lg"
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {approveModalError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-error/25 bg-error/10 px-3.5 py-2.5 text-xs sm:text-sm text-error"
+              >
+                {approveModalError}
+              </div>
+            )}
+
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={approving}
+                onClick={closeApproveDialog}
+                className="
+                  h-11 flex-1 rounded-xl
+                  border-neutral-300/60 dark:border-white/15
+                  bg-white/40 dark:bg-white/5
+                  text-neutral-700 dark:text-neutral-200
+                  hover:bg-white/80 dark:hover:bg-white/10
+                "
+              >
+                Cancel
+              </Button>
+
+              <Button
+                type="button"
+                disabled={approving}
+                onClick={() => void submitApprove()}
+                className="
+                  h-11 flex-[2] rounded-xl border-0
+                  bg-primary font-semibold text-white
+                  shadow-[0_4px_20px_rgba(1,161,75,0.25)]
+                  transition-all duration-200
+                  hover:bg-primary/90
+                "
+              >
+                <Icon
+                  icon={
+                    approving
+                      ? "svg-spinners:ring-resize"
+                      : "solar:check-circle-bold"
+                  }
+                  className="mr-1.5 text-lg"
+                />
+                {approving
+                  ? invoiceFile
+                    ? "Uploading & approving..."
+                    : "Approving..."
+                  : "Approve Withdrawal"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* =====================================================================
+          DECLINE WITHDRAWAL DIALOG (WITH REASON NOTE TEXTAREA)
+      ===================================================================== */}
+      <Dialog
+        open={Boolean(declineTarget)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) closeDeclineDialog();
+        }}
+      >
+        <DialogContent
+          className="
+            w-[calc(100%-2rem)] max-w-[480px]
+            max-h-[90dvh] overflow-y-auto
+            rounded-[28px]
+            border border-white/50 dark:border-white/15
+            bg-white/[0.9] dark:bg-neutral-900/[0.9]
+            backdrop-blur-2xl
+            shadow-[0_20px_80px_rgba(0,0,0,0.18)]
+            p-0 gap-0
+          "
+        >
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+            <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-error/15 blur-[80px]" />
+            <div className="absolute -bottom-24 -left-20 h-48 w-48 rounded-full bg-error/5 blur-[70px]" />
+          </div>
+
+          <div className="relative p-6 sm:p-7">
+            <div
+              className="
+                mb-5 flex h-14 w-14 items-center justify-center
+                rounded-2xl border border-error/25
+                bg-error/10 text-error
+                shadow-[0_0_25px_rgba(255,102,146,0.15)]
+                backdrop-blur-md
+              "
+            >
+              <Icon
+                icon="solar:close-circle-bold-duotone"
+                className="text-[32px]"
+              />
+            </div>
+
+            <div className="mb-1.5 flex items-center gap-2">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-error" />
+              <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-error">
+                Withdrawal Request #{declineRequestId || "—"}
+              </span>
+            </div>
+
+            <DialogHeader className="text-left">
+              <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+                Decline withdrawal request?
+              </DialogTitle>
+            </DialogHeader>
+
+            <p className="mt-2.5 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+              Are you sure you want to decline the{" "}
+              <span className="font-bold tabular-nums text-neutral-900 dark:text-white">
+                {declineAmountFormatted}
+              </span>{" "}
+              withdrawal request from{" "}
+              <span className="font-semibold text-neutral-900 dark:text-white">
+                {declineFundraiserName}
+              </span>
+              ? Please add a note explaining the reason below.
+            </p>
+
+            {/* Fundraiser & Amount Summary Box */}
+            <div className="mt-4 rounded-2xl border border-neutral-200/80 bg-white/70 text-sm dark:border-white/10 dark:bg-white/[0.04]">
+              <div className="flex items-center justify-between gap-4 border-b border-neutral-200/70 px-4 py-3 dark:border-white/10">
+                <span className="text-neutral-500 dark:text-neutral-400">
+                  Fundraiser
+                </span>
+                <span className="truncate font-semibold text-neutral-900 dark:text-white">
+                  {declineFundraiserName}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <span className="text-neutral-500 dark:text-neutral-400">
+                  Requested Amount
+                </span>
+                <div className="flex items-center gap-2">
+                  {declineMethod && (
+                    <span className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 dark:bg-white/10 dark:text-neutral-300">
+                      {declineMethod}
+                    </span>
+                  )}
+                  <strong className="text-base font-bold tabular-nums text-error">
+                    {declineAmountFormatted}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Decline Reason Note Textarea */}
+            <div className="mt-5">
+              <label className="block">
+                <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300">
+                  Decline Reason / Note <span className="text-error">*</span>
+                </span>
+
+                <textarea
+                  value={declineNote}
+                  onChange={(e) => {
+                    setDeclineNote(e.target.value);
+                    if (declineModalError) setDeclineModalError("");
+                  }}
+                  disabled={declining}
+                  required
+                  rows={3}
+                  placeholder="Write a note explaining why this withdrawal request is being declined..."
+                  className="
+                    mt-2.5 w-full resize-y rounded-2xl
+                    border border-neutral-300/70 dark:border-white/15
+                    bg-white/60 dark:bg-white/5
+                    px-4 py-3 text-sm
+                    text-neutral-900 dark:text-white
+                    placeholder:text-neutral-400
+                    outline-none transition-all duration-200
+                    focus:border-error/60 focus:ring-4 focus:ring-error/10
+                  "
+                />
+              </label>
+            </div>
+
+            {declineModalError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-error/25 bg-error/10 px-3.5 py-2.5 text-xs sm:text-sm text-error"
+              >
+                {declineModalError}
+              </div>
+            )}
+
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={declining}
+                onClick={closeDeclineDialog}
+                className="
+                  h-11 flex-1 rounded-xl
+                  border-neutral-300/60 dark:border-white/15
+                  bg-white/40 dark:bg-white/5
+                  text-neutral-700 dark:text-neutral-200
+                  hover:bg-white/80 dark:hover:bg-white/10
+                "
+              >
+                Cancel
+              </Button>
+
+              <Button
+                type="button"
+                disabled={declining || !declineNote.trim()}
+                onClick={() => void submitDecline()}
+                className="
+                  h-11 flex-[2] rounded-xl border-0
+                  bg-error font-semibold text-white
+                  shadow-[0_4px_20px_rgba(255,102,146,0.25)]
+                  transition-all duration-200
+                  hover:bg-error/90
+                "
+              >
+                <Icon
+                  icon={
+                    declining
+                      ? "svg-spinners:ring-resize"
+                      : "solar:close-circle-bold"
+                  }
+                  className="mr-1.5 text-lg"
+                />
+                {declining ? "Declining..." : "Decline Withdrawal"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </CardBox>
   );
 }
