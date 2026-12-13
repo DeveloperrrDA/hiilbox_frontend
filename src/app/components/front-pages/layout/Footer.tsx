@@ -289,7 +289,7 @@ export const Footer = () => {
               ))}
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200/70 pt-4 text-base font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
+            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200/70 pt-4 text-sm font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
               <Link
                 href="/terms-and-conditions"
                 className="transition-colors hover:text-[#01A14B] dark:hover:text-[#34D399]"
