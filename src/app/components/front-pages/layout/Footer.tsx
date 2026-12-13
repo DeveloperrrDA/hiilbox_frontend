@@ -191,10 +191,10 @@ export const Footer = () => {
               <span>Verified &amp; encrypted donations</span>
             </div>
 
-            {/* Continuous Looping Payment Logos (Shows 4-5 Small Thumbnails) */}
+            {/* Desktop Continuous Looping Payment Logos (Shows 4-5 Small Thumbnails) */}
             <div
               aria-label="Supported payment methods"
-              className="mt-4 w-full max-w-[310px] sm:max-w-[370px] overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_6%,black_94%,transparent)] [-webkit-mask-image:linear-gradient(to_right,transparent,black_6%,black_94%,transparent)]"
+              className="mt-4 w-full max-w-[310px] sm:max-w-[370px] hidden md:block overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_6%,black_94%,transparent)] [-webkit-mask-image:linear-gradient(to_right,transparent,black_6%,black_94%,transparent)]"
             >
               <div className="hiilbox-payment-track flex w-max items-center py-0.5">
                 {[0, 1].map((groupIndex) => (
@@ -287,6 +287,38 @@ export const Footer = () => {
                   <Icon icon={social.icon} className="text-lg" />
                 </a>
               ))}
+            </div>
+
+            {/* Mobile Continuous Looping Payment Logos (Shows 4-5 Small Thumbnails) */}
+            <div
+              aria-label="Supported payment methods"
+              className="mt-4 w-full max-w-[100%] sm:max-w-[370px]  md:hidden overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_6%,black_94%,transparent)] [-webkit-mask-image:linear-gradient(to_right,transparent,black_6%,black_94%,transparent)]"
+            >
+              <div className="hiilbox-payment-track flex w-max items-center py-0.5">
+                {[0, 1].map((groupIndex) => (
+                  <div
+                    key={`payment-group-${groupIndex}`}
+                    aria-hidden={groupIndex === 1 ? "true" : undefined}
+                    className="flex shrink-0 items-center gap-2.5 pr-2.5"
+                  >
+                    {PAYMENT_METHOD_LOGOS.map((method) => (
+                      <div
+                        key={`${groupIndex}-${method.key}`}
+                        title={method.name}
+                        className="flex h-10 w-16 shrink-0 items-center justify-center rounded-lg border border-gray-200/90 bg-white px-2 py-1.5 shadow-2xs transition-transform duration-200 hover:scale-105 dark:border-white/15 dark:bg-white/95"
+                      >
+                        <img
+                          src={method.logo}
+                          alt={groupIndex === 0 ? method.name : ""}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
 
             <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200/70 pt-4 text-sm font-medium text-gray-500 dark:border-gray-800 dark:text-gray-400">
