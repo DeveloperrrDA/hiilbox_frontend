@@ -436,14 +436,14 @@ export default function CampaignMediaSlider({
         <div
           onTouchStart={onTouchStart}
           onTouchEnd={onTouchEnd}
-          className="group relative w-full aspect-[4/4.5] sm:aspect-[16/10] lg:aspect-[16/9] overflow-hidden rounded-none lg:rounded-[22px] bg-[#0B131E] lg:ring-1 lg:ring-black/5 dark:lg:ring-white/10 lg:shadow-[0_12px_36px_rgba(17,28,45,0.08)]"
+          className="group relative w-full aspect-[1/1] sm:aspect-[16/10] lg:aspect-[16/9] overflow-hidden rounded-none lg:rounded-[22px] bg-[#0B131E] lg:ring-1 lg:ring-black/5 dark:lg:ring-white/10 lg:shadow-[0_12px_36px_rgba(17,28,45,0.08)]"
         >
           {/* 1. Ambient Color-Matched Blurred Backdrop */}
           <img
             src={activePoster}
             alt=""
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl saturate-125 brightness-[0.68] transition-all duration-500"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-100 object-contain blur-2xl saturate-125 brightness-[0.68] transition-all duration-500"
           />
 
           {/* 2. Primary Media Layer */}
@@ -482,7 +482,7 @@ export default function CampaignMediaSlider({
                 className={`h-full w-full transition-transform duration-500 ${
                   isPortrait
                     ? "object-contain drop-shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
-                    : "object-cover"
+                    : "object-contain"
                 }`}
               />
 
