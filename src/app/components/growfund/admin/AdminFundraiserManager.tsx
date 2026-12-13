@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import CardBox from "@/app/components/shared/CardBox";
 import ColumnVisibilityControl from "@/app/components/growfund/shared/ColumnVisibilityControl";
 import ListPagination from "@/app/components/growfund/shared/ListPagination";
@@ -32,7 +39,14 @@ import {
 } from "@/components/ui/dialog";
 import { Icon } from "@iconify/react";
 import useSWR from "swr";
-import { adminApi, dataFrom, fmtDate, idOf, nameOf, rowsFrom } from "./adminApi";
+import {
+  adminApi,
+  dataFrom,
+  fmtDate,
+  idOf,
+  nameOf,
+  rowsFrom,
+} from "./adminApi";
 import DatePresetSelect from "@/app/components/growfund/shared/DatePresetSelect";
 import {
   formatDateParam,
@@ -55,6 +69,14 @@ const WP_STATUS_GROUPS: Record<string, string[]> = {
   approved: ["approved", "active"],
   declined: ["inactive", "declined", "rejected", "denied"],
   trash: ["trash", "trashed"],
+};
+
+const STATUS_FILTER_LABELS: Record<string, string> = {
+  all: "All",
+  approved: "Approved",
+  declined: "Rejected",
+  pending: "Pending",
+  trash: "Trash",
 };
 
 function isTrashedStatus(status: string) {
@@ -373,7 +395,8 @@ export default function AdminFundraiserManager() {
   const [rejectReason, setRejectReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
 
-  const [declineDetailsFundraiser, setDeclineDetailsFundraiser] = useState<any | null>(null);
+  const [declineDetailsFundraiser, setDeclineDetailsFundraiser] =
+    useState<any | null>(null);
 
   // Debounce search input by 250ms (instant clear)
   useEffect(() => {
@@ -415,59 +438,28 @@ export default function AdminFundraiserManager() {
     return next;
   }, [dateRange, startDate, endDate]);
 
-  // Group non-trash statuses into one D1 cache scope so switching All / Pending / Approved / Declined is 0ms
-  const statusScope = status === "trash" ? "trash" : "all";
-  const baseSwrKey = useMemo(
+  // Non-trash dataset cached by search + date filters so summary cards recalculate live
+  const nonTrashSwrKey = useMemo(
     () =>
       [
         "admin_fundraisers_base",
-        statusScope,
+        "all",
         debouncedSearch,
         queryDates.start,
         queryDates.end,
       ] as const,
-    [statusScope, debouncedSearch, queryDates.start, queryDates.end]
+    [debouncedSearch, queryDates.start, queryDates.end]
   );
 
   const {
-    data: baseDataset,
-    error: baseSwrError,
-    isLoading: baseLoading,
-    isValidating: baseValidating,
-    mutate: mutateBase,
+    data: nonTrashDataset,
+    error: nonTrashSwrError,
+    isLoading: nonTrashLoading,
+    isValidating: nonTrashValidating,
+    mutate: mutateNonTrash,
   } = useSWR(
-    baseSwrKey,
-    async ([, scope, currentSearch, currentStart, currentEnd]) => {
-      if (scope === "trash") {
-        const primaryTrash = await fetchAllFundraiserPages(
-          "trash",
-          currentSearch,
-          currentStart,
-          currentEnd
-        );
-        if (primaryTrash.isD1) {
-          return {
-            rows: primaryTrash.rows.filter((r: any) => statusMatches(r, "trash")),
-            isD1: true,
-          };
-        }
-
-        // WordPress fallback: check both "trash" and "trashed"
-        const secondaryTrash = await fetchAllFundraiserPages(
-          "trashed",
-          currentSearch,
-          currentStart,
-          currentEnd
-        ).catch(() => ({ rows: [] as any[], isD1: false }));
-
-        return {
-          rows: dedupeById([...primaryTrash.rows, ...secondaryTrash.rows]).filter(
-            (r: any) => statusMatches(r, "trash")
-          ),
-          isD1: false,
-        };
-      }
-
+    nonTrashSwrKey,
+    async ([, , currentSearch, currentStart, currentEnd]) => {
       const primaryAll = await fetchAllFundraiserPages(
         undefined,
         currentSearch,
@@ -487,10 +479,71 @@ export default function AdminFundraiserManager() {
     }
   );
 
+  // Separate trash dataset loaded only when `status === "trash"`
+  const trashSwrKey = useMemo(
+    () =>
+      status === "trash"
+        ? ([
+            "admin_fundraisers_base",
+            "trash",
+            debouncedSearch,
+            queryDates.start,
+            queryDates.end,
+          ] as const)
+        : null,
+    [status, debouncedSearch, queryDates.start, queryDates.end]
+  );
+
+  const {
+    data: trashDataset,
+    error: trashSwrError,
+    isLoading: trashLoading,
+    isValidating: trashValidating,
+    mutate: mutateTrash,
+  } = useSWR(
+    trashSwrKey,
+    async ([, , currentSearch, currentStart, currentEnd]) => {
+      const primaryTrash = await fetchAllFundraiserPages(
+        "trash",
+        currentSearch,
+        currentStart,
+        currentEnd
+      );
+      if (primaryTrash.isD1) {
+        return {
+          rows: primaryTrash.rows.filter((r: any) =>
+            statusMatches(r, "trash")
+          ),
+          isD1: true,
+        };
+      }
+
+      const secondaryTrash = await fetchAllFundraiserPages(
+        "trashed",
+        currentSearch,
+        currentStart,
+        currentEnd
+      ).catch(() => ({ rows: [] as any[], isD1: false }));
+
+      return {
+        rows: dedupeById([
+          ...primaryTrash.rows,
+          ...secondaryTrash.rows,
+        ]).filter((r: any) => statusMatches(r, "trash")),
+        isD1: false,
+      };
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 30000,
+      keepPreviousData: true,
+    }
+  );
+
   // WordPress-only multi-status fallback (runs ONLY if D1 was bypassed AND a specific non-all/non-trash status is chosen)
   const needsWpStatusFanout = Boolean(
-    baseDataset &&
-      !baseDataset.isD1 &&
+    nonTrashDataset &&
+      !nonTrashDataset.isD1 &&
       status !== "all" &&
       status !== "trash"
   );
@@ -506,7 +559,13 @@ export default function AdminFundraiserManager() {
             queryDates.end,
           ] as const)
         : null,
-    [needsWpStatusFanout, status, debouncedSearch, queryDates.start, queryDates.end]
+    [
+      needsWpStatusFanout,
+      status,
+      debouncedSearch,
+      queryDates.start,
+      queryDates.end,
+    ]
   );
 
   const {
@@ -547,23 +606,98 @@ export default function AdminFundraiserManager() {
   );
 
   const refreshFundraisers = useCallback(async () => {
-    await mutateBase();
-    if (needsWpStatusFanout) {
-      await mutateWpStatus();
+    await Promise.all([
+      mutateNonTrash(),
+      status === "trash" ? mutateTrash() : Promise.resolve(),
+      needsWpStatusFanout ? mutateWpStatus() : Promise.resolve(),
+    ]);
+  }, [
+    mutateNonTrash,
+    mutateTrash,
+    mutateWpStatus,
+    status,
+    needsWpStatusFanout,
+  ]);
+
+  const isD1Source = Boolean(
+    status === "trash" ? trashDataset?.isD1 : nonTrashDataset?.isD1
+  );
+
+  const applyDateSafetyNet = useCallback(
+    (list: any[], isD1: boolean) => {
+      const startMs =
+        !isD1 && queryDates.start
+          ? new Date(`${queryDates.start}T00:00:00`).getTime()
+          : null;
+      const endMs =
+        !isD1 && queryDates.end
+          ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
+          : null;
+
+      if (startMs === null && endMs === null) return list;
+
+      return list.filter((r: any) => {
+        const ts = parseLocalTimestamp(joinedDate(r));
+        if (Number.isNaN(ts)) return false;
+        if (startMs !== null && ts < startMs) return false;
+        if (endMs !== null && ts > endMs) return false;
+        return true;
+      });
+    },
+    [queryDates.start, queryDates.end]
+  );
+
+  // Filtered non-trash dataset powering the 4 KPI summary cards
+  const statsSourceRows = useMemo(() => {
+    const baseRows = nonTrashDataset?.rows || [];
+    const nonTrashIsD1 = Boolean(nonTrashDataset?.isD1);
+    const combined =
+      !nonTrashIsD1 && wpStatusRows
+        ? dedupeById([...baseRows, ...wpStatusRows])
+        : baseRows;
+    return applyDateSafetyNet(combined, nonTrashIsD1);
+  }, [nonTrashDataset, wpStatusRows, applyDateSafetyNet]);
+
+  const summaryCounts = useMemo(() => {
+    let all = 0;
+    let approved = 0;
+    let rejected = 0;
+    let pending = 0;
+
+    for (const row of statsSourceRows) {
+      if (!statusMatches(row, "all")) continue;
+      all += 1;
+      if (statusMatches(row, "approved")) {
+        approved += 1;
+      } else if (statusMatches(row, "declined")) {
+        rejected += 1;
+      } else if (statusMatches(row, "pending")) {
+        pending += 1;
+      }
     }
-  }, [mutateBase, mutateWpStatus, needsWpStatusFanout]);
+
+    return { all, approved, rejected, pending };
+  }, [statsSourceRows]);
 
   const rows: any[] = useMemo(() => {
+    if (status === "trash") {
+      return trashDataset?.rows || [];
+    }
     if (needsWpStatusFanout && wpStatusRows) {
       return wpStatusRows;
     }
-    return baseDataset?.rows || [];
-  }, [baseDataset, needsWpStatusFanout, wpStatusRows]);
+    return nonTrashDataset?.rows || [];
+  }, [status, trashDataset, needsWpStatusFanout, wpStatusRows, nonTrashDataset]);
 
-  const isD1Source = Boolean(baseDataset?.isD1);
-  const loading = baseLoading || (needsWpStatusFanout && wpStatusLoading);
-  const isValidating = baseValidating || wpStatusValidating;
-  const swrError = baseSwrError || wpSwrError;
+  const cardsInitialLoading = nonTrashLoading && !nonTrashDataset;
+  const loading =
+    status === "trash"
+      ? trashLoading
+      : nonTrashLoading || (needsWpStatusFanout && wpStatusLoading);
+  const isValidating =
+    nonTrashValidating || trashValidating || wpStatusValidating;
+  const swrError =
+    (status === "trash" ? trashSwrError : nonTrashSwrError) || wpSwrError;
 
   const displayError =
     actionError ||
@@ -574,31 +708,10 @@ export default function AdminFundraiserManager() {
         : "");
 
   const visibleRows: any[] = useMemo(() => {
-    const startMs =
-      !isD1Source && queryDates.start
-        ? new Date(`${queryDates.start}T00:00:00`).getTime()
-        : null;
-    const endMs =
-      !isD1Source && queryDates.end
-        ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
-        : null;
-
-    return rows.filter((r: any) => {
-      if (!statusMatches(r, status)) {
-        return false;
-      }
-
-      // Client-side date safety net when WordPress fallback handled the request
-      if (startMs !== null || endMs !== null) {
-        const ts = parseLocalTimestamp(joinedDate(r));
-        if (Number.isNaN(ts)) return false;
-        if (startMs !== null && ts < startMs) return false;
-        if (endMs !== null && ts > endMs) return false;
-      }
-
-      return true;
-    });
-  }, [rows, status, isD1Source, queryDates.start, queryDates.end]);
+    return applyDateSafetyNet(rows, isD1Source).filter((r: any) =>
+      statusMatches(r, status)
+    );
+  }, [rows, isD1Source, status, applyDateSafetyNet]);
 
   const totalPages = Math.max(1, Math.ceil(visibleRows.length / 10));
   const totalFundraisers = visibleRows.length;
@@ -611,6 +724,12 @@ export default function AdminFundraiserManager() {
     setPage(1);
     setSelected([]);
   }, [status, debouncedSearch, queryDates.start, queryDates.end]);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
 
   async function action(r: any, actionName: string, reason?: string) {
     const id = idOf(r);
@@ -929,8 +1048,7 @@ export default function AdminFundraiserManager() {
   );
 
   const allSelected =
-    pageIds.length > 0 &&
-    pageIds.every((id: number) => selected.includes(id));
+    pageIds.length > 0 && pageIds.every((id: number) => selected.includes(id));
 
   function toggleSelected(id: number) {
     setSelected((current) =>
@@ -950,6 +1068,57 @@ export default function AdminFundraiserManager() {
   }
 
   const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
+  const hasNonStatusFilters = Boolean(search.trim() || hasDateFilter);
+
+  const formatShare = (count: number) => {
+    if (summaryCounts.all <= 0) return "0% of total";
+    return `${Math.round((count / summaryCounts.all) * 100)}% of total`;
+  };
+
+  const summaryCards = [
+    {
+      key: "all",
+      label: "All",
+      count: summaryCounts.all,
+      subtitle: hasNonStatusFilters ? "Matching filters" : "Total fundraisers",
+      icon: "solar:users-group-rounded-bold-duotone",
+      iconBoxClass: "bg-primary/10 text-primary dark:bg-primary/20",
+      activeCardClass:
+        "border-primary bg-primary/[0.04] ring-1 ring-primary/30 dark:bg-primary/10",
+    },
+    {
+      key: "approved",
+      label: "Approved",
+      count: summaryCounts.approved,
+      subtitle: formatShare(summaryCounts.approved),
+      icon: "solar:check-circle-bold-duotone",
+      iconBoxClass:
+        "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400",
+      activeCardClass:
+        "border-emerald-500 bg-emerald-500/[0.04] ring-1 ring-emerald-500/30 dark:bg-emerald-500/10",
+    },
+    {
+      key: "declined",
+      label: "Rejected",
+      count: summaryCounts.rejected,
+      subtitle: formatShare(summaryCounts.rejected),
+      icon: "solar:close-circle-bold-duotone",
+      iconBoxClass: "bg-error/10 text-error dark:bg-error/20",
+      activeCardClass:
+        "border-error bg-error/[0.04] ring-1 ring-error/30 dark:bg-error/10",
+    },
+    {
+      key: "pending",
+      label: "Pending",
+      count: summaryCounts.pending,
+      subtitle: formatShare(summaryCounts.pending),
+      icon: "solar:clock-circle-bold-duotone",
+      iconBoxClass:
+        "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+      activeCardClass:
+        "border-amber-500 bg-amber-500/[0.04] ring-1 ring-amber-500/30 dark:bg-amber-500/10",
+    },
+  ] as const;
 
   return (
     <CardBox className="w-full !max-w-none">
@@ -1012,6 +1181,48 @@ export default function AdminFundraiserManager() {
         </div>
       </div>
 
+      {/* Summary Status Cards (Recalculated with Search & Date Filters) */}
+      <div className="mt-5 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        {summaryCards.map((card) => {
+          const isActive = status === card.key;
+          return (
+            <button
+              key={card.key}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() =>
+                setStatus((current) =>
+                  current === card.key && card.key !== "all" ? "all" : card.key
+                )
+              }
+              className={`group flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-4 text-left transition-all ${
+                isActive
+                  ? card.activeCardClass
+                  : "border-ld bg-white/60 hover:border-primary/40 hover:bg-lightgray/40 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]"
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wider text-darklink">
+                  {card.label}
+                </p>
+                <p className="mt-2 text-2xl font-bold tabular-nums text-dark dark:text-white">
+                  {cardsInitialLoading ? "…" : card.count.toLocaleString()}
+                </p>
+                <p className="mt-1 truncate text-xs text-darklink">
+                  {cardsInitialLoading ? "Calculating…" : card.subtitle}
+                </p>
+              </div>
+
+              <span
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${card.iconBoxClass}`}
+              >
+                <Icon icon={card.icon} className="text-xl" />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_180px_240px]">
         <input
           value={search}
@@ -1026,9 +1237,9 @@ export default function AdminFundraiserManager() {
           className="rounded-md border border-ld bg-transparent px-3 py-2.5"
         >
           <option value="all">All statuses</option>
-          <option value="pending">Pending</option>
           <option value="approved">Approved</option>
-          <option value="declined">Declined</option>
+          <option value="declined">Rejected</option>
+          <option value="pending">Pending</option>
           <option value="trash">Trash</option>
         </select>
 
@@ -1063,7 +1274,7 @@ export default function AdminFundraiserManager() {
               onClick={() => setStatus("all")}
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
             >
-              Status: {status} ×
+              Status: {STATUS_FILTER_LABELS[status] || status} ×
             </button>
           )}
 
