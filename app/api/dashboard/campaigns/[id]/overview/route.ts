@@ -4,7 +4,9 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   apiBase,
   belongsToUser,
+  combinedHeaders,
   getOwnedCampaign,
+  getSystemToken,
   growfundJson,
   requireUser,
 } from "../../_server";
@@ -26,6 +28,40 @@ const PAID_DONATION_STATUSES = new Set([
   "successful",
   "success",
   "approved",
+]);
+
+const NON_COMPLETED_DONATION_STATUSES = new Set([
+  "trash",
+  "trashed",
+  "pending",
+  "unpaid",
+  "failed",
+  "cancelled",
+  "canceled",
+  "declined",
+  "rejected",
+  "refunded",
+]);
+
+const SERVER_PLACEHOLDER_EMAILS = new Set([
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "-",
+  "—",
+  "anonymous",
+  "guest",
+]);
+
+const SERVER_PLACEHOLDER_LOCAL_PARTS = new Set([
+  "guest",
+  "anonymous",
+  "noemail",
+  "no-email",
+  "noreply",
+  "no-reply",
 ]);
 
 interface ServerIntervalBucket {
@@ -60,18 +96,22 @@ function isAdminOrManager(
 
 function safeParse(val: unknown): any {
   if (val === null || val === undefined) return null;
-  if (typeof val !== "string") return val;
-  const trimmed = val.trim();
-  if (!trimmed) return "";
-  const first = trimmed[0];
-  if (first !== "{" && first !== "[" && first !== '"') {
-    return val;
+  let current: any = val;
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (typeof current !== "string") break;
+    const trimmed = current.trim();
+    if (!trimmed) return "";
+    const first = trimmed[0];
+    if (first !== "{" && first !== "[" && first !== '"') {
+      break;
+    }
+    try {
+      current = JSON.parse(trimmed);
+    } catch {
+      break;
+    }
   }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return val;
-  }
+  return current;
 }
 
 function extractYmd(raw: unknown): string | null {
@@ -87,12 +127,219 @@ function extractYmd(raw: unknown): string | null {
 }
 
 function isPaidDonationRow(row: any): boolean {
-  const rawStatus = String(row?.status ?? "").trim().toLowerCase();
-  if (rawStatus === "trash" || rawStatus === "trashed") return false;
-  const paymentStatus = String(row?.payment_status ?? "").trim().toLowerCase();
-  return paymentStatus
-    ? PAID_DONATION_STATUSES.has(paymentStatus)
-    : PAID_DONATION_STATUSES.has(rawStatus);
+  if (!row || typeof row !== "object") return false;
+  if (row?.is_trashed === true || row?.is_deleted === true) return false;
+
+  const rawStatus = String(row?.status ?? row?.donation_status ?? "")
+    .trim()
+    .toLowerCase();
+  const paymentStatus = String(
+    row?.payment_status ?? row?.order_status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (rawStatus) {
+    if (NON_COMPLETED_DONATION_STATUSES.has(rawStatus)) return false;
+    if (PAID_DONATION_STATUSES.has(rawStatus)) return true;
+  }
+
+  if (paymentStatus) {
+    if (NON_COMPLETED_DONATION_STATUSES.has(paymentStatus)) return false;
+    if (PAID_DONATION_STATUSES.has(paymentStatus)) return true;
+  }
+
+  return false;
+}
+
+function parseServerDonorId(raw: unknown): number | null {
+  if (raw === null || raw === undefined || typeof raw === "boolean") {
+    return null;
+  }
+  const str = String(raw).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const n = Number(str);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function normalizeServerDonorEmail(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase();
+  if (!cleaned || SERVER_PLACEHOLDER_EMAILS.has(cleaned)) return null;
+
+  const atIdx = cleaned.indexOf("@");
+  if (atIdx <= 0 || atIdx === cleaned.length - 1) return null;
+
+  const localPart = cleaned.slice(0, atIdx);
+  const domain = cleaned.slice(atIdx + 1);
+  if (
+    !domain.includes(".") ||
+    domain.startsWith(".") ||
+    domain.endsWith(".") ||
+    SERVER_PLACEHOLDER_LOCAL_PARTS.has(localPart)
+  ) {
+    return null;
+  }
+
+  return cleaned;
+}
+
+function extractServerDonorTokens(row: any, parsedDonor: any): string[] {
+  const donorObj =
+    parsedDonor && typeof parsedDonor === "object" && !Array.isArray(parsedDonor)
+      ? parsedDonor
+      : null;
+  const userObj = safeParse(row?.user);
+  const billingObj = safeParse(donorObj?.billing_address);
+  const rowBillingObj = safeParse(row?.billing_address);
+
+  const idCandidates = [
+    row?.donor_id,
+    donorObj?.id,
+    donorObj?.ID,
+    donorObj?.donor_id,
+    donorObj?.user_id,
+    userObj?.id,
+    userObj?.ID,
+    userObj?.user_id,
+  ];
+
+  const emailCandidates = [
+    donorObj?.email,
+    donorObj?.user_email,
+    donorObj?.donor_email,
+    donorObj?.billing_email,
+    billingObj?.email,
+    userObj?.email,
+    userObj?.user_email,
+    row?.donor_email,
+    row?.email,
+    row?.user_email,
+    row?.billing_email,
+    rowBillingObj?.email,
+    row?.joined_donor_email,
+    row?.joined_user_email,
+  ];
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+
+  for (const c of idCandidates) {
+    const id = parseServerDonorId(c);
+    if (id !== null) {
+      const tok = `id:${id}`;
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        tokens.push(tok);
+      }
+    }
+  }
+
+  for (const c of emailCandidates) {
+    const em = normalizeServerDonorEmail(c);
+    if (em !== null) {
+      const tok = `email:${em}`;
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        tokens.push(tok);
+      }
+    }
+  }
+
+  return tokens;
+}
+
+function hashOpaqueDonorKey(campaignId: number, canonicalRoot: string): string {
+  const salt =
+    process.env.GROWFUND_CLIENT_API_KEY ||
+    process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+    "hiilbox-donor-key";
+  const input = `${salt}:${campaignId}:${canonicalRoot}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `dk_${hex1}${hex2}`;
+}
+
+function buildServerDonorKeyResolver(
+  campaignId: number,
+  paidRows: Array<{ row: any; parsedDonor: any }>
+) {
+  const parent = new Map<string, string>();
+
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.has(root) && parent.get(root) !== root) {
+      root = parent.get(root)!;
+    }
+    let curr = x;
+    while (parent.has(curr) && parent.get(curr) !== root) {
+      const next = parent.get(curr)!;
+      parent.set(curr, root);
+      curr = next;
+    }
+    return root;
+  };
+
+  const union = (a: string, b: string) => {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA === rootB) return;
+    if (rootA.startsWith("id:") && !rootB.startsWith("id:")) {
+      parent.set(rootB, rootA);
+    } else if (rootB.startsWith("id:") && !rootA.startsWith("id:")) {
+      parent.set(rootA, rootB);
+    } else if (rootA < rootB) {
+      parent.set(rootB, rootA);
+    } else {
+      parent.set(rootA, rootB);
+    }
+  };
+
+  for (const entry of paidRows) {
+    const tokens = extractServerDonorTokens(entry.row, entry.parsedDonor);
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!parent.has(tokens[i])) parent.set(tokens[i], tokens[i]);
+      if (i > 0) union(tokens[0], tokens[i]);
+    }
+  }
+
+  return (row: any, parsedDonor: any, fallbackIdx: number): string => {
+    const tokens = extractServerDonorTokens(row, parsedDonor);
+    if (tokens.length > 0) {
+      const primary = tokens[0];
+      const canonicalRoot = parent.has(primary) ? find(primary) : primary;
+      return hashOpaqueDonorKey(campaignId, canonicalRoot);
+    }
+    const rawId = row?.id ?? row?.uid ?? row?.transaction_id ?? fallbackIdx;
+    return `dk_anon_${String(rawId).trim() || fallbackIdx}`;
+  };
+}
+
+function dedupeRawDonations(rows: any[]): any[] {
+  const seen = new Set<string>();
+  const deduped: any[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || typeof row !== "object") continue;
+    const id = parseServerDonorId(row?.id ?? row?.ID ?? row?.donation_id);
+    const uid = row?.uid ? String(row.uid).trim() : "";
+    const key = id !== null ? `id:${id}` : uid ? `uid:${uid}` : "";
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    deduped.push(row);
+  }
+  return deduped;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -391,7 +638,7 @@ export async function GET(
 
   try {
     // =========================================================================
-    // 1. D1 EDGE INTERCEPT (Single `db.batch()` round-trip + ownership check)
+    // 1. D1 EDGE INTERCEPT (Single `db.batch()` round-trip + donor/user joins)
     // =========================================================================
     const db = await getD1Database();
 
@@ -404,8 +651,8 @@ export async function GET(
                 id, title, slug, images, is_featured, category, sub_category,
                 start_date, end_date, location, status, has_goal, goal_type,
                 goal_amount, number_of_contributors, number_of_contributions,
-                is_paused, is_hidden, author, fundraiser, is_launched, is_ended,
-                fund_raised, preview_url
+                is_paused, is_hidden, author, fundraiser, collaborators,
+                is_launched, is_ended, fund_raised, preview_url
               FROM campaigns
               WHERE id = ?
               LIMIT 1
@@ -414,14 +661,18 @@ export async function GET(
           db
             .prepare(`
               SELECT
-                id, uid, transaction_id, campaign_id, donor_id, donor,
-                amount, gateway_fee, platform_fee, tip_amount,
-                status, payment_status, payment_method, is_anonymous, is_manual,
-                created_at
-              FROM donations
-              WHERE campaign_id = ?
-                AND LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')
-              ORDER BY created_at DESC, id DESC
+                d.id, d.uid, d.transaction_id, d.campaign_id, d.donor_id, d.donor,
+                d.amount, d.gateway_fee, d.platform_fee, d.tip_amount,
+                d.status, d.payment_status, d.payment_method, d.is_anonymous, d.is_manual,
+                d.created_at,
+                dn.email AS joined_donor_email,
+                u.email AS joined_user_email
+              FROM donations d
+              LEFT JOIN donors dn ON d.donor_id > 0 AND d.donor_id = dn.id
+              LEFT JOIN users u ON d.donor_id > 0 AND d.donor_id = u.id
+              WHERE d.campaign_id = ?
+                AND LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
+              ORDER BY d.created_at DESC, d.id DESC
             `)
             .bind(campaignId),
         ]);
@@ -429,11 +680,12 @@ export async function GET(
         const campaignRow = campaignRes?.results?.[0];
 
         if (campaignRow) {
-          const hydratedCampaign = {
+          const baseHydratedCampaign = {
             ...campaignRow,
             images: safeParse(campaignRow.images) ?? [],
             author: safeParse(campaignRow.author),
             fundraiser: safeParse(campaignRow.fundraiser),
+            collaborators: safeParse(campaignRow.collaborators) ?? [],
             is_featured: Boolean(campaignRow.is_featured),
             has_goal: Boolean(campaignRow.has_goal),
             is_paused: Boolean(campaignRow.is_paused),
@@ -450,7 +702,7 @@ export async function GET(
             !isAdmin &&
             (rawStatus === "trash" ||
               rawStatus === "trashed" ||
-              !belongsToUser(hydratedCampaign, auth.userId))
+              !belongsToUser(baseHydratedCampaign, auth.userId))
           ) {
             return NextResponse.json(
               {
@@ -474,6 +726,20 @@ export async function GET(
             !allDates && /^\d{4}-\d{2}-\d{2}$/.test(requestedEnd)
               ? requestedEnd
               : "";
+          const hasDateBounds = Boolean(filterStart || filterEnd);
+
+          const rawDonations = dedupeRawDonations(donationsRes?.results || []);
+          const parsedRows = rawDonations.map((row: any) => ({
+            row,
+            parsedDonor: safeParse(row.donor),
+            isCompleted: isPaidDonationRow(row),
+          }));
+
+          // Build `(donor_id <-> email)` Union-Find resolver across ALL completed rows BEFORE masking anonymous PII
+          const resolveOpaqueDonorKey = buildServerDonorKeyResolver(
+            campaignId,
+            parsedRows.filter((entry) => entry.isCompleted)
+          );
 
           let amountsTotalMicro5 = 0;
           let gatewayFeeTotalMicro5 = 0;
@@ -484,87 +750,124 @@ export async function GET(
           const allPaidItems: ServerPaidItem[] = [];
           const rangePaidItems: ServerPaidItem[] = [];
 
-          const hydratedDonations = (donationsRes?.results || []).map(
-            (row: any, idx: number) => {
-              const parsedDonor = safeParse(row.donor);
-              const isAnon = Boolean(row.is_anonymous);
-              const amountMicro5 = toAmountMicro5(row.amount);
-              const gatewayFeeMicro5 = toFeeMicro5(row.gateway_fee);
-              const platformFeeMicro5 = toFeeMicro5(row.platform_fee);
-              const processingFeesMicro5 = gatewayFeeMicro5 + platformFeeMicro5;
-              const rowNetMicro5 = Math.max(
-                0,
-                amountMicro5 - processingFeesMicro5
-              );
+          const hydratedDonations = parsedRows.map((entry, idx) => {
+            const { row, parsedDonor, isCompleted } = entry;
+            const isAnon = Boolean(
+              row.is_anonymous === true ||
+                row.is_anonymous === 1 ||
+                String(row.is_anonymous ?? "").trim().toLowerCase() === "true" ||
+                String(row.is_anonymous ?? "").trim() === "1"
+            );
+            const amountMicro5 = toAmountMicro5(row.amount);
+            const gatewayFeeMicro5 = toFeeMicro5(row.gateway_fee);
+            const platformFeeMicro5 = toFeeMicro5(row.platform_fee);
+            const processingFeesMicro5 = gatewayFeeMicro5 + platformFeeMicro5;
+            const rowNetMicro5 = Math.max(
+              0,
+              amountMicro5 - processingFeesMicro5
+            );
 
-              let resolvedDonorKey = `donation-${row.id ?? row.uid ?? idx}`;
+            const donorKey = resolveOpaqueDonorKey(row, parsedDonor, idx);
 
-              if (isPaidDonationRow(row)) {
-                const ymd = extractYmd(row.created_at);
-                if (ymd) {
-                  const dId = parsedDonor?.id ?? row.donor_id;
-                  const dEmail = parsedDonor?.email ?? parsedDonor?.user_email;
-                  resolvedDonorKey =
-                    dId && String(dId) !== "0"
-                      ? `donor-${dId}`
-                      : dEmail
-                        ? `email-${String(dEmail).trim().toLowerCase()}`
-                        : `donation-${row.id ?? row.uid ?? idx}`;
+            if (isCompleted) {
+              const ymd = extractYmd(row.created_at);
+              if (ymd) {
+                const paidItem: ServerPaidItem = {
+                  ymd,
+                  donorKey,
+                  amountMicro5,
+                  gatewayFeeMicro5,
+                  platformFeeMicro5,
+                };
 
-                  const paidItem: ServerPaidItem = {
-                    ymd,
-                    donorKey: resolvedDonorKey,
-                    amountMicro5,
-                    gatewayFeeMicro5,
-                    platformFeeMicro5,
-                  };
-
-                  allPaidItems.push(paidItem);
-                  if (!earliestPaidYmd || ymd < earliestPaidYmd) {
-                    earliestPaidYmd = ymd;
-                  }
-
-                  if (
-                    (!filterStart || ymd >= filterStart) &&
-                    (!filterEnd || ymd <= filterEnd)
-                  ) {
-                    amountsTotalMicro5 += amountMicro5;
-                    gatewayFeeTotalMicro5 += gatewayFeeMicro5;
-                    platformFeeTotalMicro5 += platformFeeMicro5;
-                    paidCount += 1;
-                    uniqueDonors.add(resolvedDonorKey);
-                    rangePaidItems.push(paidItem);
-                  }
+                allPaidItems.push(paidItem);
+                if (!earliestPaidYmd || ymd < earliestPaidYmd) {
+                  earliestPaidYmd = ymd;
                 }
+
+                if (
+                  (!filterStart || ymd >= filterStart) &&
+                  (!filterEnd || ymd <= filterEnd)
+                ) {
+                  amountsTotalMicro5 += amountMicro5;
+                  gatewayFeeTotalMicro5 += gatewayFeeMicro5;
+                  platformFeeTotalMicro5 += platformFeeMicro5;
+                  paidCount += 1;
+                  uniqueDonors.add(donorKey);
+                  rangePaidItems.push(paidItem);
+                }
+              } else if (!hasDateBounds) {
+                amountsTotalMicro5 += amountMicro5;
+                gatewayFeeTotalMicro5 += gatewayFeeMicro5;
+                platformFeeTotalMicro5 += platformFeeMicro5;
+                paidCount += 1;
+                uniqueDonors.add(donorKey);
               }
-
-              const safeDonor =
-                !isAdmin && isAnon
-                  ? {
-                      id: "0",
-                      first_name: "Anonymous",
-                      last_name: "",
-                      email: null,
-                    }
-                  : parsedDonor;
-
-              // Preserve raw unrounded `gateway_fee`, `platform_fee`, and `tip_amount` from D1
-              return {
-                ...row,
-                amount: micro5ToExactNumber(amountMicro5),
-                gateway_fee: row.gateway_fee ?? 0,
-                platform_fee: row.platform_fee ?? 0,
-                tip_amount: row.tip_amount ?? 0,
-                processing_fees: micro5ToExactNumber(processingFeesMicro5),
-                net_amount: micro5ToExactNumber(rowNetMicro5),
-                donor_id: !isAdmin && isAnon ? 0 : row.donor_id,
-                donor: safeDonor,
-                payment_method: safeParse(row.payment_method),
-                is_anonymous: isAnon,
-                is_manual: Boolean(row.is_manual),
-              };
             }
-          );
+
+            // Strip joined email columns from `cleanRow` so anonymous rows never leak PII
+            const {
+              joined_donor_email: rawJoinedDonorEmail,
+              joined_user_email: rawJoinedUserEmail,
+              ...cleanRow
+            } = row;
+
+            const joinedEmail =
+              normalizeServerDonorEmail(rawJoinedDonorEmail) ||
+              normalizeServerDonorEmail(rawJoinedUserEmail);
+
+            let safeDonor: any;
+            if (!isAdmin && isAnon) {
+              safeDonor = {
+                id: "0",
+                first_name: "Anonymous",
+                last_name: "",
+                email: null,
+              };
+            } else if (
+              parsedDonor &&
+              typeof parsedDonor === "object" &&
+              !Array.isArray(parsedDonor)
+            ) {
+              const existingEmail = normalizeServerDonorEmail(
+                parsedDonor.email ?? parsedDonor.user_email
+              );
+              safeDonor =
+                joinedEmail && !existingEmail
+                  ? { ...parsedDonor, email: joinedEmail }
+                  : parsedDonor;
+            } else if (parseServerDonorId(row.donor_id) !== null && joinedEmail) {
+              safeDonor = { id: Number(row.donor_id), email: joinedEmail };
+            } else {
+              safeDonor = parsedDonor;
+            }
+
+            return {
+              ...cleanRow,
+              donor_key: donorKey,
+              amount: micro5ToExactNumber(amountMicro5),
+              gateway_fee: row.gateway_fee ?? 0,
+              platform_fee: row.platform_fee ?? 0,
+              tip_amount: row.tip_amount ?? 0,
+              processing_fees: micro5ToExactNumber(processingFeesMicro5),
+              net_amount: micro5ToExactNumber(rowNetMicro5),
+              donor_id: !isAdmin && isAnon ? 0 : row.donor_id,
+              donor: safeDonor,
+              payment_method: safeParse(row.payment_method),
+              is_anonymous: isAnon,
+              is_manual: Boolean(row.is_manual),
+            };
+          });
+
+          const hydratedCampaign = {
+            ...baseHydratedCampaign,
+            ...(!hasDateBounds
+              ? {
+                  number_of_contributors: uniqueDonors.size,
+                  number_of_contributions: paidCount,
+                }
+              : {}),
+          };
 
           const todayYmd = new Date().toISOString().slice(0, 10);
           const campaignStartYmd = extractYmd(campaignRow.start_date);
@@ -657,7 +960,7 @@ export async function GET(
     }
 
     // =========================================================================
-    // 2. WORDPRESS API FALLBACK (When D1 is unavailable or campaign is unsynced)
+    // 2. WORDPRESS API FALLBACK (Authenticated when D1 is unavailable)
     // =========================================================================
     if (!isAdmin) {
       const owned = await getOwnedCampaign(req, id, auth.userId);
@@ -683,11 +986,26 @@ export async function GET(
     if (start) url.searchParams.set("start_date", start);
     if (end) url.searchParams.set("end_date", end);
 
+    let wpHeaders: Record<string, string> = {
+      Accept: "application/json",
+      Authorization: auth.authorization,
+    };
+    try {
+      const sysToken = await getSystemToken(req.nextUrl.origin);
+      wpHeaders = combinedHeaders(sysToken);
+    } catch {
+      const apiKey =
+        process.env.GROWFUND_CLIENT_API_KEY ||
+        process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+        "";
+      if (apiKey) wpHeaders["X-API-Key"] = apiKey;
+    }
+
     const { response, data } = await growfundJson(
       url.toString(),
       {
         method: "GET",
-        headers: { Accept: "application/json" },
+        headers: wpHeaders,
       },
       WP_OVERVIEW_TIMEOUT_MS
     );

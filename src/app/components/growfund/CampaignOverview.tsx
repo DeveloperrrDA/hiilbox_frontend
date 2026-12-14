@@ -34,23 +34,52 @@ interface BreakdownRow {
 
 const Chart = dynamic(() => import("react-apexcharts"), { ssr: false });
 
-const PAID_STATUSES = new Set([
-  "paid",
+const COMPLETED_STATUSES = new Set([
   "completed",
   "complete",
-  "successful",
-  "success",
+  "paid",
   "approved",
+  "success",
+  "successful",
+]);
+
+const NON_COMPLETED_STATUSES = new Set([
+  "trash",
+  "trashed",
+  "pending",
+  "unpaid",
+  "failed",
+  "cancelled",
+  "canceled",
+  "declined",
+  "rejected",
+  "refunded",
+]);
+
+const PLACEHOLDER_EMAIL_VALUES = new Set([
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "-",
+  "—",
+  "anonymous",
+  "guest",
+]);
+
+const PLACEHOLDER_EMAIL_LOCAL_PARTS = new Set([
+  "guest",
+  "anonymous",
+  "noemail",
+  "no-email",
+  "noreply",
+  "no-reply",
 ]);
 
 /**
  * Shared dynamic interval builder for both the Revenue for Period chart and
- * the Revenue Breakdown table:
- * - 0–12 days: Daily buckets (chart pads short ranges to 12–13 points; table stays exact)
- * - 13–35 days (~1 month): ~12 multi-day chunks ("Nov 4 - 6" / "Oct 30 - Nov 1")
- * - 36–95 days (~90 days): ~12 ~8-day chunks ("Sep 5 - Sep 12")
- * - 96–366 days (1 year): Monthly buckets ("Jan 2026", "Feb 2026", ...)
- * - > 366 days (> 1 year): Quarterly buckets ("Q1 2025", "Q2 2025", ...)
+ * the Revenue Breakdown table.
  */
 function buildIntervalBuckets(
   startDate: string,
@@ -365,12 +394,10 @@ function decimalToScaledInt(value: unknown, decimals: number): number {
   return Number(wholePart) * Math.pow(10, decimals) + Number(scaledFrac);
 }
 
-/** Major currency units (e.g. $0.96) -> integer units of 0.00001 ($1 = 100,000) */
 function dollarsToMicro5(value: unknown): number {
   return decimalToScaledInt(value, 5);
 }
 
-/** Minor currency units / cents (e.g. 0.576 cents = $0.00576) -> integer units of 0.00001 */
 function centsToMicro5(value: unknown): number {
   return decimalToScaledInt(value, 3);
 }
@@ -456,41 +483,260 @@ function extractRawMetricValue(metric: any): unknown {
   return undefined;
 }
 
-function extractDonorKey(donation: any, fallbackIndex?: number): string {
-  let donor = donation?.donor ?? donation?.user ?? null;
-  if (typeof donor === "string" && donor.trim().startsWith("{")) {
-    try {
-      donor = JSON.parse(donor);
-    } catch {
-      donor = null;
+/* -------------------------------------------------------------------------- */
+/*     Completed Donation Filter & Donor ID + Email Union-Find Deduplicator   */
+/* -------------------------------------------------------------------------- */
+
+function parseJsonRecord(raw: unknown): AnyRecord | null {
+  let current = raw;
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (typeof current === "string") {
+      const trimmed = current.trim();
+      if (
+        !trimmed ||
+        (!trimmed.startsWith("{") && !trimmed.startsWith('"'))
+      ) {
+        break;
+      }
+      try {
+        current = JSON.parse(trimmed);
+      } catch {
+        break;
+      }
+    }
+  }
+  return current && typeof current === "object" && !Array.isArray(current)
+    ? (current as AnyRecord)
+    : null;
+}
+
+function parsePositiveDonorId(raw: unknown): number | null {
+  if (raw === null || raw === undefined || typeof raw === "boolean") {
+    return null;
+  }
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeValidDonorEmail(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase();
+  if (!cleaned || PLACEHOLDER_EMAIL_VALUES.has(cleaned)) return null;
+
+  const atIdx = cleaned.indexOf("@");
+  if (atIdx <= 0 || atIdx === cleaned.length - 1) return null;
+
+  const localPart = cleaned.slice(0, atIdx);
+  const domain = cleaned.slice(atIdx + 1);
+  if (
+    !domain.includes(".") ||
+    domain.startsWith(".") ||
+    domain.endsWith(".") ||
+    PLACEHOLDER_EMAIL_LOCAL_PARTS.has(localPart)
+  ) {
+    return null;
+  }
+
+  return cleaned;
+}
+
+function extractDonorIdentityTokens(donation: any): string[] {
+  const donorObj = parseJsonRecord(donation?.donor);
+  const userObj = parseJsonRecord(donation?.user);
+  const donorBilling = parseJsonRecord(donorObj?.billing_address);
+  const rowBilling = parseJsonRecord(donation?.billing_address);
+
+  const idCandidates = [
+    donation?.donor_id,
+    donorObj?.id,
+    donorObj?.ID,
+    donorObj?.donor_id,
+    donorObj?.user_id,
+    userObj?.id,
+    userObj?.ID,
+    userObj?.user_id,
+  ];
+
+  const emailCandidates = [
+    donorObj?.email,
+    donorObj?.user_email,
+    donorObj?.donor_email,
+    donorObj?.billing_email,
+    donorBilling?.email,
+    userObj?.email,
+    userObj?.user_email,
+    donation?.donor_email,
+    donation?.email,
+    donation?.user_email,
+    donation?.billing_email,
+    rowBilling?.email,
+    donation?.joined_donor_email,
+    donation?.joined_user_email,
+  ];
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+
+  const opaqueDonorKey =
+    typeof donation?.donor_key === "string" ? donation.donor_key.trim() : "";
+  if (opaqueDonorKey) {
+    const keyToken = `key:${opaqueDonorKey}`;
+    seen.add(keyToken);
+    tokens.push(keyToken);
+  }
+
+  for (const candidate of idCandidates) {
+    const parsedId = parsePositiveDonorId(candidate);
+    if (parsedId !== null) {
+      const token = `id:${parsedId}`;
+      if (!seen.has(token)) {
+        seen.add(token);
+        tokens.push(token);
+      }
     }
   }
 
-  const donorId =
-    donor?.id ??
-    donor?.ID ??
-    donor?.user_id ??
-    donation?.donor_id ??
-    donation?.user_id;
-  const email =
-    donor?.email ??
-    donor?.user_email ??
-    donation?.donor_email ??
-    donation?.email;
+  for (const candidate of emailCandidates) {
+    const email = normalizeValidDonorEmail(candidate);
+    if (email !== null) {
+      const token = `email:${email}`;
+      if (!seen.has(token)) {
+        seen.add(token);
+        tokens.push(token);
+      }
+    }
+  }
 
-  if (donorId && String(donorId) !== "0") {
-    return `donor-${donorId}`;
+  return tokens;
+}
+
+/**
+ * Links donor IDs and donor emails across all completed donations of the campaign
+ * so a donor who contributed both while logged in (`donor_id > 0`) and as a guest
+ * (`donor_id = 0` with the same email) resolves to a single canonical donor key.
+ */
+function buildCampaignDonorResolver(
+  completedDonations: any[]
+): (donation: any, fallbackIndex?: number) => string {
+  const parent = new Map<string, string>();
+
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.has(root) && parent.get(root) !== root) {
+      root = parent.get(root)!;
+    }
+    let curr = x;
+    while (parent.has(curr) && parent.get(curr) !== root) {
+      const next = parent.get(curr)!;
+      parent.set(curr, root);
+      curr = next;
+    }
+    return root;
+  };
+
+  const union = (a: string, b: string) => {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA === rootB) return;
+    // Prefer positive `id:` roots deterministically when merging an ID and an email
+    if (rootA.startsWith("id:") && !rootB.startsWith("id:")) {
+      parent.set(rootB, rootA);
+    } else if (rootB.startsWith("id:") && !rootA.startsWith("id:")) {
+      parent.set(rootA, rootB);
+    } else if (rootA < rootB) {
+      parent.set(rootB, rootA);
+    } else {
+      parent.set(rootA, rootB);
+    }
+  };
+
+  for (const donation of completedDonations) {
+    const tokens = extractDonorIdentityTokens(donation);
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!parent.has(tokens[i])) {
+        parent.set(tokens[i], tokens[i]);
+      }
+      if (i > 0) {
+        union(tokens[0], tokens[i]);
+      }
+    }
   }
-  if (email && String(email).trim()) {
-    return `email-${String(email).trim().toLowerCase()}`;
+
+  return (donation: any, fallbackIndex = 0): string => {
+    const tokens = extractDonorIdentityTokens(donation);
+    if (tokens.length > 0) {
+      const primary = tokens[0];
+      return parent.has(primary) ? find(primary) : primary;
+    }
+    const rawDonationId =
+      donation?.id ??
+      donation?.ID ??
+      donation?.donation_id ??
+      donation?.uid ??
+      donation?.transaction_id ??
+      fallbackIndex;
+    return `anon-donation:${String(rawDonationId).trim() || fallbackIndex}`;
+  };
+}
+
+function dedupeDonationRows(rows: any[]): any[] {
+  const seen = new Set<string>();
+  const deduped: any[] = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || typeof row !== "object") continue;
+
+    const parsedId = parsePositiveDonorId(
+      row?.id ?? row?.ID ?? row?.donation_id
+    );
+    const uid = row?.uid ? String(row.uid).trim() : "";
+    const key =
+      parsedId !== null ? `id:${parsedId}` : uid ? `uid:${uid}` : "";
+
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+
+    deduped.push(row);
   }
-  return `donation-${
-    donation?.id ??
-    donation?.uid ??
-    donation?.transaction_id ??
-    fallbackIndex ??
-    0
-  }`;
+
+  return deduped;
+}
+
+function isCompletedDonation(row: any): boolean {
+  if (!row || typeof row !== "object") return false;
+  if (row?.is_trashed === true || row?.is_deleted === true) return false;
+
+  const rawStatus = String(row?.status ?? row?.donation_status ?? "")
+    .trim()
+    .toLowerCase();
+  const paymentStatus = String(
+    row?.payment_status ?? row?.order_status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (rawStatus) {
+    if (NON_COMPLETED_STATUSES.has(rawStatus)) return false;
+    if (COMPLETED_STATUSES.has(rawStatus)) return true;
+  }
+
+  if (paymentStatus) {
+    if (NON_COMPLETED_STATUSES.has(paymentStatus)) return false;
+    if (COMPLETED_STATUSES.has(paymentStatus)) return true;
+  }
+
+  return false;
 }
 
 function parseRawDate(raw: unknown): Date | null {
@@ -520,27 +766,18 @@ function donationDate(row: any): Date | null {
   );
 }
 
-function donationIsPaid(row: any) {
-  const rawStatus = String(row?.status ?? "").trim().toLowerCase();
-  if (rawStatus === "trash" || rawStatus === "trashed") return false;
-
-  const paymentStatus = String(row?.payment_status ?? "").trim().toLowerCase();
-  return paymentStatus
-    ? PAID_STATUSES.has(paymentStatus)
-    : PAID_STATUSES.has(rawStatus);
-}
-
-async function fetchAllCampaignDonations(
+async function fetchDonationsFromEndpoint(
   baseDonationPath: string,
   campaignId: string,
   headers: Record<string, string>
 ): Promise<{ rows: any[]; ok: boolean }> {
-  const perPage = 200;
-  const firstUrl = `${baseDonationPath}?page=1&per_page=${perPage}&campaign_id=${encodeURIComponent(
-    campaignId
-  )}&orderby=id&order=desc&include_summary=0`;
+  const requestedPerPage = 200;
+  const buildUrl = (pageNum: number) =>
+    `${baseDonationPath}?page=${pageNum}&per_page=${requestedPerPage}&campaign_id=${encodeURIComponent(
+      campaignId
+    )}&orderby=id&order=desc&include_summary=0`;
 
-  const firstRes = await fetch(firstUrl, { headers, cache: "no-store" });
+  const firstRes = await fetch(buildUrl(1), { headers, cache: "no-store" });
   if (!firstRes.ok) return { rows: [], ok: false };
 
   const firstJson: any = await firstRes.json().catch(() => null);
@@ -552,22 +789,26 @@ async function fetchAllCampaignDonations(
     firstJson?.paginated ??
     firstJson?.data ??
     firstJson;
+
   const total = Number(meta?.total ?? firstJson?.total ?? allRows.length);
+  const effectivePageSize = Math.max(1, allRows.length);
   const totalPages = Math.max(
     1,
-    Number(meta?.total_pages ?? meta?.last_page ?? Math.ceil(total / perPage))
+    Number(
+      meta?.total_pages ??
+        meta?.last_page ??
+        (Number.isFinite(total) && total > allRows.length
+          ? Math.ceil(total / effectivePageSize)
+          : 1)
+    )
   );
 
   if (totalPages > 1 && allRows.length > 0) {
+    const maxPages = Math.min(totalPages, 100);
     const pagePromises: Promise<any>[] = [];
-    for (let p = 2; p <= Math.min(totalPages, 50); p += 1) {
+    for (let p = 2; p <= maxPages; p += 1) {
       pagePromises.push(
-        fetch(
-          `${baseDonationPath}?page=${p}&per_page=${perPage}&campaign_id=${encodeURIComponent(
-            campaignId
-          )}&orderby=id&order=desc&include_summary=0`,
-          { headers, cache: "no-store" }
-        )
+        fetch(buildUrl(p), { headers, cache: "no-store" })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null)
       );
@@ -580,7 +821,27 @@ async function fetchAllCampaignDonations(
     }
   }
 
-  return { rows: allRows, ok: true };
+  return { rows: dedupeDonationRows(allRows), ok: true };
+}
+
+async function fetchAllCampaignDonations(
+  isAdmin: boolean,
+  campaignId: string,
+  headers: Record<string, string>
+): Promise<{ rows: any[]; ok: boolean }> {
+  const candidatePaths = isAdmin
+    ? ["/api/admin/growfund/donations/paginated"]
+    : [
+        "/api/dashboard/growfund/donations/paginated",
+        "/api/dashboard/donations/paginated",
+      ];
+
+  for (const path of candidatePaths) {
+    const result = await fetchDonationsFromEndpoint(path, campaignId, headers);
+    if (result.ok) return result;
+  }
+
+  return { rows: [], ok: false };
 }
 
 export default function CampaignOverview({ id }: { id: string }) {
@@ -672,11 +933,10 @@ export default function CampaignOverview({ id }: { id: string }) {
       const qs = new URLSearchParams();
       if (mode === "all") {
         qs.set("all_dates", "1");
-        const today = new Date();
-        const oneYearAgo = new Date(today);
-        oneYearAgo.setFullYear(today.getFullYear() - 1);
-        qs.set("start_date", formatDateParam(oneYearAgo));
-        qs.set("end_date", formatDateParam(today));
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        qs.set("start_date", "2020-01-01");
+        qs.set("end_date", formatDateParam(tomorrow));
       } else {
         if (filterStart) qs.set("start_date", filterStart);
         if (filterEnd) qs.set("end_date", filterEnd);
@@ -710,7 +970,9 @@ export default function CampaignOverview({ id }: { id: string }) {
         return {
           overview: unwrappedOverview,
           campaign: unwrappedOverview.campaign as AnyRecord,
-          donationRows: unwrappedOverview.donation_rows as any[],
+          donationRows: dedupeDonationRows(
+            unwrappedOverview.donation_rows as any[]
+          ),
           hasDonationRows: true,
         };
       }
@@ -720,15 +982,12 @@ export default function CampaignOverview({ id }: { id: string }) {
         ? `/api/admin/growfund/campaigns/${campaignId}`
         : `/api/dashboard/campaigns/${campaignId}`;
 
-      const donationBasePath = isAdmin
-        ? "/api/admin/growfund/donations/paginated"
-        : "/api/dashboard/growfund/donations/paginated";
-
       const [campaignResponse, donationFetch] = await Promise.all([
         fetch(campaignUrl, { headers, cache: "no-store" }),
-        fetchAllCampaignDonations(donationBasePath, campaignId, headers).catch(
-          () => ({ rows: [] as any[], ok: false })
-        ),
+        fetchAllCampaignDonations(isAdmin, campaignId, headers).catch(() => ({
+          rows: [] as any[],
+          ok: false,
+        })),
       ]);
 
       const campaignJson: any = await campaignResponse.json().catch(() => null);
@@ -786,18 +1045,20 @@ export default function CampaignOverview({ id }: { id: string }) {
     return Number.isFinite(parsed) ? parsed : 0;
   };
 
-  // All paid donations across the campaign (populates padded chart context days cleanly)
-  const allPaidDonations = useMemo(
-    () =>
-      donationRows.filter(
-        (donation: any) =>
-          donationIsPaid(donation) && Boolean(donationDate(donation))
-      ),
+  // Strictly completed donations across the campaign (do not drop rows lacking dates in "All dates")
+  const allCompletedDonations = useMemo(
+    () => dedupeDonationRows(donationRows).filter(isCompletedDonation),
     [donationRows]
   );
 
-  // Paid donations strictly within the selected filter bounds (drives KPIs + Breakdown table)
-  const paidDonationsForRange = useMemo(() => {
+  // Build campaign-wide `(donor_id <-> email)` Union-Find resolver across all completed donations
+  const resolveDonorKey = useMemo(
+    () => buildCampaignDonorResolver(allCompletedDonations),
+    [allCompletedDonations]
+  );
+
+  // Completed donations within the selected date bounds (drives KPIs + Breakdown table)
+  const completedDonationsForRange = useMemo(() => {
     const startBound = activeFilter.start
       ? new Date(`${activeFilter.start}T00:00:00`)
       : null;
@@ -806,17 +1067,17 @@ export default function CampaignOverview({ id }: { id: string }) {
       : null;
 
     if (!startBound && !endBound) {
-      return allPaidDonations;
+      return allCompletedDonations;
     }
 
-    return allPaidDonations.filter((donation: any) => {
+    return allCompletedDonations.filter((donation: any) => {
       const date = donationDate(donation);
       if (!date) return false;
       if (startBound && date < startBound) return false;
       if (endBound && date > endBound) return false;
       return true;
     });
-  }, [allPaidDonations, activeFilter.start, activeFilter.end]);
+  }, [allCompletedDonations, activeFilter.start, activeFilter.end]);
 
   // Period-wide combined totals in exact 10^-5 micro5 units (no rounding up)
   const rangeTotals = useMemo(() => {
@@ -824,10 +1085,10 @@ export default function CampaignOverview({ id }: { id: string }) {
     let processingFeesMicro5 = 0;
     const donorSet = new Set<string>();
 
-    paidDonationsForRange.forEach((donation: any, idx: number) => {
+    completedDonationsForRange.forEach((donation: any, idx: number) => {
       amountsTotalMicro5 += rowAmountMicro5(donation);
       processingFeesMicro5 += rowProcessingFeesMicro5(donation);
-      donorSet.add(extractDonorKey(donation, idx));
+      donorSet.add(resolveDonorKey(donation, idx));
     });
 
     const netDonationMicro5 = Math.max(
@@ -842,10 +1103,10 @@ export default function CampaignOverview({ id }: { id: string }) {
       netDonationMicro5,
       uniqueDonors: donorSet.size,
     };
-  }, [paidDonationsForRange]);
+  }, [completedDonationsForRange, resolveDonorKey]);
 
   const donations = hasDonationRows
-    ? paidDonationsForRange.length
+    ? completedDonationsForRange.length
     : numberFrom(data, [
         "donations",
         "donation_count",
@@ -919,7 +1180,7 @@ export default function CampaignOverview({ id }: { id: string }) {
     let earliestMs = Number.POSITIVE_INFINITY;
     let latestMs = today.getTime();
 
-    for (const d of allPaidDonations) {
+    for (const d of allCompletedDonations) {
       const dt = donationDate(d);
       if (dt) {
         const ms = dt.getTime();
@@ -952,12 +1213,12 @@ export default function CampaignOverview({ id }: { id: string }) {
     activeFilter.mode,
     activeFilter.start,
     activeFilter.end,
-    allPaidDonations,
+    allCompletedDonations,
     campaign,
     data,
   ]);
 
-  // 1. Revenue for Period Chart (`padShortRanges: true` for 12-point curve on 1d / 7d)
+  // 1. Revenue for Period Chart
   const revenueRows = useMemo(() => {
     const buckets = buildIntervalBuckets(
       intervalRangeBounds.start,
@@ -966,10 +1227,10 @@ export default function CampaignOverview({ id }: { id: string }) {
     );
     if (buckets.length === 0) return [];
 
-    if (hasDonationRows || allPaidDonations.length > 0) {
+    if (hasDonationRows || allCompletedDonations.length > 0) {
       const totalsMicro5ByIdx = new Array<number>(buckets.length).fill(0);
 
-      for (const donation of allPaidDonations) {
+      for (const donation of allCompletedDonations) {
         const dt = donationDate(donation);
         if (!dt) continue;
         const ts = dt.getTime();
@@ -1022,13 +1283,11 @@ export default function CampaignOverview({ id }: { id: string }) {
     intervalRangeBounds.start,
     intervalRangeBounds.end,
     hasDonationRows,
-    allPaidDonations,
+    allCompletedDonations,
     data,
   ]);
 
-  // 2. Revenue Breakdown Table:
-  // Sums `amounts_total` and `processing_fees = gateway_fee + platform_fee` in exact 10^-5 units,
-  // then computes `net_donation = max(0, amounts_total - processing_fees)` with zero rounding up.
+  // 2. Revenue Breakdown Table
   const revenueBreakdown: BreakdownRow[] = useMemo(() => {
     const buckets = buildIntervalBuckets(
       intervalRangeBounds.start,
@@ -1037,7 +1296,7 @@ export default function CampaignOverview({ id }: { id: string }) {
     );
     if (buckets.length === 0) return [];
 
-    if (hasDonationRows || paidDonationsForRange.length > 0) {
+    if (hasDonationRows || completedDonationsForRange.length > 0) {
       const groups = buckets.map((b) => ({
         date: b.label,
         donors: new Set<string>(),
@@ -1045,7 +1304,7 @@ export default function CampaignOverview({ id }: { id: string }) {
         processingFeesMicro5: 0,
       }));
 
-      paidDonationsForRange.forEach((donation: any, dIdx: number) => {
+      completedDonationsForRange.forEach((donation: any, dIdx: number) => {
         const dt = donationDate(donation);
         if (!dt) return;
         const ts = dt.getTime();
@@ -1053,7 +1312,7 @@ export default function CampaignOverview({ id }: { id: string }) {
         if (idx === -1) return;
 
         const target = groups[idx];
-        target.donors.add(extractDonorKey(donation, dIdx));
+        target.donors.add(resolveDonorKey(donation, dIdx));
         target.amountsTotalMicro5 += rowAmountMicro5(donation);
         target.processingFeesMicro5 += rowProcessingFeesMicro5(donation);
       });
@@ -1073,7 +1332,6 @@ export default function CampaignOverview({ id }: { id: string }) {
       });
     }
 
-    // Server pre-aggregated `revenue_breakdown` if present without raw rows
     if (
       Array.isArray(data?.revenue_breakdown) &&
       data.revenue_breakdown.length > 0
@@ -1089,7 +1347,6 @@ export default function CampaignOverview({ id }: { id: string }) {
       }));
     }
 
-    // Pure WordPress `/overview` fallback when individual donation rows are unavailable
     const serverRows = Array.isArray(data?.revenue_chart_data)
       ? data.revenue_chart_data
       : [];
@@ -1130,7 +1387,8 @@ export default function CampaignOverview({ id }: { id: string }) {
     intervalRangeBounds.start,
     intervalRangeBounds.end,
     hasDonationRows,
-    paidDonationsForRange,
+    completedDonationsForRange,
+    resolveDonorKey,
     data,
   ]);
 
