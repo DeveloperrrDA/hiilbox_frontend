@@ -291,7 +291,7 @@ export default async function CampaignPage({ params }: CampaignPageProps) {
                       </div>
                       <p className="mt-0.5 text-[13px] font-medium text-[#5a6a85] dark:text-gray-400">
                         {totalDonations > 0
-                          ? `${totalDonations.toLocaleString()} supporters have donated`
+                          ? `${totalDonations.toLocaleString()} Donations`
                           : "Be the first supporter to donate"}
                       </p>
                     </div>
