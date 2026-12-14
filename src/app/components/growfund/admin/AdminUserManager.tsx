@@ -39,6 +39,15 @@ import { adminApi } from "./adminApi";
 /*                                    Types                                   */
 /* -------------------------------------------------------------------------- */
 
+const NO_ROLE_KEY = "__none__";
+
+const CORE_ROLE_KEYS = [
+  "growfund_donor",
+  "growfund_fundraiser",
+  "administrator",
+  "subscriber",
+] as const;
+
 type UserRole =
   | "administrator"
   | "growfund_donor"
@@ -52,10 +61,9 @@ interface GrowfundUser {
   name: string;
   email: string;
   role: UserRole;
-
   registered_date?: string;
 
-  // Fallbacks in case the API changes later.
+  // Fallbacks in case the API changes later
   user_registered?: string;
   registered?: string;
   registration_date?: string;
@@ -63,16 +71,24 @@ interface GrowfundUser {
   [key: string]: unknown;
 }
 
+interface PaginationMeta {
+  total?: number;
+  per_page?: number;
+  total_pages?: number;
+  last_page?: number;
+  [key: string]: unknown;
+}
+
 interface UsersResponse {
   data: GrowfundUser[];
   count?: number;
-  total: number;
+  total?: number;
   overall?: number;
   current_page?: number;
   per_page?: number;
   has_more?: boolean;
-  pagination?: Record<string, unknown>;
-  paginated?: Record<string, unknown>;
+  pagination?: PaginationMeta;
+  paginated?: PaginationMeta;
 }
 
 type SortOrder = "ASC" | "DESC";
@@ -82,49 +98,126 @@ type SortField =
   | "user_login"
   | "display_name"
   | "user_email"
+  | "role"
   | "user_registered";
+
+interface RoleCardConfig {
+  label: string;
+  pluralLabel: string;
+  icon: string;
+  iconBoxClass: string;
+  activeCardClass: string;
+}
 
 /* -------------------------------------------------------------------------- */
 /*                                   Helpers                                  */
 /* -------------------------------------------------------------------------- */
 
-function formatRole(role: string) {
-  const names: Record<string, string> = {
-    administrator: "Administrator",
-    growfund_donor: "Donor",
-    growfund_fundraiser: "Fundraiser",
-    subscriber: "Subscriber",
-  };
+const ROLE_CARD_STYLES: Record<string, RoleCardConfig> = {
+  growfund_donor: {
+    label: "Donor",
+    pluralLabel: "Donors",
+    icon: "solar:user-hand-up-bold-duotone",
+    iconBoxClass:
+      "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400",
+    activeCardClass:
+      "border-emerald-500 bg-emerald-500/[0.04] ring-1 ring-emerald-500/30 dark:bg-emerald-500/10",
+  },
+  growfund_fundraiser: {
+    label: "Fundraiser",
+    pluralLabel: "Fundraisers",
+    icon: "solar:hand-money-bold",
+    iconBoxClass:
+      "bg-sky-500/10 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400",
+    activeCardClass:
+      "border-sky-500 bg-sky-500/[0.04] ring-1 ring-sky-500/30 dark:bg-sky-500/10",
+  },
+  administrator: {
+    label: "Administrator",
+    pluralLabel: "Administrators",
+    icon: "solar:shield-check-bold-duotone",
+    iconBoxClass:
+      "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+    activeCardClass:
+      "border-amber-500 bg-amber-500/[0.04] ring-1 ring-amber-500/30 dark:bg-amber-500/10",
+  },
+  subscriber: {
+    label: "Subscriber",
+    pluralLabel: "Subscribers",
+    icon: "solar:user-check-rounded-bold-duotone",
+    iconBoxClass:
+      "bg-purple-500/10 text-purple-600 dark:bg-purple-500/20 dark:text-purple-400",
+    activeCardClass:
+      "border-purple-500 bg-purple-500/[0.04] ring-1 ring-purple-500/30 dark:bg-purple-500/10",
+  },
+  [NO_ROLE_KEY]: {
+    label: "No Role",
+    pluralLabel: "No Role",
+    icon: "solar:shield-warning-bold-duotone",
+    iconBoxClass:
+      "bg-rose-500/10 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400",
+    activeCardClass:
+      "border-rose-500 bg-rose-500/[0.04] ring-1 ring-rose-500/30 dark:bg-rose-500/10",
+  },
+};
 
-  return (
-    names[role] ||
-    role
-      .replace(/^growfund_/, "")
-      .replace(/_/g, " ")
-      .replace(/\b\w/g, (letter) => letter.toUpperCase())
-  );
+function normalizeRoleKey(rawRole?: unknown): string {
+  const cleaned = String(rawRole ?? "")
+    .trim()
+    .toLowerCase();
+  return cleaned || NO_ROLE_KEY;
 }
 
-function roleVariant(role: string) {
-  switch (role) {
+function formatRole(rawRole?: string, plural = false): string {
+  const key = normalizeRoleKey(rawRole);
+  const preset = ROLE_CARD_STYLES[key];
+  if (preset) {
+    return plural ? preset.pluralLabel : preset.label;
+  }
+
+  const base = key
+    .replace(/^growfund_/, "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+
+  if (!plural) return base;
+  return base.endsWith("s") ? base : `${base}s`;
+}
+
+function getRoleCardConfig(roleKey: string): RoleCardConfig {
+  if (ROLE_CARD_STYLES[roleKey]) {
+    return ROLE_CARD_STYLES[roleKey];
+  }
+  return {
+    label: formatRole(roleKey, false),
+    pluralLabel: formatRole(roleKey, true),
+    icon: "solar:user-plus-rounded-line-duotone",
+    iconBoxClass:
+      "bg-teal-500/10 text-teal-600 dark:bg-teal-500/20 dark:text-teal-400",
+    activeCardClass:
+      "border-teal-500 bg-teal-500/[0.04] ring-1 ring-teal-500/30 dark:bg-teal-500/10",
+  };
+}
+
+function roleVariant(rawRole?: string) {
+  const key = normalizeRoleKey(rawRole);
+  switch (key) {
     case "growfund_donor":
       return "lightSuccess";
-
     case "growfund_fundraiser":
       return "lightPrimary";
-
     case "administrator":
       return "lightWarning";
-
     case "subscriber":
       return "lightSecondary";
-
+    case NO_ROLE_KEY:
+      return "lightError";
     default:
       return "lightSecondary";
   }
 }
 
-function getRegistrationDate(user: GrowfundUser) {
+function getRegistrationDate(user: GrowfundUser): string | undefined {
   return (
     user.registered_date ||
     user.user_registered ||
@@ -148,18 +241,12 @@ function parseLocalTimestamp(raw?: string): number {
 
 function formatUserDate(value?: string) {
   if (!value) return "—";
-
-  const normalized = value.includes(" ")
-    ? value.replace(" ", "T")
-    : value;
-
-  const date = new Date(normalized);
-
-  if (Number.isNaN(date.getTime())) {
+  const ts = parseLocalTimestamp(value);
+  if (Number.isNaN(ts)) {
     return value;
   }
 
-  return date.toLocaleDateString(undefined, {
+  return new Date(ts).toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -168,7 +255,6 @@ function formatUserDate(value?: string) {
 
 function getInitials(name?: string, username?: string) {
   const value = name?.trim() || username?.trim() || "?";
-
   const words = value.split(/\s+/).filter(Boolean);
 
   if (words.length >= 2) {
@@ -178,19 +264,193 @@ function getInitials(name?: string, username?: string) {
   return value.substring(0, 2).toUpperCase();
 }
 
-function normalizeIdSearch(raw: string): string {
-  const trimmed = raw.trim();
-  return /^#\d+$/.test(trimmed) ? trimmed.slice(1) : trimmed;
+function normalizeSearchInput(raw: string): string {
+  return raw.trim();
+}
+
+/**
+ * Strictly searches `id`, `username`, `name`, and `email` (never `role`).
+ */
+function matchesUserSearch(user: GrowfundUser, rawQuery: string): boolean {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+
+  const normalizedQuery = trimmed.replace(/\s+/g, " ");
+  const idQuery = /^#\d+$/.test(normalizedQuery)
+    ? normalizedQuery.slice(1)
+    : normalizedQuery;
+
+  const idStr = String(user.id ?? "").trim();
+  const username = String(user.username ?? "")
+    .trim()
+    .toLowerCase();
+  const name = String(user.name ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  const email = String(user.email ?? "")
+    .trim()
+    .toLowerCase();
+
+  return (
+    (Boolean(idQuery) && idStr.includes(idQuery)) ||
+    `#${idStr}` === normalizedQuery ||
+    username.includes(normalizedQuery) ||
+    name.includes(normalizedQuery) ||
+    email.includes(normalizedQuery)
+  );
 }
 
 function isD1UsersResponse(res: unknown): boolean {
   if (!res || typeof res !== "object") return false;
   const record = res as Record<string, unknown>;
   return Boolean(
-    record.pagination &&
-      record.paginated &&
-      Array.isArray(record.data)
+    record.pagination && record.paginated && Array.isArray(record.data)
   );
+}
+
+function dedupeUsersById(list: GrowfundUser[]): GrowfundUser[] {
+  const byId = new Map<number, GrowfundUser>();
+  const withoutId: GrowfundUser[] = [];
+
+  for (const row of list) {
+    const numId = Number(row?.id ?? 0);
+    if (Number.isFinite(numId) && numId > 0) {
+      if (!byId.has(numId)) {
+        byId.set(numId, {
+          ...row,
+          id: numId,
+          username: String(row?.username ?? ""),
+          name: String(row?.name ?? ""),
+          email: String(row?.email ?? ""),
+          role: String(row?.role ?? ""),
+        });
+      }
+    } else {
+      withoutId.push(row);
+    }
+  }
+
+  return [...Array.from(byId.values()), ...withoutId];
+}
+
+async function fetchAllUsersDirectory(): Promise<{
+  users: GrowfundUser[];
+  isD1: boolean;
+}> {
+  const requestedPerPage = 100;
+  const firstParams = new URLSearchParams({
+    page: "1",
+    per_page: String(requestedPerPage),
+    orderby: "user_registered",
+    order: "DESC",
+  });
+
+  const firstResult: UsersResponse = await adminApi(
+    `users/paginated?${firstParams.toString()}`
+  );
+
+  const firstBatch: GrowfundUser[] = Array.isArray(firstResult?.data)
+    ? firstResult.data
+    : [];
+  const detectedD1 = isD1UsersResponse(firstResult);
+
+  const expectedTotal = Number(
+    firstResult?.overall ??
+      firstResult?.total ??
+      firstResult?.pagination?.total ??
+      firstBatch.length
+  );
+
+  const hasMoreFirst =
+    firstResult?.has_more === true ||
+    (Number.isFinite(expectedTotal) &&
+      expectedTotal > 0 &&
+      firstBatch.length < expectedTotal);
+
+  if (!hasMoreFirst || firstBatch.length === 0) {
+    return {
+      users: dedupeUsersById(firstBatch),
+      isD1: detectedD1,
+    };
+  }
+
+  const effectivePerPage = Math.max(
+    1,
+    Number(
+      firstResult?.per_page ??
+        firstResult?.pagination?.per_page ??
+        firstBatch.length
+    )
+  );
+
+  const collected: GrowfundUser[] = [...firstBatch];
+
+  if (Number.isFinite(expectedTotal) && expectedTotal > firstBatch.length) {
+    const totalPages = Math.min(
+      200,
+      Math.ceil(expectedTotal / effectivePerPage)
+    );
+    const remainingPages: number[] = [];
+    for (let p = 2; p <= totalPages; p += 1) {
+      remainingPages.push(p);
+    }
+
+    const chunkSize = 5;
+    for (let i = 0; i < remainingPages.length; i += chunkSize) {
+      const chunk = remainingPages.slice(i, i + chunkSize);
+      const responses = await Promise.all(
+        chunk.map((pageNum) => {
+          const q = new URLSearchParams({
+            page: String(pageNum),
+            per_page: String(effectivePerPage),
+            orderby: "user_registered",
+            order: "DESC",
+          });
+          return adminApi(
+            `users/paginated?${q.toString()}`
+          ) as Promise<UsersResponse>;
+        })
+      );
+
+      let reachedEnd = false;
+      for (const res of responses) {
+        const batch = Array.isArray(res?.data) ? res.data : [];
+        if (batch.length === 0) {
+          reachedEnd = true;
+        } else {
+          collected.push(...batch);
+        }
+      }
+
+      if (reachedEnd || collected.length >= expectedTotal) {
+        break;
+      }
+    }
+  } else {
+    let currentPage = 2;
+    while (currentPage <= 200) {
+      const q = new URLSearchParams({
+        page: String(currentPage),
+        per_page: String(effectivePerPage),
+        orderby: "user_registered",
+        order: "DESC",
+      });
+      const res: UsersResponse = await adminApi(
+        `users/paginated?${q.toString()}`
+      );
+      const batch = Array.isArray(res?.data) ? res.data : [];
+      if (batch.length === 0) break;
+      collected.push(...batch);
+      if (res?.has_more === false || batch.length < effectivePerPage) break;
+      currentPage += 1;
+    }
+  }
+
+  return {
+    users: dedupeUsersById(collected),
+    isD1: detectedD1,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -205,11 +465,8 @@ export default function AdminUserManager() {
 
   /* --------------------------------- Sorting -------------------------------- */
 
-  const [orderby, setOrderby] =
-    useState<SortField>("user_registered");
-
-  const [order, setOrder] =
-    useState<SortOrder>("DESC");
+  const [orderby, setOrderby] = useState<SortField>("user_registered");
+  const [order, setOrder] = useState<SortOrder>("DESC");
 
   /* --------------------------------- Filters -------------------------------- */
 
@@ -218,8 +475,7 @@ export default function AdminUserManager() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
   // DatePresetSelect state (`startDate` and `endDate` are exclusively for custom calendar range)
-  const [dateRange, setDateRange] =
-    useState<DateRangeKey>("all");
+  const [dateRange, setDateRange] = useState<DateRangeKey>("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const lastCommittedDatesRef = useRef<{ start: string; end: string }>({
@@ -227,14 +483,14 @@ export default function AdminUserManager() {
     end: "",
   });
 
-  // Debounce search input by 250ms (instant clear)
+  // Debounce search input by 200ms (instant clear)
   useEffect(() => {
-    const cleaned = normalizeIdSearch(search);
+    const cleaned = normalizeSearchInput(search);
     if (!cleaned) {
       setDebouncedSearch("");
       return;
     }
-    const timer = setTimeout(() => setDebouncedSearch(cleaned), 250);
+    const timer = setTimeout(() => setDebouncedSearch(cleaned), 200);
     return () => clearTimeout(timer);
   }, [search]);
 
@@ -268,108 +524,24 @@ export default function AdminUserManager() {
   }, [dateRange, startDate, endDate]);
 
   /* -------------------------------------------------------------------------- */
-  /*                              SWR Fetch Users                               */
+  /*                          SWR Full Users Directory                          */
   /* -------------------------------------------------------------------------- */
 
-  const swrKey = useMemo(
-    () =>
-      [
-        "admin_users",
-        page,
-        perPage,
-        orderby,
-        order,
-        role,
-        debouncedSearch,
-        queryDates.start,
-        queryDates.end,
-      ] as const,
-    [
-      page,
-      perPage,
-      orderby,
-      order,
-      role,
-      debouncedSearch,
-      queryDates.start,
-      queryDates.end,
-    ]
-  );
-
   const {
-    data: fetchResult,
+    data: directoryResult,
     error: swrError,
     isLoading,
     isValidating,
     mutate,
-  } = useSWR(
-    swrKey,
-    async ([
-      ,
-      currentPage,
-      currentPerPage,
-      currentOrderby,
-      currentOrder,
-      currentRole,
-      currentSearch,
-      currentStart,
-      currentEnd,
-    ]) => {
-      const params = new URLSearchParams({
-        page: String(currentPage),
-        per_page: String(currentPerPage),
-        orderby: currentOrderby,
-        order: currentOrder,
-      });
+  } = useSWR("admin_users_full_directory", fetchAllUsersDirectory, {
+    revalidateOnFocus: false,
+    dedupingInterval: 30000,
+    keepPreviousData: true,
+  });
 
-      if (currentRole) {
-        params.append("roles[]", currentRole);
-      }
-
-      if (currentSearch) {
-        params.set("search", currentSearch);
-      }
-
-      if (currentStart) {
-        params.set("start_date", currentStart);
-      }
-
-      if (currentEnd) {
-        params.set("end_date", currentEnd);
-      }
-
-      const result: UsersResponse = await adminApi(
-        `users/paginated?${params.toString()}`
-      );
-
-      const list: GrowfundUser[] = Array.isArray(result?.data)
-        ? result.data
-        : [];
-      const totalCount = Number(result?.total ?? list.length);
-      const overallCount = Number(
-        result?.overall ?? result?.total ?? list.length
-      );
-
-      return {
-        users: list,
-        total: totalCount,
-        overall: overallCount,
-        isD1: isD1UsersResponse(result),
-      };
-    },
-    {
-      revalidateOnFocus: false,
-      dedupingInterval: 30000,
-      keepPreviousData: true,
-    }
-  );
-
-  const users: GrowfundUser[] = fetchResult?.users || [];
-  const isD1Source = Boolean(fetchResult?.isD1);
-  const total = fetchResult?.total ?? 0;
-  const overall = fetchResult?.overall ?? 0;
-  const loading = isLoading;
-  const refreshing = isValidating && !isLoading;
+  const allUsers: GrowfundUser[] = directoryResult?.users ?? [];
+  const loading = isLoading && !directoryResult;
+  const refreshing = isValidating && !loading;
 
   const error = swrError
     ? swrError instanceof Error
@@ -378,16 +550,38 @@ export default function AdminUserManager() {
     : "";
 
   /* -------------------------------------------------------------------------- */
-  /*               Fallback Client Filtering (WordPress API only)               */
+  /*           Discover All Roles (Core Roles + Unassigned / Custom)            */
   /* -------------------------------------------------------------------------- */
 
-  const visibleUsers: GrowfundUser[] = useMemo(() => {
-    // D1 already applies role, search, and date filters across the entire database
-    if (isD1Source) {
-      return users;
+  const availableRoleKeys = useMemo(() => {
+    const ordered: string[] = [...CORE_ROLE_KEYS];
+    const seen = new Set<string>(ordered);
+    let sawNoRole = false;
+
+    for (const user of allUsers) {
+      const rKey = normalizeRoleKey(user.role);
+      if (rKey === NO_ROLE_KEY) {
+        sawNoRole = true;
+      } else if (!seen.has(rKey)) {
+        seen.add(rKey);
+        ordered.push(rKey);
+      }
     }
 
-    const query = debouncedSearch.toLowerCase();
+    if (sawNoRole || role === NO_ROLE_KEY) {
+      ordered.push(NO_ROLE_KEY);
+    } else if (role && !seen.has(role)) {
+      ordered.push(role);
+    }
+
+    return ordered;
+  }, [allUsers, role]);
+
+  /* -------------------------------------------------------------------------- */
+  /*      Base Filtered Pool (Search + Registration Date -> Powers Cards)       */
+  /* -------------------------------------------------------------------------- */
+
+  const baseFilteredUsers: GrowfundUser[] = useMemo(() => {
     const startMs = queryDates.start
       ? new Date(`${queryDates.start}T00:00:00`).getTime()
       : null;
@@ -395,8 +589,8 @@ export default function AdminUserManager() {
       ? new Date(`${queryDates.end}T23:59:59.999`).getTime()
       : null;
 
-    return users.filter((user) => {
-      if (role && String(user.role || "").toLowerCase() !== role.toLowerCase()) {
+    return allUsers.filter((user) => {
+      if (debouncedSearch && !matchesUserSearch(user, debouncedSearch)) {
         return false;
       }
 
@@ -407,34 +601,102 @@ export default function AdminUserManager() {
         if (endMs !== null && ts > endMs) return false;
       }
 
-      if (!query) {
-        return true;
+      return true;
+    });
+  }, [allUsers, debouncedSearch, queryDates.start, queryDates.end]);
+
+  const roleCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const key of availableRoleKeys) {
+      counts[key] = 0;
+    }
+
+    for (const user of baseFilteredUsers) {
+      const key = normalizeRoleKey(user.role);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+
+    return counts;
+  }, [baseFilteredUsers, availableRoleKeys]);
+
+  /* -------------------------------------------------------------------------- */
+  /*                 Role Filter + Sorting + Page Slice                         */
+  /* -------------------------------------------------------------------------- */
+
+  const sortedUsers: GrowfundUser[] = useMemo(() => {
+    const filtered = role
+      ? baseFilteredUsers.filter((u) => normalizeRoleKey(u.role) === role)
+      : baseFilteredUsers;
+
+    const dir = order === "ASC" ? 1 : -1;
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+
+      switch (orderby) {
+        case "ID":
+          cmp = Number(a.id || 0) - Number(b.id || 0);
+          break;
+        case "display_name":
+          cmp = String(a.name || a.username || "").localeCompare(
+            String(b.name || b.username || ""),
+            undefined,
+            { sensitivity: "base" }
+          );
+          break;
+        case "user_login":
+          cmp = String(a.username || "").localeCompare(
+            String(b.username || ""),
+            undefined,
+            { sensitivity: "base" }
+          );
+          break;
+        case "user_email":
+          cmp = String(a.email || "").localeCompare(
+            String(b.email || ""),
+            undefined,
+            { sensitivity: "base" }
+          );
+          break;
+        case "role":
+          cmp = formatRole(a.role).localeCompare(
+            formatRole(b.role),
+            undefined,
+            { sensitivity: "base" }
+          );
+          break;
+        case "user_registered":
+        default: {
+          const aTs = parseLocalTimestamp(getRegistrationDate(a));
+          const bTs = parseLocalTimestamp(getRegistrationDate(b));
+          const safeA = Number.isNaN(aTs) ? 0 : aTs;
+          const safeB = Number.isNaN(bTs) ? 0 : bTs;
+          cmp = safeA - safeB;
+          break;
+        }
       }
 
-      return (
-        String(user.id).includes(query) ||
-        user.name?.toLowerCase().includes(query) ||
-        user.username?.toLowerCase().includes(query) ||
-        user.email?.toLowerCase().includes(query) ||
-        user.role?.toLowerCase().includes(query)
-      );
+      if (cmp !== 0) return cmp * dir;
+      return (Number(a.id || 0) - Number(b.id || 0)) * dir;
     });
-  }, [
-    users,
-    isD1Source,
-    role,
-    debouncedSearch,
-    queryDates.start,
-    queryDates.end,
-  ]);
+  }, [baseFilteredUsers, role, orderby, order]);
 
-  /* -------------------------------------------------------------------------- */
-  /*                                 Pagination                                 */
-  /* -------------------------------------------------------------------------- */
+  const totalRecords = sortedUsers.length;
+  const totalPages = Math.max(1, Math.ceil(totalRecords / perPage));
 
-  const totalPages = Math.max(
-    1,
-    Math.ceil(total / perPage)
+  useEffect(() => {
+    setPage(1);
+  }, [role, debouncedSearch, queryDates.start, queryDates.end, perPage]);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
+
+  const pageUsers = useMemo(
+    () => sortedUsers.slice((page - 1) * perPage, page * perPage),
+    [sortedUsers, page, perPage]
   );
 
   const changePage = useCallback(
@@ -453,24 +715,15 @@ export default function AdminUserManager() {
 
   function handleSort(field: SortField) {
     if (orderby === field) {
-      setOrder((current) =>
-        current === "ASC"
-          ? "DESC"
-          : "ASC"
-      );
+      setOrder((current) => (current === "ASC" ? "DESC" : "ASC"));
     } else {
       setOrderby(field);
-      setOrder("ASC");
+      setOrder(field === "user_registered" || field === "ID" ? "DESC" : "ASC");
     }
-
     setPage(1);
   }
 
-  function SortIcon({
-    field,
-  }: {
-    field: SortField;
-  }) {
+  function SortIcon({ field }: { field: SortField }) {
     if (orderby !== field) {
       return (
         <Icon
@@ -493,15 +746,12 @@ export default function AdminUserManager() {
   }
 
   /* -------------------------------------------------------------------------- */
-  /*                                  Filters                                   */
+  /*                             Filters & Role Cards                           */
   /* -------------------------------------------------------------------------- */
 
   const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
-
-  const hasActiveFilters =
-    role !== "" ||
-    search.trim() !== "" ||
-    hasDateFilter;
+  const hasNonRoleFilters = Boolean(search.trim() !== "" || hasDateFilter);
+  const hasActiveFilters = Boolean(role !== "" || hasNonRoleFilters);
 
   function clearDateFilter() {
     setDateRange("all");
@@ -520,22 +770,69 @@ export default function AdminUserManager() {
     setPage(1);
   }
 
+  const totalBaseCount = baseFilteredUsers.length;
+  const formatShare = (count: number) => {
+    if (totalBaseCount <= 0) return "0% of total";
+    return `${Math.round((count / totalBaseCount) * 100)}% of total`;
+  };
+
+  const summaryCards = useMemo(() => {
+    const cards: Array<{
+      key: string;
+      label: string;
+      count: number;
+      subtitle: string;
+      icon: string;
+      iconBoxClass: string;
+      activeCardClass: string;
+    }> = [
+      {
+        key: "",
+        label: "All Users",
+        count: totalBaseCount,
+        subtitle: hasNonRoleFilters ? "Matching filters" : "Total users",
+        icon: "solar:users-group-rounded-bold-duotone",
+        iconBoxClass: "bg-primary/10 text-primary dark:bg-primary/20",
+        activeCardClass:
+          "border-primary bg-primary/[0.04] ring-1 ring-primary/30 dark:bg-primary/10",
+      },
+    ];
+
+    for (const roleKey of availableRoleKeys) {
+      const cfg = getRoleCardConfig(roleKey);
+      const count = roleCounts[roleKey] ?? 0;
+      cards.push({
+        key: roleKey,
+        label: cfg.pluralLabel,
+        count,
+        subtitle: formatShare(count),
+        icon: cfg.icon,
+        iconBoxClass: cfg.iconBoxClass,
+        activeCardClass: cfg.activeCardClass,
+      });
+    }
+
+    return cards;
+  }, [totalBaseCount, hasNonRoleFilters, availableRoleKeys, roleCounts]);
+
+  const cardsGridColsClass =
+    summaryCards.length === 5
+      ? "grid-cols-2 sm:grid-cols-3 xl:grid-cols-5"
+      : summaryCards.length === 6
+        ? "grid-cols-2 sm:grid-cols-3 xl:grid-cols-6"
+        : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6";
+
   /* -------------------------------------------------------------------------- */
   /*                                   Render                                   */
   /* -------------------------------------------------------------------------- */
 
   return (
     <CardBox className="w-full !max-w-none">
-      {/* -------------------------------------------------------------- */}
-      {/* Header                                                         */}
-      {/* -------------------------------------------------------------- */}
-
+      {/* Header */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex items-center gap-3">
-            <h5 className="card-title">
-              Users
-            </h5>
+            <h5 className="card-title">Users</h5>
             {refreshing && (
               <span className="text-xs text-primary animate-pulse">
                 Syncing...
@@ -555,51 +852,63 @@ export default function AdminUserManager() {
         >
           <Icon
             icon="solar:refresh-line-duotone"
-            className={
-              refreshing
-                ? "animate-spin"
-                : ""
-            }
+            className={refreshing ? "animate-spin" : ""}
           />
-
           Refresh
         </Button>
       </div>
 
-      {/* -------------------------------------------------------------- */}
-      {/* Summary                                                        */}
-      {/* -------------------------------------------------------------- */}
+      {/* Role Summary Cards (Recalculated Live with Search & Date Filters) */}
+      <div className={`mt-5 grid gap-3 sm:gap-4 ${cardsGridColsClass}`}>
+        {summaryCards.map((card, index) => {
+          const isActive = role === card.key;
+          const mobileSpanClass =
+            summaryCards.length % 2 === 1 && index === 0
+              ? "col-span-2 sm:col-span-1"
+              : "";
 
-      <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="rounded-xl border border-ld p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-darklink">
-                Total Users
-              </p>
+          return (
+            <button
+              key={card.key || "all"}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => {
+                setRole((current) =>
+                  current === card.key && card.key !== "" ? "" : card.key
+                );
+                setPage(1);
+              }}
+              className={`group flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-4 text-left transition-all ${mobileSpanClass} ${
+                isActive
+                  ? card.activeCardClass
+                  : "border-ld bg-white/60 hover:border-primary/40 hover:bg-lightgray/40 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]"
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold uppercase tracking-wider text-darklink">
+                  {card.label}
+                </p>
+                <p className="mt-2 text-2xl font-bold tabular-nums text-dark dark:text-white">
+                  {loading ? "…" : card.count.toLocaleString()}
+                </p>
+                <p className="mt-1 truncate text-xs text-darklink">
+                  {loading ? "Calculating…" : card.subtitle}
+                </p>
+              </div>
 
-              <h4 className="mt-1 text-2xl font-semibold">
-                {loading && !fetchResult ? "…" : overall.toLocaleString()}
-              </h4>
-            </div>
-
-            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-lightprimary text-primary">
-              <Icon
-                icon="solar:users-group-rounded-line-duotone"
-                className="text-2xl"
-              />
-            </div>
-          </div>
-        </div>
+              <span
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${card.iconBoxClass}`}
+              >
+                <Icon icon={card.icon} className="text-xl" />
+              </span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* -------------------------------------------------------------- */}
-      {/* Filters                                                        */}
-      {/* -------------------------------------------------------------- */}
-
-      <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_180px_240px_150px]">
-        {/* Search */}
-
+      {/* Filters */}
+      <div className="mt-5 grid gap-3 lg:grid-cols-[1fr_200px_240px_150px]">
+        {/* Search by ID, username, name, email */}
         <div className="relative">
           <Icon
             icon="solar:magnifer-line-duotone"
@@ -613,17 +922,27 @@ export default function AdminUserManager() {
               setSearch(event.target.value);
               setPage(1);
             }}
-            placeholder={
-              isD1Source
-                ? "Search name, username, email or ID..."
-                : "Search current page"
-            }
-            className="w-full rounded-md border border-ld bg-transparent py-2.5 pl-10 pr-3 outline-none focus:border-primary"
+            placeholder="Search by ID, username, name or email..."
+            className="w-full rounded-md border border-ld bg-transparent py-2.5 pl-10 pr-8 outline-none focus:border-primary"
           />
+
+          {search && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                setSearch("");
+                setDebouncedSearch("");
+                setPage(1);
+              }}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-darklink hover:text-dark dark:hover:text-white"
+            >
+              <Icon icon="solar:close-circle-line-duotone" className="text-base" />
+            </button>
+          )}
         </div>
 
         {/* Role */}
-
         <select
           value={role}
           onChange={(event) => {
@@ -632,29 +951,15 @@ export default function AdminUserManager() {
           }}
           className="rounded-md border border-ld bg-transparent px-3 py-2.5 outline-none focus:border-primary"
         >
-          <option value="">
-            All roles
-          </option>
-
-          <option value="growfund_donor">
-            Donors
-          </option>
-
-          <option value="growfund_fundraiser">
-            Fundraisers
-          </option>
-
-          <option value="administrator">
-            Administrators
-          </option>
-
-          <option value="subscriber">
-            Subscribers
-          </option>
+          <option value="">All roles</option>
+          {availableRoleKeys.map((roleKey) => (
+            <option key={roleKey} value={roleKey}>
+              {formatRole(roleKey, true)}
+            </option>
+          ))}
         </select>
 
         {/* Date selector */}
-
         <DatePresetSelect
           value={dateRange}
           onChange={(nextValue) => {
@@ -676,45 +981,25 @@ export default function AdminUserManager() {
         />
 
         {/* Page size */}
-
         <select
           value={perPage}
           onChange={(event) => {
-            setPerPage(
-              Number(event.target.value)
-            );
-
+            setPerPage(Number(event.target.value));
             setPage(1);
           }}
           className="rounded-md border border-ld bg-transparent px-3 py-2.5 outline-none focus:border-primary"
         >
-          <option value={10}>
-            10 per page
-          </option>
-
-          <option value={25}>
-            25 per page
-          </option>
-
-          <option value={50}>
-            50 per page
-          </option>
-
-          <option value={100}>
-            100 per page
-          </option>
+          <option value={10}>10 per page</option>
+          <option value={25}>25 per page</option>
+          <option value={50}>50 per page</option>
+          <option value={100}>100 per page</option>
         </select>
       </div>
 
-      {/* -------------------------------------------------------------- */}
-      {/* Active filters                                                 */}
-      {/* -------------------------------------------------------------- */}
-
+      {/* Active filters */}
       {hasActiveFilters && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium">
-            Active filters:
-          </span>
+          <span className="text-sm font-medium">Active filters:</span>
 
           {role && (
             <button
@@ -750,15 +1035,8 @@ export default function AdminUserManager() {
               className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray dark:hover:bg-darkgray"
             >
               {dateRange === "custom"
-                ? `Date: ${
-                    startDate || "…"
-                  } – ${
-                    endDate || "Select end"
-                  }`
-                : `Date: ${dateRange.replaceAll(
-                    "_",
-                    " "
-                  )}`}{" "}
+                ? `Date: ${startDate || "…"} – ${endDate || "Select end"}`
+                : `Date: ${dateRange.replaceAll("_", " ")}`}{" "}
               ×
             </button>
           )}
@@ -773,10 +1051,7 @@ export default function AdminUserManager() {
         </div>
       )}
 
-      {/* -------------------------------------------------------------- */}
-      {/* Error                                                          */}
-      {/* -------------------------------------------------------------- */}
-
+      {/* Error */}
       {error && (
         <div className="mt-4 rounded-md bg-lighterror px-4 py-3 text-sm text-error">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -793,22 +1068,15 @@ export default function AdminUserManager() {
         </div>
       )}
 
-      {/* -------------------------------------------------------------- */}
-      {/* Table                                                          */}
-      {/* -------------------------------------------------------------- */}
-
+      {/* Table */}
       <div className="mt-5 overflow-x-auto">
         <Table className="admin-users-table">
           <TableHeader>
             <TableRow>
-              {/* ID */}
-
               <TableHead>
                 <button
                   type="button"
-                  onClick={() =>
-                    handleSort("ID")
-                  }
+                  onClick={() => handleSort("ID")}
                   className="flex items-center gap-1.5 hover:text-primary"
                 >
                   ID
@@ -816,33 +1084,21 @@ export default function AdminUserManager() {
                 </button>
               </TableHead>
 
-              {/* User */}
-
               <TableHead>
                 <button
                   type="button"
-                  onClick={() =>
-                    handleSort(
-                      "display_name"
-                    )
-                  }
+                  onClick={() => handleSort("display_name")}
                   className="flex items-center gap-1.5 hover:text-primary"
                 >
-                  User
+                  Name
                   <SortIcon field="display_name" />
                 </button>
               </TableHead>
 
-              {/* Username */}
-
               <TableHead>
                 <button
                   type="button"
-                  onClick={() =>
-                    handleSort(
-                      "user_login"
-                    )
-                  }
+                  onClick={() => handleSort("user_login")}
                   className="flex items-center gap-1.5 hover:text-primary"
                 >
                   Username
@@ -850,16 +1106,10 @@ export default function AdminUserManager() {
                 </button>
               </TableHead>
 
-              {/* Email */}
-
               <TableHead>
                 <button
                   type="button"
-                  onClick={() =>
-                    handleSort(
-                      "user_email"
-                    )
-                  }
+                  onClick={() => handleSort("user_email")}
                   className="flex items-center gap-1.5 hover:text-primary"
                 >
                   Email
@@ -868,19 +1118,20 @@ export default function AdminUserManager() {
               </TableHead>
 
               <TableHead>
-                Role
+                <button
+                  type="button"
+                  onClick={() => handleSort("role")}
+                  className="flex items-center gap-1.5 hover:text-primary"
+                >
+                  Role
+                  <SortIcon field="role" />
+                </button>
               </TableHead>
-
-              {/* Registered */}
 
               <TableHead>
                 <button
                   type="button"
-                  onClick={() =>
-                    handleSort(
-                      "user_registered"
-                    )
-                  }
+                  onClick={() => handleSort("user_registered")}
                   className="flex items-center gap-1.5 hover:text-primary"
                 >
                   Registered
@@ -891,166 +1142,99 @@ export default function AdminUserManager() {
           </TableHeader>
 
           <TableBody>
-            {/* Loading */}
-
             {loading && (
               <TableRow>
-                <TableCell
-                  colSpan={6}
-                  className="py-10 text-center"
-                >
+                <TableCell colSpan={6} className="py-10 text-center">
                   <div className="flex items-center justify-center gap-2 text-darklink">
                     <Icon
                       icon="solar:refresh-line-duotone"
                       className="animate-spin text-xl"
                     />
-
                     Loading users…
                   </div>
                 </TableCell>
               </TableRow>
             )}
 
-            {/* Empty */}
+            {!loading && !error && pageUsers.length === 0 && (
+              <TableRow>
+                <TableCell
+                  colSpan={6}
+                  className="py-10 text-center text-darklink"
+                >
+                  {hasActiveFilters
+                    ? "No users match the selected filters."
+                    : "No users found."}
+                </TableCell>
+              </TableRow>
+            )}
 
             {!loading &&
               !error &&
-              visibleUsers.length ===
-                0 && (
-                <TableRow>
-                  <TableCell
-                    colSpan={6}
-                    className="py-10 text-center text-darklink"
-                  >
-                    {search.trim() && !isD1Source
-                      ? "No users on this page match your search."
-                      : hasActiveFilters
-                        ? "No users match the selected filters."
-                        : "No users found."}
+              pageUsers.map((user: GrowfundUser) => (
+                <TableRow key={user.id}>
+                  <TableCell className="tabular-nums text-darklink">
+                    #{user.id}
                   </TableCell>
-                </TableRow>
-              )}
 
-            {/* Rows */}
+                  <TableCell>
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-lightprimary text-xs font-semibold text-primary">
+                        {getInitials(user.name, user.username)}
+                      </div>
 
-            {!loading &&
-              !error &&
-              visibleUsers.map(
-                (user: GrowfundUser) => (
-                  <TableRow
-                    key={user.id}
-                  >
-                    {/* ID */}
-
-                    <TableCell className="text-darklink">
-                      #{user.id}
-                    </TableCell>
-
-                    {/* User */}
-
-                    <TableCell>
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-lightprimary text-xs font-semibold text-primary">
-                          {getInitials(
-                            user.name,
-                            user.username
-                          )}
+                      <div className="min-w-0">
+                        <div className="font-medium">
+                          {user.name?.trim() || "Unnamed user"}
                         </div>
-
-                        <div className="min-w-0">
-                          <div className="font-medium">
-                            {user.name ||
-                              "Unnamed user"}
-                          </div>
-
-                          <div className="text-xs text-darklink">
-                            User #{user.id}
-                          </div>
+                        <div className="text-xs text-darklink">
+                          User #{user.id}
                         </div>
                       </div>
-                    </TableCell>
+                    </div>
+                  </TableCell>
 
-                    {/* Username */}
+                  <TableCell>{user.username || "—"}</TableCell>
 
-                    <TableCell>
-                      {user.username ||
-                        "—"}
-                    </TableCell>
-
-                    {/* Email */}
-
-                    <TableCell>
-                      {user.email ? (
-                        <a
-                          href={`mailto:${user.email}`}
-                          className="hover:text-primary hover:underline"
-                        >
-                          {user.email}
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-
-                    {/* Role */}
-
-                    <TableCell>
-                      <Badge
-                        variant={
-                          roleVariant(
-                            user.role
-                          ) as any
-                        }
+                  <TableCell>
+                    {user.email ? (
+                      <a
+                        href={`mailto:${user.email}`}
+                        className="hover:text-primary hover:underline"
                       >
-                        {formatRole(
-                          user.role
-                        )}
-                      </Badge>
-                    </TableCell>
+                        {user.email}
+                      </a>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
 
-                    {/* Registered */}
+                  <TableCell>
+                    <Badge variant={roleVariant(user.role) as any}>
+                      {formatRole(user.role)}
+                    </Badge>
+                  </TableCell>
 
-                    <TableCell className="whitespace-nowrap">
-                      {formatUserDate(
-                        getRegistrationDate(
-                          user
-                        )
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )
-              )}
+                  <TableCell className="whitespace-nowrap tabular-nums">
+                    {formatUserDate(getRegistrationDate(user))}
+                  </TableCell>
+                </TableRow>
+              ))}
           </TableBody>
         </Table>
       </div>
 
-      {/* -------------------------------------------------------------- */}
-      {/* Pagination                                                     */}
-      {/* -------------------------------------------------------------- */}
-
-      {!loading &&
-        !error &&
-        total > 0 && (
-          <ListPagination
-            page={page}
-            totalPages={totalPages}
-            totalRecords={total}
-            pageSize={perPage}
-            recordLabel="users"
-            onPageChange={changePage}
-          />
-        )}
-
-      {/* Search clarification */}
-
-      {!loading &&
-        users.length > 0 && (
-          <p className="mt-3 text-xs text-darklink">
-            {isD1Source
-              ? "Search, role, and date filters apply across the full user list."
-              : "Search filters the users currently loaded on this page. Role and date filters are applied to the full user list."}
-          </p>
-        )}
+      {/* Pagination */}
+      {!loading && !error && totalRecords > 0 && (
+        <ListPagination
+          page={page}
+          totalPages={totalPages}
+          totalRecords={totalRecords}
+          pageSize={perPage}
+          recordLabel="users"
+          onPageChange={changePage}
+        />
+      )}
     </CardBox>
   );
 }
