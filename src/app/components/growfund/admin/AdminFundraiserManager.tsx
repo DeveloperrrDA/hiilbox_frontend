@@ -83,6 +83,26 @@ function isTrashedStatus(status: string) {
   return status === "trash" || status === "trashed";
 }
 
+function statusVariant(
+  status: string
+): "lightSuccess" | "lightError" | "lightWarning" | "lightPrimary" {
+  if (status === "approved" || status === "active") {
+    return "lightSuccess";
+  }
+
+  if (
+    ["declined", "rejected", "denied", "trash", "trashed"].includes(status)
+  ) {
+    return "lightError";
+  }
+
+  if (["pending", "review", "submitted", "inactive"].includes(status)) {
+    return "lightWarning";
+  }
+
+  return "lightPrimary";
+}
+
 function declineReasonOf(r: any) {
   const sources = [
     r,
@@ -175,6 +195,34 @@ function deepValue(input: any, keys: string[]): any {
   return undefined;
 }
 
+function decisionDate(row: any, status: string, declineReason?: any) {
+  if (status === "approved" || status === "active") {
+    return deepValue(row, [
+      "approved_at",
+      "approval_date",
+      "reviewed_at",
+      "status_updated_at",
+      "updated_at",
+    ]);
+  }
+
+  if (["declined", "rejected", "denied"].includes(status)) {
+    return (
+      declineReason?.created_at ||
+      deepValue(row, [
+        "declined_at",
+        "rejected_at",
+        "decline_date",
+        "reviewed_at",
+        "status_updated_at",
+        "updated_at",
+      ])
+    );
+  }
+
+  return undefined;
+}
+
 function createdCampaigns(r: any) {
   const value =
     r?.total_campaign_created ??
@@ -240,6 +288,15 @@ function parseLocalTimestamp(raw: unknown): number {
   const normalized =
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
   return new Date(normalized).getTime();
+}
+
+function fmtDateTime(value: any) {
+  if (!value) return "";
+  const ts = parseLocalTimestamp(value);
+  if (Number.isNaN(ts)) {
+    return String(value);
+  }
+  return new Date(ts).toLocaleString();
 }
 
 function normalizeIdSearch(raw: string): string {
@@ -540,7 +597,7 @@ export default function AdminFundraiserManager() {
     }
   );
 
-  // WordPress-only multi-status fallback (runs ONLY if D1 was bypassed AND a specific non-all/non-trash status is chosen)
+  // WordPress-only multi-status fallback
   const needsWpStatusFanout = Boolean(
     nonTrashDataset &&
       !nonTrashDataset.isD1 &&
@@ -1399,8 +1456,19 @@ export default function AdminFundraiserManager() {
                   "submitted",
                   "inactive",
                 ].includes(st);
+                const isApprovedStatus = st === "approved" || st === "active";
+                const isDeclinedStatus = [
+                  "declined",
+                  "rejected",
+                  "denied",
+                ].includes(st);
 
                 const declineReason = declineReasonOf(r);
+                const statusDate = decisionDate(r, st, declineReason);
+                const showDecisionInfo =
+                  (isApprovedStatus && Boolean(statusDate)) ||
+                  (isDeclinedStatus &&
+                    Boolean(statusDate || declineReason));
 
                 return (
                   <TableRow key={id}>
@@ -1429,62 +1497,77 @@ export default function AdminFundraiserManager() {
 
                     <TableCell>
                       {pending ? (
-                        <div className="flex items-center gap-2">
-                          <Badge variant="lightWarning">{st}</Badge>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={statusVariant(st)}>{st}</Badge>
 
                           <Button
+                            type="button"
                             size="sm"
                             variant="outline"
                             className="text-success"
                             disabled={busy === id}
                             onClick={() => approve(r)}
-                            title="Approve"
+                            title="Approve fundraiser"
                           >
                             <Icon icon="solar:check-circle-bold" />
+                            Approve
                           </Button>
 
                           <Button
+                            type="button"
                             size="sm"
                             variant="outline"
                             className="text-error"
                             disabled={busy === id}
                             onClick={() => decline(r)}
-                            title="Decline"
+                            title="Reject fundraiser"
                           >
                             <Icon icon="solar:close-circle-bold" />
+                            Reject
                           </Button>
                         </div>
-                      ) : st === "declined" ? (
+                      ) : (
                         <div className="flex items-center gap-2">
-                          <Badge variant="lightError">Declined</Badge>
+                          <Badge variant={statusVariant(st)}>
+                            {st === "declined" ? "Declined" : st}
+                          </Badge>
 
-                          {declineReason && (
+                          {showDecisionInfo && (
                             <button
                               type="button"
-                              onClick={() => setDeclineDetailsFundraiser(r)}
-                              className="inline-flex items-center"
-                              title="View decline reason"
-                              aria-label="View decline reason"
+                              onClick={
+                                declineReason
+                                  ? () => setDeclineDetailsFundraiser(r)
+                                  : undefined
+                              }
+                              title={
+                                statusDate
+                                  ? `${
+                                      isApprovedStatus ? "Approved" : "Declined"
+                                    }: ${fmtDateTime(statusDate)}${
+                                      declineReason
+                                        ? " — Click to view reason"
+                                        : ""
+                                    }`
+                                  : "View decline reason"
+                              }
+                              aria-label={
+                                statusDate
+                                  ? `${
+                                      isApprovedStatus ? "Approved" : "Declined"
+                                    } on ${fmtDateTime(statusDate)}`
+                                  : "View decline reason"
+                              }
+                              className={`flex h-5 w-5 items-center justify-center rounded-full border border-ld text-xs font-semibold text-darklink hover:bg-lightgray ${
+                                declineReason
+                                  ? "cursor-pointer"
+                                  : "cursor-default"
+                              }`}
                             >
-                              <Icon
-                                icon="solar:info-circle-line-duotone"
-                                className="text-lg"
-                              />
+                              i
                             </button>
                           )}
                         </div>
-                      ) : (
-                        <Badge
-                          variant={
-                            st === "approved" || st === "active"
-                              ? "lightSuccess"
-                              : isTrashedStatus(st)
-                                ? "lightError"
-                                : "lightPrimary"
-                          }
-                        >
-                          {st}
-                        </Badge>
                       )}
                     </TableCell>
 
@@ -1516,7 +1599,7 @@ export default function AdminFundraiserManager() {
 
                               <DropdownMenuItem onClick={() => decline(r)}>
                                 <Icon icon="solar:close-circle-line-duotone" />
-                                Decline
+                                Reject
                               </DropdownMenuItem>
                             </>
                           )}
@@ -1719,7 +1802,7 @@ export default function AdminFundraiserManager() {
         </DialogContent>
       </Dialog>
 
-      {/* Decline confirmation dialog */}
+      {/* Reject / Decline confirmation dialog */}
       <Dialog
         open={Boolean(rejectFundraiser)}
         onOpenChange={(isOpen) => {
@@ -1772,12 +1855,12 @@ export default function AdminFundraiserManager() {
 
             <DialogHeader className="text-left">
               <DialogTitle className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
-                Decline fundraiser?
+                Reject fundraiser?
               </DialogTitle>
             </DialogHeader>
 
             <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
-              You are about to decline{" "}
+              You are about to reject{" "}
               <span className="font-semibold text-neutral-900 dark:text-white">
                 {rejectFundraiser
                   ? nameOf(rejectFundraiser) || "this fundraiser"
@@ -1789,7 +1872,7 @@ export default function AdminFundraiserManager() {
             <div className="mt-6">
               <label className="block">
                 <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300">
-                  Reason for declining <span className="text-error">*</span>
+                  Reason for rejecting <span className="text-error">*</span>
                 </span>
 
                 <textarea
@@ -1829,7 +1912,7 @@ export default function AdminFundraiserManager() {
                 className="mt-0.5 shrink-0 text-xl text-error"
               />
               <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-                Once declined, this fundraiser will not be live and will not be
+                Once rejected, this fundraiser will not be live and will not be
                 able to participate in fundraising campaigns.
               </p>
             </div>
@@ -1889,7 +1972,7 @@ export default function AdminFundraiserManager() {
                   }
                   className="mr-2 text-lg"
                 />
-                {rejecting ? "Declining..." : "Decline Fundraiser"}
+                {rejecting ? "Rejecting..." : "Reject Fundraiser"}
               </Button>
             </div>
           </div>
@@ -1908,7 +1991,7 @@ export default function AdminFundraiserManager() {
         <DialogContent className="max-w-[820px] gap-0 overflow-hidden p-0">
           <DialogHeader className="border-b border-ld px-6 py-5">
             <DialogTitle className="text-xl font-medium">
-              Declined fundraiser
+              Rejected fundraiser
             </DialogTitle>
           </DialogHeader>
 
@@ -1925,7 +2008,7 @@ export default function AdminFundraiserManager() {
             {declineDetailsFundraiser &&
               declineReasonOf(declineDetailsFundraiser)?.created_at && (
                 <p className="mt-3 text-sm text-darklink">
-                  Declined on{" "}
+                  Rejected on{" "}
                   {String(declineReasonOf(declineDetailsFundraiser)?.created_at)}
                 </p>
               )}
