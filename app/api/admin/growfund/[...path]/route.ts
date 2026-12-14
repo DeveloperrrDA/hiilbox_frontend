@@ -417,11 +417,16 @@ async function getEdgeEnv(): Promise<{ db: any; kv: KVNamespace | null }> {
   }
 }
 
+function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  ) as ArrayBuffer;
+}
+
 function decodeBase64ToUint8Array(base64: string): Uint8Array {
-  const cleaned = base64.replace(/\s+/g, "");
-  if (typeof Buffer !== "undefined") {
-    return new Uint8Array(Buffer.from(cleaned, "base64"));
-  }
+  const strippedPrefix = base64.replace(/^data:[^,]+,/, "");
+  const cleaned = strippedPrefix.replace(/\s+/g, "");
   const binaryString = atob(cleaned);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i += 1) {
@@ -436,7 +441,7 @@ function buildWithdrawalMultipartBody(params: {
   fileBytes: Uint8Array;
   fileName: string;
   mimeType: string;
-}): { body: Uint8Array; contentType: string } {
+}): { body: ArrayBuffer; contentType: string } {
   const boundary =
     "----HiilBoxBoundary" +
     Date.now().toString(36) +
@@ -466,7 +471,7 @@ function buildWithdrawalMultipartBody(params: {
   combined.set(epilogue, preamble.byteLength + params.fileBytes.byteLength);
 
   return {
-    body: combined,
+    body: toExactArrayBuffer(combined),
     contentType: `multipart/form-data; boundary=${boundary}`,
   };
 }
@@ -2973,13 +2978,14 @@ async function proxy(
 
   if (method !== "GET") {
     if (isMultipartOrBinary) {
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      if (bytes.byteLength > 0) {
-        body = bytes as unknown as BodyInit;
+      const rawBuffer = await req.arrayBuffer();
+      if (rawBuffer.byteLength > 0) {
+        body = rawBuffer;
         headers["Content-Type"] = incomingContentType;
         sendViaDirectBinaryFetch = true;
 
         if (backendPath === "fundraiser/withdrawal/request/update-status") {
+          const bytes = new Uint8Array(rawBuffer);
           const headText = new TextDecoder().decode(
             bytes.subarray(0, Math.min(bytes.byteLength, 2048))
           );
@@ -3007,7 +3013,8 @@ async function proxy(
         if (backendPath === "fundraiser/withdrawal/request/update-status") {
           try {
             const parsed = JSON.parse(textBody);
-            const reqId = Number(parsed?.withdrawal_request_id || 0) || undefined;
+            const reqId =
+              Number(parsed?.withdrawal_request_id || 0) || undefined;
             const act =
               typeof parsed?.action === "string" ? parsed.action : undefined;
             const base64File =
@@ -3039,12 +3046,11 @@ async function proxy(
                     : "image/png",
               });
 
-              body = multipart.body as unknown as BodyInit;
+              body = multipart.body;
               headers["Content-Type"] = multipart.contentType;
               sendViaDirectBinaryFetch = true;
               convertedToMultipart = true;
             } else if (reqId && act === "approve") {
-              // Strip any extra keys so WP receives clean JSON without 'note'
               body = JSON.stringify({
                 withdrawal_request_id: reqId,
                 action: "approve",
@@ -3078,7 +3084,6 @@ async function proxy(
       method,
       headers,
       body,
-      cache: "no-store",
     });
     const rawText = await directRes.text();
     let parsedData: any = null;
@@ -3096,7 +3101,6 @@ async function proxy(
   try {
     let { response, data }: { response: any; data: any } = await sendUpstream();
 
-    // If WordPress rejected the cached system token early, force-refresh once and retry
     if (
       needsSystemToken &&
       apiKey &&
@@ -3114,7 +3118,7 @@ async function proxy(
       }
     }
 
-    // Write-through status & has_attachment update to D1 so the Withdrawals table updates immediately
+    // Write-through status & attachment flag to D1 so the Withdrawals table updates immediately
     if (
       db &&
       response.ok &&
@@ -3139,10 +3143,21 @@ async function proxy(
               .bind(nextD1Status, withdrawalMutationMeta.id)
               .run();
           } catch {
-            await db
-              .prepare(`UPDATE withdrawal_requests SET status = ? WHERE id = ?`)
-              .bind(nextD1Status, withdrawalMutationMeta.id)
-              .run();
+            try {
+              await db
+                .prepare(
+                  `UPDATE withdrawal_requests SET status = ?, attachment = COALESCE(NULLIF(attachment, ''), 'attached') WHERE id = ?`
+                )
+                .bind(nextD1Status, withdrawalMutationMeta.id)
+                .run();
+            } catch {
+              await db
+                .prepare(
+                  `UPDATE withdrawal_requests SET status = ? WHERE id = ?`
+                )
+                .bind(nextD1Status, withdrawalMutationMeta.id)
+                .run();
+            }
           }
         } else {
           await db
