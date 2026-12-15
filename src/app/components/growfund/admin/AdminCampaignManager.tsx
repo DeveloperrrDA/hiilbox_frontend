@@ -14,7 +14,6 @@ import CardBox from "@/app/components/shared/CardBox";
 import ColumnVisibilityControl from "@/app/components/growfund/shared/ColumnVisibilityControl";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { savedDashboardUser } from "@/lib/dashboard/roles";
 import ListPagination from "@/app/components/growfund/shared/ListPagination";
 import {
   Dialog,
@@ -49,9 +48,38 @@ import {
   rowsFrom,
 } from "./adminApi";
 import DatePresetSelect from "@/app/components/growfund/shared/DatePresetSelect";
-import { isDateInRange, type DateRangeKey } from "@/lib/dashboard/dateRanges";
+import {
+  formatDateParam,
+  getDateRange,
+  type DateRangeKey,
+} from "@/lib/dashboard/dateRanges";
 
 const USD_PREFIX = String.fromCharCode(36) + " ";
+
+export const PRIMARY_CAMPAIGN_STATUSES = {
+  PUBLISHED: "published",
+  DRAFT: "draft",
+  PENDING: "pending",
+  FUNDED: "funded",
+  DECLINED: "declined",
+  TRASHED: "trashed",
+  COMPLETED: "completed",
+  CANCELLED: "cancelled",
+} as const;
+
+export const SECONDARY_CAMPAIGN_STATUSES = {
+  END: "end",
+  HIDE: "hide",
+  VISIBLE: "visible",
+  PAUSE: "pause",
+  RESUME: "resume",
+} as const;
+
+type PrimaryStatusKey =
+  (typeof PRIMARY_CAMPAIGN_STATUSES)[keyof typeof PRIMARY_CAMPAIGN_STATUSES];
+type SecondaryStatusKey =
+  (typeof SECONDARY_CAMPAIGN_STATUSES)[keyof typeof SECONDARY_CAMPAIGN_STATUSES];
+type CampaignFilterStatus = "all" | PrimaryStatusKey | SecondaryStatusKey;
 
 type SortField =
   | "id"
@@ -63,25 +91,46 @@ type SortField =
   | null;
 type SortDirection = "asc" | "desc";
 
-const STATUS_SORT_ORDER: Record<string, number> = {
+interface SummaryCardItem {
+  key: CampaignFilterStatus;
+  label: string;
+  count: number;
+  subtitle: string;
+  icon: string;
+  iconBoxClass: string;
+  activeCardClass: string;
+}
+
+const STATUS_SORT_ORDER: Record<PrimaryStatusKey, number> = {
   pending: 1,
   published: 2,
-  launched: 3,
-  active: 4,
-  approved: 5,
-  funded: 6,
-  completed: 7,
-  paused: 8,
-  hidden: 9,
-  ended: 10,
-  draft: 11,
-  declined: 12,
-  cancelled: 13,
-  trashed: 14,
+  funded: 3,
+  completed: 4,
+  draft: 5,
+  declined: 6,
+  cancelled: 7,
+  trashed: 8,
+};
+
+const STATUS_FILTER_LABELS: Record<CampaignFilterStatus, string> = {
+  all: "All",
+  published: "Published",
+  pending: "Pending",
+  funded: "Funded",
+  completed: "Completed",
+  draft: "Draft",
+  declined: "Declined",
+  cancelled: "Cancelled",
+  trashed: "Trashed",
+  visible: "Visible",
+  hide: "Hidden",
+  resume: "Resumed",
+  pause: "Paused",
+  end: "Ended",
 };
 
 /* -------------------------------------------------------------------------- */
-/*                    Campaign Status Resolution & Icons                      */
+/*                    Campaign Status Resolution & Visuals                    */
 /* -------------------------------------------------------------------------- */
 
 function isTruthyFlag(value: unknown): boolean {
@@ -143,293 +192,228 @@ function goal(row: any): number {
   return 0;
 }
 
-/**
- * Effective campaign status precedence:
- * 1. `trashed` (`trash` / `trashed`)
- * 2. `pending` (`pending`, `review`, `submitted`, `awaiting_review`, `inactive`) -> Approve/Reject icon buttons take over
- * 3. `declined` / `cancelled` / `draft` -> unapproved workflow states stay intact
- * 4. Secondary flags on approved/live campaigns: `is_ended = 1` -> `ended`, `is_paused = 1` -> `paused`, `is_hidden = 1` -> `hidden`
- * 5. `completed`, `funded` (`fund_raised >= goal_amount`), `launched`, `published` / `active`
- */
-function campaignStatus(row: any): string {
-  const normalize = (value: any) => String(value ?? "").trim().toLowerCase();
-  const primaryStatus =
-    [
-      row?.status,
-      row?.campaign_status,
-      row?.post_status,
-      row?.campaign?.status,
-    ]
-      .map(normalize)
-      .find(Boolean) || "unknown";
+function primaryCampaignStatus(row: any): PrimaryStatusKey {
+  const raw = [
+    row?.status,
+    row?.campaign_status,
+    row?.post_status,
+    row?.campaign?.status,
+  ]
+    .map((v) => String(v ?? "").trim().toLowerCase())
+    .find(Boolean);
 
-  if (["trash", "trashed"].includes(primaryStatus)) {
-    return "trashed";
-  }
-
+  if (raw === "trash" || raw === "trashed") return "trashed";
   if (
     ["pending", "review", "submitted", "awaiting_review", "inactive"].includes(
-      primaryStatus
+      raw || ""
     )
   ) {
     return "pending";
   }
-
-  if (["declined", "denied", "rejected"].includes(primaryStatus)) {
-    return "declined";
-  }
-
-  if (["cancelled", "canceled"].includes(primaryStatus)) {
-    return "cancelled";
-  }
-
-  if (primaryStatus === "draft") {
-    return "draft";
-  }
-
-  const secondaryStatus = [
-    row?.secondary_status,
-    row?.campaign_secondary_status,
-    row?.campaign?.secondary_status,
-  ]
-    .map(normalize)
-    .find(Boolean);
-
+  if (["declined", "denied", "rejected"].includes(raw || "")) return "declined";
+  if (["cancelled", "canceled"].includes(raw || "")) return "cancelled";
+  if (["completed", "complete"].includes(raw || "")) return "completed";
+  if (raw === "funded") return "funded";
+  if (raw === "draft") return "draft";
   if (
-    isTruthyFlag(row?.is_ended ?? row?.campaign?.is_ended) ||
-    primaryStatus === "ended" ||
-    secondaryStatus === "ended"
-  ) {
-    return "ended";
-  }
-
-  if (
-    isTruthyFlag(row?.is_paused ?? row?.campaign?.is_paused) ||
-    ["paused", "pause"].includes(primaryStatus) ||
-    ["paused", "pause"].includes(secondaryStatus || "")
-  ) {
-    return "paused";
-  }
-
-  if (
-    isTruthyFlag(row?.is_hidden ?? row?.campaign?.is_hidden) ||
-    primaryStatus === "hidden" ||
-    secondaryStatus === "hidden"
-  ) {
-    return "hidden";
-  }
-
-  if (
-    secondaryStatus &&
-    !["", "none", "null", "default", "false", "0", "visible"].includes(
-      secondaryStatus
+    ["published", "publish", "active", "approved", "launched"].includes(
+      raw || ""
     )
   ) {
-    return secondaryStatus;
+    return "published";
   }
-
-  if (["completed", "complete"].includes(primaryStatus)) {
-    return "completed";
-  }
-
-  if (primaryStatus === "funded") {
-    return "funded";
-  }
-
-  const hasGoalFlag =
-    row?.has_goal === undefined || row?.has_goal === null
-      ? true
-      : isTruthyFlag(row?.has_goal);
-  const raisedAmount = raised(row);
-  const goalAmount = goal(row);
-  if (hasGoalFlag && goalAmount > 0 && raisedAmount >= goalAmount) {
-    return "funded";
-  }
-
-  return primaryStatus;
+  return "draft";
 }
 
-function getCampaignStatusVisual(rawStatus: unknown): {
+function isCampaignEnded(row: any): boolean {
+  const sec = String(
+    row?.secondary_status ?? row?.campaign?.secondary_status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  return (
+    isTruthyFlag(row?.is_ended ?? row?.campaign?.is_ended) ||
+    sec === "end" ||
+    sec === "ended"
+  );
+}
+
+function isCampaignPaused(row: any): boolean {
+  const sec = String(
+    row?.secondary_status ?? row?.campaign?.secondary_status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  return (
+    isTruthyFlag(row?.is_paused ?? row?.campaign?.is_paused) ||
+    sec === "pause" ||
+    sec === "paused"
+  );
+}
+
+function isCampaignHidden(row: any): boolean {
+  const sec = String(
+    row?.secondary_status ?? row?.campaign?.secondary_status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  return (
+    isTruthyFlag(row?.is_hidden ?? row?.campaign?.is_hidden) ||
+    sec === "hide" ||
+    sec === "hidden"
+  );
+}
+
+function activeSecondaryBadges(row: any): Array<{
+  key: SecondaryStatusKey;
+  label: string;
+  icon: string;
+  className: string;
+}> {
+  if (primaryCampaignStatus(row) === "trashed") return [];
+  const badges: Array<{
+    key: SecondaryStatusKey;
+    label: string;
+    icon: string;
+    className: string;
+  }> = [];
+
+  if (isCampaignEnded(row)) {
+    badges.push({
+      key: "end",
+      label: "Ended",
+      icon: "solar:flag-bold-duotone",
+      className:
+        "border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-400",
+    });
+  }
+  if (isCampaignPaused(row)) {
+    badges.push({
+      key: "pause",
+      label: "Paused",
+      icon: "solar:pause-circle-bold-duotone",
+      className:
+        "border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    });
+  }
+  if (isCampaignHidden(row)) {
+    badges.push({
+      key: "hide",
+      label: "Hidden",
+      icon: "solar:eye-closed-bold-duotone",
+      className:
+        "border-purple-500/25 bg-purple-500/10 text-purple-600 dark:text-purple-400",
+    });
+  }
+
+  return badges;
+}
+
+function getPrimaryStatusVisual(status: PrimaryStatusKey): {
   label: string;
   icon: string;
   iconClassName: string;
+  pillClassName: string;
 } {
-  const normalized = String(rawStatus ?? "")
-    .trim()
-    .toLowerCase();
-
-  if (!normalized || normalized === "unknown" || normalized === "—") {
-    return {
-      label: "Unknown",
-      icon: "solar:question-circle-outline",
-      iconClassName:
-        "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
-    };
+  switch (status) {
+    case "published":
+      return {
+        label: "Published",
+        icon: "solar:check-circle-outline",
+        iconClassName: "text-emerald-600 dark:text-emerald-400",
+        pillClassName:
+          "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      };
+    case "funded":
+      return {
+        label: "Funded",
+        icon: "solar:confetti-outline",
+        iconClassName: "text-sky-600 dark:text-sky-400",
+        pillClassName: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
+      };
+    case "completed":
+      return {
+        label: "Completed",
+        icon: "solar:flag-2-outline",
+        iconClassName: "text-emerald-600 dark:text-emerald-400",
+        pillClassName:
+          "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      };
+    case "pending":
+      return {
+        label: "Pending",
+        icon: "solar:clock-circle-outline",
+        iconClassName: "text-amber-600 dark:text-amber-400",
+        pillClassName: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+      };
+    case "draft":
+      return {
+        label: "Draft",
+        icon: "solar:document-text-outline",
+        iconClassName: "text-slate-600 dark:text-slate-300",
+        pillClassName: "bg-slate-500/10 text-slate-700 dark:text-slate-300",
+      };
+    case "declined":
+      return {
+        label: "Declined",
+        icon: "solar:forbidden-circle-outline",
+        iconClassName: "text-error",
+        pillClassName: "bg-error/10 text-error",
+      };
+    case "cancelled":
+      return {
+        label: "Cancelled",
+        icon: "solar:close-square-outline",
+        iconClassName: "text-amber-600 dark:text-amber-400",
+        pillClassName: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+      };
+    case "trashed":
+      return {
+        label: "Trashed",
+        icon: "solar:trash-bin-trash-outline",
+        iconClassName: "text-rose-600 dark:text-rose-400",
+        pillClassName: "bg-rose-500/10 text-rose-700 dark:text-rose-400",
+      };
   }
-
-  const prettyLabel = normalized
-    .replace(/[-_]+/g, " ")
-    .replace(/\b\w/g, (ch) => ch.toUpperCase());
-
-  if (["published", "active", "approved"].includes(normalized)) {
-    return {
-      label: prettyLabel,
-      icon: "solar:check-circle-outline",
-      iconClassName:
-        "text-[#16a34a] dark:text-[#4ade80] [.dark_&]:text-[#4ade80]",
-    };
-  }
-
-  if (normalized === "funded") {
-    return {
-      label: "Funded",
-      icon: "solar:confetti-outline",
-      iconClassName:
-        "text-[#16a34a] dark:text-[#4ade80] [.dark_&]:text-[#4ade80]",
-    };
-  }
-
-  if (normalized === "ended") {
-    return {
-      label: "Ended",
-      icon: "solar:close-circle-outline",
-      iconClassName:
-        "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
-    };
-  }
-
-  if (normalized === "launched") {
-    return {
-      label: "Launched",
-      icon: "solar:rocket-outline",
-      iconClassName:
-        "text-[#2563eb] dark:text-[#60a5fa] [.dark_&]:text-[#60a5fa]",
-    };
-  }
-
-  if (normalized === "completed" || normalized === "complete") {
-    return {
-      label: "Completed",
-      icon: "solar:flag-2-outline",
-      iconClassName:
-        "text-[#0d9488] dark:text-[#2dd4bf] [.dark_&]:text-[#2dd4bf]",
-    };
-  }
-
-  if (
-    [
-      "pending",
-      "review",
-      "submitted",
-      "awaiting review",
-      "awaiting_review",
-      "inactive",
-    ].includes(normalized)
-  ) {
-    return {
-      label: normalized === "inactive" ? "Pending" : prettyLabel,
-      icon: "solar:clock-circle-outline",
-      iconClassName:
-        "text-[#d97706] dark:text-[#fbbf24] [.dark_&]:text-[#fbbf24]",
-    };
-  }
-
-  if (normalized === "paused" || normalized === "pause") {
-    return {
-      label: "Paused",
-      icon: "solar:pause-circle-outline",
-      iconClassName:
-        "text-[#d97706] dark:text-[#fbbf24] [.dark_&]:text-[#fbbf24]",
-    };
-  }
-
-  if (normalized === "draft") {
-    return {
-      label: "Draft",
-      icon: "solar:document-text-outline",
-      iconClassName:
-        "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
-    };
-  }
-
-  if (normalized === "hidden") {
-    return {
-      label: "Hidden",
-      icon: "solar:eye-closed-outline",
-      iconClassName:
-        "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
-    };
-  }
-
-  if (["declined", "denied", "rejected"].includes(normalized)) {
-    return {
-      label: "Declined",
-      icon: "solar:forbidden-circle-outline",
-      iconClassName:
-        "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
-    };
-  }
-
-  if (["cancelled", "canceled"].includes(normalized)) {
-    return {
-      label: "Cancelled",
-      icon: "solar:close-square-outline",
-      iconClassName:
-        "text-[#dc2626] dark:text-[#f87171] [.dark_&]:text-[#f87171]",
-    };
-  }
-
-  if (["trash", "trashed"].includes(normalized)) {
-    return {
-      label: "Trashed",
-      icon: "solar:trash-bin-trash-outline",
-      iconClassName:
-        "text-[#e11d48] dark:text-[#fb7185] [.dark_&]:text-[#fb7185]",
-    };
-  }
-
-  return {
-    label: prettyLabel,
-    icon: "solar:info-circle-outline",
-    iconClassName:
-      "text-[#64748b] dark:text-[#94a3b8] [.dark_&]:text-[#94a3b8]",
-  };
 }
 
-function statusMatches(row: any, wanted: string): boolean {
-  const actual = campaignStatus(row);
-  if (wanted === "all") return true;
+function statusMatches(row: any, wanted: CampaignFilterStatus): boolean {
+  const primary = primaryCampaignStatus(row);
 
-  const groups: Record<string, string[]> = {
-    pending: ["pending", "review", "submitted", "awaiting_review", "inactive"],
-    launched: ["launched"],
-    published: ["published"],
-    active: ["active"],
-    funded: ["funded"],
-    paused: ["paused"],
-    hidden: ["hidden"],
-    completed: ["completed", "complete"],
-    ended: ["ended"],
-    draft: ["draft"],
-    declined: ["declined", "denied", "rejected"],
-    cancelled: ["cancelled", "canceled"],
-    trash: ["trash", "trashed"],
-  };
-  return (groups[wanted] ?? [wanted]).includes(actual);
+  if (wanted === "trashed") {
+    return primary === "trashed";
+  }
+
+  if (primary === "trashed") {
+    return false;
+  }
+
+  if (wanted === "all") {
+    return true;
+  }
+
+  switch (wanted) {
+    case "end":
+      return isCampaignEnded(row);
+    case "hide":
+      return isCampaignHidden(row);
+    case "visible":
+      return !isCampaignHidden(row);
+    case "pause":
+      return isCampaignPaused(row);
+    case "resume":
+      return !isCampaignPaused(row);
+  }
+
+  return primary === wanted;
 }
 
 /* -------------------------------------------------------------------------- */
-/*                               Row Helpers                                  */
+/*                          Row & Search Helpers                              */
 /* -------------------------------------------------------------------------- */
 
 function featured(row: any) {
-  const value = row?.is_featured ?? row?.featured;
-  if (typeof value === "string") {
-    return ["1", "true", "yes", "featured"].includes(
-      value.trim().toLowerCase()
-    );
-  }
-  return value === true || value === 1;
+  return isTruthyFlag(row?.is_featured ?? row?.featured);
 }
 
 function creator(row: any) {
@@ -447,22 +431,6 @@ function creator(row: any) {
   );
 }
 
-function campaignOwnerId(row: any) {
-  return Number(
-    row?.author?.id ??
-      row?.author?.ID ??
-      row?.author_id ??
-      row?.fundraiser?.id ??
-      row?.fundraiser?.ID ??
-      row?.fundraiser_id ??
-      row?.creator?.id ??
-      row?.creator?.ID ??
-      row?.creator_id ??
-      row?.user_id ??
-      0
-  );
-}
-
 function createdDate(row: any) {
   return (
     row?.date_created ??
@@ -474,24 +442,52 @@ function createdDate(row: any) {
     row?.campaign_date ??
     row?.campaign?.date_created ??
     row?.campaign?.created_at ??
-    row?.campaign?.created_date ??
-    row?.campaign?.post_date ??
-    row?.campaign?.date ??
-    row?.campaign?.created ??
     row?.start_date ??
     row?.campaign?.start_date ??
     ""
   );
 }
 
-function createdTimestamp(row: any): number {
-  const raw = createdDate(row);
-  if (!raw) return 0;
+function parseTimestamp(raw: unknown): number {
+  if (!raw) return Number.NaN;
   const str = String(raw).trim();
+  if (!str) return Number.NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return new Date(`${str}T00:00:00`).getTime();
+  }
   const normalized =
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
-  const ts = new Date(normalized).getTime();
+  return new Date(normalized).getTime();
+}
+
+function createdTimestamp(row: any): number {
+  const ts = parseTimestamp(createdDate(row));
   return Number.isNaN(ts) ? 0 : ts;
+}
+
+function matchesCampaignSearch(row: any, rawQuery: string): boolean {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+
+  const normalizedQuery = trimmed.replace(/\s+/g, " ");
+  const cleanIdQuery = normalizedQuery.startsWith("#")
+    ? normalizedQuery.slice(1).trim()
+    : normalizedQuery;
+
+  const idStr = String(idOf(row) || "").trim();
+  const title = String(row?.title ?? row?.campaign_name ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+
+  if (normalizedQuery.startsWith("#") && /^\d+$/.test(cleanIdQuery)) {
+    return idStr.includes(cleanIdQuery);
+  }
+
+  return (
+    (Boolean(cleanIdQuery) && idStr.includes(cleanIdQuery)) ||
+    title.includes(normalizedQuery)
+  );
 }
 
 function stripTrailingHyphens(input: string): string {
@@ -506,9 +502,9 @@ function totalFromResponse(data: any, fallback: number) {
   const candidates = [
     data?.data?.total,
     data?.total,
-    data?.data?.pagination?.total,
-    data?.pagination?.total,
     data?.paginated?.total,
+    data?.pagination?.total,
+    data?.data?.pagination?.total,
     data?.meta?.total,
   ];
   for (const value of candidates) {
@@ -529,7 +525,13 @@ function getSafeImage(row: any): string {
     if (Array.isArray(imgs) && imgs.length > 0) {
       const first = imgs[0];
       if (typeof first === "string") return first;
-      return first?.sizes?.thumbnail?.url || first?.url || first?.src || "";
+      return (
+        first?.sizes?.thumbnail?.url ||
+        first?.sizes?.woocommerce_gallery_thumbnail?.url ||
+        first?.url ||
+        first?.src ||
+        ""
+      );
     }
 
     if (imgs && typeof imgs === "object") {
@@ -539,8 +541,8 @@ function getSafeImage(row: any): string {
     if (typeof imgs === "string" && imgs.startsWith("http")) {
       return imgs;
     }
-  } catch (error) {
-    console.error("Failed to parse campaign images:", error);
+  } catch {
+    // Ignore malformed image JSON
   }
 
   return "";
@@ -554,8 +556,8 @@ function hasServerPaidCount(row: any): boolean {
 }
 
 function isD1CampaignResponse(response: any, batch: any[]): boolean {
-  if (batch.length > 0) {
-    return hasServerPaidCount(batch[0]);
+  if (batch.length > 0 && hasServerPaidCount(batch[0])) {
+    return true;
   }
   return Boolean(
     response &&
@@ -577,23 +579,22 @@ function dedupeCampaignRows(list: any[], prefix = "row"): any[] {
 }
 
 async function fetchAllCampaignPages(
-  campaignStatusParam: string,
-  searchQuery: string
+  campaignStatusParam: string
 ): Promise<{ rows: any[]; isD1: boolean }> {
   const allRows: any[] = [];
   let currentPage = 1;
   let expectedTotal: number | null = null;
   let detectedD1 = false;
+  const perPage = 100;
 
   while (true) {
     const qs = new URLSearchParams({
       page: String(currentPage),
-      per_page: "200",
+      per_page: String(perPage),
       status: campaignStatusParam,
     });
-    if (searchQuery) qs.set("search", searchQuery);
 
-    const response = await adminApi("campaigns?" + qs.toString());
+    const response: any = await adminApi("campaigns?" + qs.toString());
     const batch = rowsFrom(response);
 
     if (currentPage === 1) {
@@ -605,49 +606,59 @@ async function fetchAllCampaignPages(
 
     allRows.push(...batch);
 
+    const explicitHasMore =
+      response?.has_more ??
+      response?.paginated?.has_more ??
+      response?.pagination?.has_more;
+
     if (
       batch.length === 0 ||
+      explicitHasMore === false ||
       (expectedTotal !== null &&
         expectedTotal > 0 &&
         allRows.length >= expectedTotal) ||
-      batch.length < 200
+      (explicitHasMore !== true && batch.length < perPage)
     ) {
       break;
     }
 
     currentPage += 1;
-    if (currentPage > 500) break;
+    if (currentPage > 200) break;
   }
 
-  return { rows: allRows, isD1: detectedD1 };
+  return {
+    rows: dedupeCampaignRows(allRows, campaignStatusParam),
+    isD1: detectedD1,
+  };
 }
+
+/* -------------------------------------------------------------------------- */
+/*                           AdminCampaignManager                             */
+/* -------------------------------------------------------------------------- */
 
 export default function AdminCampaignManager() {
   const router = useRouter();
-  const adminUser = savedDashboardUser();
-  const adminUserId = Number(
-    adminUser?.id ?? adminUser?.ID ?? adminUser?.user_id ?? 0
-  );
-
-  const adminCanSeeCampaign = useCallback(
-    (row: any) => {
-      if (!statusMatches(row, "draft")) return true;
-      const ownerId = campaignOwnerId(row);
-      return ownerId > 0 && ownerId === adminUserId;
-    },
-    [adminUserId]
-  );
 
   const [busy, setBusy] = useState<number | null>(null);
   const [approvingId, setApprovingId] = useState<number | null>(null);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
-  const [status, setStatus] = useState("all");
+
+  const [status, setStatus] = useState<CampaignFilterStatus>("all");
+  const [showMoreCards, setShowMoreCards] = useState(false);
+
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+
   const [dateRange, setDateRange] = useState<DateRangeKey>("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const lastCommittedDatesRef = useRef<{ start: string; end: string }>({
+    start: "",
+    end: "",
+  });
+
   const [sortField, setSortField] = useState<SortField>(null);
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [selected, setSelected] = useState<number[]>([]);
@@ -668,14 +679,12 @@ export default function AdminCampaignManager() {
   const [commentText, setCommentText] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
 
-  // Fallback paid donation counts (used only when D1 is bypassed and WP fallback answers)
   const [paidCounts, setPaidCounts] = useState<Record<number, number>>({});
   const fetchedPaidIdsRef = useRef<Set<number>>(new Set());
 
   const [trashCampaign, setTrashCampaign] = useState<any | null>(null);
   const [trashingCampaign, setTrashingCampaign] = useState(false);
 
-  // Reject reason popup state
   const [rejectCampaign, setRejectCampaign] = useState<any | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [rejectError, setRejectError] = useState("");
@@ -685,6 +694,190 @@ export default function AdminCampaignManager() {
   const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [bulkTrashOpen, setBulkTrashOpen] = useState(false);
   const [bulkTrashing, setBulkTrashing] = useState(false);
+
+  useEffect(() => {
+    function handleOutsideClick(event: MouseEvent) {
+      if (
+        searchBoxRef.current &&
+        !searchBoxRef.current.contains(event.target as Node)
+      ) {
+        setSearchDropdownOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, []);
+
+  const queryDates = useMemo(() => {
+    if (dateRange === "all") {
+      const next = { start: "", end: "" };
+      lastCommittedDatesRef.current = next;
+      return next;
+    }
+
+    if (dateRange === "custom") {
+      if (startDate && endDate) {
+        const next =
+          startDate <= endDate
+            ? { start: startDate, end: endDate }
+            : { start: endDate, end: startDate };
+        lastCommittedDatesRef.current = next;
+        return next;
+      }
+      return lastCommittedDatesRef.current;
+    }
+
+    const range = getDateRange(dateRange);
+    const next = {
+      start: range.start ? formatDateParam(range.start) : "",
+      end: range.end ? formatDateParam(range.end) : "",
+    };
+    lastCommittedDatesRef.current = next;
+    return next;
+  }, [dateRange, startDate, endDate]);
+
+  const {
+    data: directoryData,
+    error: swrError,
+    isLoading,
+    isValidating,
+    mutate: mutateDirectory,
+  } = useSWR(
+    "admin_campaigns_full_directory",
+    async () => {
+      const [primaryAll, primaryTrashed] = await Promise.all([
+        fetchAllCampaignPages("all"),
+        fetchAllCampaignPages("trashed").catch(() => ({
+          rows: [] as any[],
+          isD1: false,
+        })),
+      ]);
+
+      let nonTrashRows = primaryAll.rows;
+      let trashRows = primaryTrashed.rows;
+
+      if (!primaryAll.isD1) {
+        const extraStatuses = [
+          "pending",
+          "funded",
+          "completed",
+          "declined",
+          "cancelled",
+          "draft",
+          "trash",
+        ];
+        const extraResults = await Promise.allSettled(
+          extraStatuses.map((st) => fetchAllCampaignPages(st))
+        );
+        const extraCombined: any[] = [];
+        for (const res of extraResults) {
+          if (res.status === "fulfilled") {
+            extraCombined.push(...res.value.rows);
+          }
+        }
+        const mergedAll = dedupeCampaignRows([
+          ...nonTrashRows,
+          ...trashRows,
+          ...extraCombined,
+        ]);
+        nonTrashRows = mergedAll.filter(
+          (r) => primaryCampaignStatus(r) !== "trashed"
+        );
+        trashRows = mergedAll.filter(
+          (r) => primaryCampaignStatus(r) === "trashed"
+        );
+      } else {
+        nonTrashRows = dedupeCampaignRows(nonTrashRows, "active").filter(
+          (r) => primaryCampaignStatus(r) !== "trashed"
+        );
+        trashRows = dedupeCampaignRows(trashRows, "trashed").filter(
+          (r) => primaryCampaignStatus(r) === "trashed"
+        );
+      }
+
+      return {
+        nonTrashRows,
+        trashRows,
+        isD1: primaryAll.isD1,
+      };
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 30000,
+      keepPreviousData: true,
+    }
+  );
+
+  const nonTrashRows = directoryData?.nonTrashRows ?? [];
+  const trashRows = directoryData?.trashRows ?? [];
+  const allDirectoryRows = useMemo(
+    () => dedupeCampaignRows([...nonTrashRows, ...trashRows]),
+    [nonTrashRows, trashRows]
+  );
+
+  const loading = isLoading && !directoryData;
+  const displayError =
+    actionError ||
+    (swrError instanceof Error
+      ? swrError.message
+      : swrError
+        ? "Unable to load campaigns."
+        : "");
+
+  const refreshCampaigns = useCallback(async () => {
+    fetchedPaidIdsRef.current.clear();
+    setPaidCounts({});
+    await mutateDirectory();
+  }, [mutateDirectory]);
+
+  const applyLocalStatusChange = useCallback(
+    async (
+      targetId: number,
+      nextStatus: PrimaryStatusKey,
+      reasonText?: string
+    ) => {
+      await mutateDirectory(
+        (
+          current:
+            | { nonTrashRows: any[]; trashRows: any[]; isD1: boolean }
+            | undefined
+        ) => {
+          if (!current) return current;
+          const combined = dedupeCampaignRows([
+            ...current.nonTrashRows,
+            ...current.trashRows,
+          ]).map((item: any) =>
+            idOf(item) === targetId
+              ? {
+                  ...item,
+                  status: nextStatus,
+                  campaign_status: nextStatus,
+                  post_status: nextStatus,
+                  ...(reasonText !== undefined
+                    ? {
+                        last_decline_reason: reasonText,
+                        decline_reason: reasonText,
+                      }
+                    : {}),
+                }
+              : item
+          );
+
+          return {
+            ...current,
+            nonTrashRows: combined.filter(
+              (r) => primaryCampaignStatus(r) !== "trashed"
+            ),
+            trashRows: combined.filter(
+              (r) => primaryCampaignStatus(r) === "trashed"
+            ),
+          };
+        },
+        { revalidate: true }
+      );
+    },
+    [mutateDirectory]
+  );
 
   function toggleSort(field: Exclude<SortField, null>) {
     if (sortField !== field) {
@@ -706,189 +899,245 @@ export default function AdminCampaignManager() {
       : "solar:alt-arrow-down-bold";
   }
 
-  useEffect(() => {
+  /* -------------------------------------------------------------------------- */
+  /*               Date, Search & Summary Card Aggregations                     */
+  /* -------------------------------------------------------------------------- */
+
+  const matchesDateBounds = useCallback(
+    (row: any): boolean => {
+      if (!queryDates.start && !queryDates.end) return true;
+      const ts = parseTimestamp(createdDate(row));
+      if (Number.isNaN(ts)) return false;
+      if (queryDates.start) {
+        const startMs = new Date(`${queryDates.start}T00:00:00`).getTime();
+        if (ts < startMs) return false;
+      }
+      if (queryDates.end) {
+        const endMs = new Date(`${queryDates.end}T23:59:59.999`).getTime();
+        if (ts > endMs) return false;
+      }
+      return true;
+    },
+    [queryDates.start, queryDates.end]
+  );
+
+  const searchDropdownCandidates = useMemo(() => {
+    const sourcePool =
+      status === "trashed"
+        ? trashRows
+        : allDirectoryRows.filter((r) => statusMatches(r, status));
+
+    const dateFiltered = sourcePool.filter(matchesDateBounds);
     const trimmed = search.trim();
     if (!trimmed) {
-      setDebouncedSearch("");
-      return;
+      return dateFiltered.slice(0, 30);
     }
-    const timer = setTimeout(() => setDebouncedSearch(trimmed), 250);
-    return () => clearTimeout(timer);
-  }, [search]);
 
-  const statusScope = status === "trash" ? "trash" : "all";
-  const baseSwrKey = useMemo(
-    () => ["admin_campaigns_base", statusScope, debouncedSearch] as const,
-    [statusScope, debouncedSearch]
+    const cleanId = trimmed.replace(/^#/, "").trim();
+    return dateFiltered
+      .filter((r) => matchesCampaignSearch(r, trimmed))
+      .sort((a, b) => {
+        const aExact = String(idOf(a)) === cleanId ? 1 : 0;
+        const bExact = String(idOf(b)) === cleanId ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+        return idOf(b) - idOf(a);
+      })
+      .slice(0, 30);
+  }, [status, trashRows, allDirectoryRows, matchesDateBounds, search]);
+
+  const filteredNonTrashBase = useMemo(
+    () =>
+      nonTrashRows.filter(
+        (r) => matchesDateBounds(r) && matchesCampaignSearch(r, search)
+      ),
+    [nonTrashRows, matchesDateBounds, search]
   );
 
-  const {
-    data: baseDataset,
-    error: baseSwrError,
-    isLoading: baseLoading,
-    isValidating: baseValidating,
-    mutate: mutateBase,
-  } = useSWR(
-    baseSwrKey,
-    async ([, scope, currentSearch]) => {
-      if (scope === "trash") {
-        const primaryTrash = await fetchAllCampaignPages("trash", currentSearch);
-        if (primaryTrash.isD1) {
-          return {
-            rows: dedupeCampaignRows(primaryTrash.rows, "trash").filter((row) =>
-              statusMatches(row, "trash")
-            ),
-            isD1: true,
-          };
-        }
+  const filteredTrashBase = useMemo(
+    () =>
+      trashRows.filter(
+        (r) => matchesDateBounds(r) && matchesCampaignSearch(r, search)
+      ),
+    [trashRows, matchesDateBounds, search]
+  );
 
-        const secondaryTrash = await fetchAllCampaignPages(
-          "trashed",
-          currentSearch
-        ).catch(() => ({
-          rows: [],
-          isD1: false,
-        }));
-        const mergedTrash = dedupeCampaignRows(
-          [...primaryTrash.rows, ...secondaryTrash.rows],
-          "trash"
+  const summaryCounts = useMemo(() => {
+    const counts: Record<CampaignFilterStatus, number> = {
+      all: filteredNonTrashBase.length,
+      published: 0,
+      pending: 0,
+      funded: 0,
+      completed: 0,
+      draft: 0,
+      declined: 0,
+      cancelled: 0,
+      trashed: filteredTrashBase.length,
+      visible: 0,
+      hide: 0,
+      resume: 0,
+      pause: 0,
+      end: 0,
+    };
+
+    for (const row of filteredNonTrashBase) {
+      const pStatus = primaryCampaignStatus(row);
+      counts[pStatus] = (counts[pStatus] ?? 0) + 1;
+
+      if (isCampaignEnded(row)) counts.end += 1;
+      if (isCampaignHidden(row)) {
+        counts.hide += 1;
+      } else {
+        counts.visible += 1;
+      }
+      if (isCampaignPaused(row)) {
+        counts.pause += 1;
+      } else {
+        counts.resume += 1;
+      }
+    }
+
+    return counts;
+  }, [filteredNonTrashBase, filteredTrashBase]);
+
+  const visibleRows = useMemo(() => {
+    const basePool =
+      status === "trashed"
+        ? filteredTrashBase
+        : filteredNonTrashBase.filter((r) => statusMatches(r, status));
+
+    if (!sortField) return basePool;
+
+    const dirMultiplier = sortDir === "asc" ? 1 : -1;
+
+    return [...basePool].sort((a, b) => {
+      if (sortField === "status") {
+        const stA = primaryCampaignStatus(a);
+        const stB = primaryCampaignStatus(b);
+        const rankA = STATUS_SORT_ORDER[stA] ?? 99;
+        const rankB = STATUS_SORT_ORDER[stB] ?? 99;
+        if (rankA !== rankB) return (rankA - rankB) * dirMultiplier;
+        return idOf(b) - idOf(a);
+      }
+
+      if (sortField === "id") {
+        return (idOf(a) - idOf(b)) * dirMultiplier;
+      }
+
+      if (sortField === "title") {
+        const titleA = String(a?.title ?? a?.campaign_name ?? "");
+        const titleB = String(b?.title ?? b?.campaign_name ?? "");
+        return (
+          titleA.localeCompare(titleB, undefined, { sensitivity: "base" }) *
+          dirMultiplier
         );
-        return {
-          rows: mergedTrash.filter((row) => statusMatches(row, "trash")),
-          isD1: false,
-        };
       }
 
-      const primaryAll = await fetchAllCampaignPages("all", currentSearch);
-      if (primaryAll.isD1) {
-        return {
-          rows: dedupeCampaignRows(primaryAll.rows).filter(adminCanSeeCampaign),
-          isD1: true,
-        };
+      if (sortField === "goal") {
+        const diff = raised(a) - raised(b);
+        if (diff !== 0) return diff * dirMultiplier;
+        return (goal(a) - goal(b)) * dirMultiplier;
       }
 
-      const extraResults = await Promise.allSettled([
-        fetchAllCampaignPages("pending", currentSearch),
-        fetchAllCampaignPages("rejected", currentSearch),
-        fetchAllCampaignPages("draft", currentSearch),
-      ]);
-
-      const merged = [...primaryAll.rows];
-      for (const res of extraResults) {
-        if (res.status === "fulfilled") merged.push(...res.value.rows);
+      if (sortField === "donations") {
+        const countA = hasServerPaidCount(a)
+          ? a.paid_donations_count
+          : paidCounts[idOf(a)] ?? 0;
+        const countB = hasServerPaidCount(b)
+          ? b.paid_donations_count
+          : paidCounts[idOf(b)] ?? 0;
+        return (countA - countB) * dirMultiplier;
       }
 
-      return {
-        rows: dedupeCampaignRows(merged).filter(adminCanSeeCampaign),
-        isD1: false,
-      };
-    },
-    { revalidateOnFocus: false, dedupingInterval: 30000, keepPreviousData: true }
-  );
-
-  const baseMatchedForSpecificStatus = useMemo(() => {
-    if (!baseDataset || status === "all" || status === "trash") return [];
-    return baseDataset.rows.filter(
-      (r: any) => statusMatches(r, status) && adminCanSeeCampaign(r)
-    );
-  }, [baseDataset, status, adminCanSeeCampaign]);
-
-  const isSecondaryFlagFilter = ["ended", "paused", "hidden", "funded"].includes(
-    status
-  );
-  const needsWpSpecificStatusFetch = Boolean(
-    baseDataset &&
-      !baseDataset.isD1 &&
-      status !== "all" &&
-      status !== "trash" &&
-      !isSecondaryFlagFilter &&
-      baseMatchedForSpecificStatus.length === 0
-  );
-
-  const {
-    data: wpSpecificRows,
-    error: wpStatusError,
-    isLoading: wpStatusLoading,
-    isValidating: wpStatusValidating,
-    mutate: mutateWpStatus,
-  } = useSWR(
-    needsWpSpecificStatusFetch
-      ? (["admin_campaigns_wp_status", status, debouncedSearch] as const)
-      : null,
-    async ([, wantedStatus, currentSearch]) => {
-      const res = await fetchAllCampaignPages(
-        wantedStatus,
-        currentSearch
-      ).catch(() => ({ rows: [], isD1: false }));
-      return dedupeCampaignRows(res.rows).filter(
-        (r: any) => statusMatches(r, wantedStatus) && adminCanSeeCampaign(r)
-      );
-    },
-    { revalidateOnFocus: false, dedupingInterval: 30000, keepPreviousData: true }
-  );
-
-  const refreshCampaigns = useCallback(async () => {
-    fetchedPaidIdsRef.current.clear();
-    setPaidCounts({});
-    await mutateBase();
-    if (needsWpSpecificStatusFetch) {
-      await mutateWpStatus();
-    }
-  }, [mutateBase, mutateWpStatus, needsWpSpecificStatusFetch]);
-
-  const applyLocalStatusChange = useCallback(
-    async (targetId: number, nextStatus: string, reasonText?: string) => {
-      await mutateBase(
-        (current: { rows: any[]; isD1: boolean } | undefined) => {
-          if (!current) return current;
-          return {
-            ...current,
-            rows: current.rows.map((item: any) =>
-              idOf(item) === targetId
-                ? {
-                    ...item,
-                    status: nextStatus,
-                    campaign_status: nextStatus,
-                    post_status: nextStatus,
-                    ...(reasonText !== undefined
-                      ? {
-                          last_decline_reason: reasonText,
-                          decline_reason: reasonText,
-                        }
-                      : {}),
-                  }
-                : item
-            ),
-          };
-        },
-        { revalidate: true }
-      );
-
-      if (needsWpSpecificStatusFetch) {
-        await mutateWpStatus();
+      if (sortField === "created") {
+        return (createdTimestamp(a) - createdTimestamp(b)) * dirMultiplier;
       }
-    },
-    [mutateBase, mutateWpStatus, needsWpSpecificStatusFetch]
+
+      return 0;
+    });
+  }, [
+    status,
+    filteredTrashBase,
+    filteredNonTrashBase,
+    sortField,
+    sortDir,
+    paidCounts,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleRows.length / 10));
+  const pageRows = useMemo(
+    () => visibleRows.slice((page - 1) * 10, page * 10),
+    [visibleRows, page]
   );
 
-  const rows = useMemo(() => {
-    if (needsWpSpecificStatusFetch && wpSpecificRows) {
-      return wpSpecificRows;
-    }
-    return baseDataset?.rows || [];
-  }, [baseDataset, needsWpSpecificStatusFetch, wpSpecificRows]);
+  useEffect(() => {
+    setPage(1);
+    setSelected([]);
+  }, [status, search, queryDates.start, queryDates.end]);
 
-  const loading =
-    baseLoading || (needsWpSpecificStatusFetch && wpStatusLoading);
-  const isValidating = baseValidating || wpStatusValidating;
-  const swrError = baseSwrError || wpStatusError;
-  const displayError =
-    actionError ||
-    (swrError instanceof Error
-      ? swrError.message
-      : swrError
-        ? "Unable to load campaigns."
-        : "");
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  useEffect(() => {
+    const missingRows = pageRows.filter((r: any) => {
+      if (hasServerPaidCount(r)) return false;
+      const cid = idOf(r);
+      return cid > 0 && !fetchedPaidIdsRef.current.has(cid);
+    });
+
+    if (!missingRows.length) return;
+
+    let cancelled = false;
+    const idsToFetch = missingRows.map((r: any) => idOf(r));
+    idsToFetch.forEach((cid) => fetchedPaidIdsRef.current.add(cid));
+
+    void Promise.all(
+      idsToFetch.map(async (cid) => {
+        try {
+          const result = await adminApi(
+            "donations/paginated?page=1&per_page=100&campaign_id=" +
+              String(cid) +
+              "&orderby=id&order=desc&include_summary=0"
+          );
+          const donationRows = rowsFrom(result);
+          const count = donationRows.filter((d: any) => {
+            const dStatus = String(d?.status ?? "").trim().toLowerCase();
+            const payment = String(d?.payment_status ?? "").trim().toLowerCase();
+            if (dStatus) {
+              return [
+                "paid",
+                "completed",
+                "complete",
+                "successful",
+                "success",
+                "approved",
+              ].includes(dStatus);
+            }
+            return payment === "paid";
+          }).length;
+          return [cid, count] as const;
+        } catch {
+          fetchedPaidIdsRef.current.delete(cid);
+          return [cid, 0] as const;
+        }
+      })
+    ).then((entries) => {
+      if (!cancelled) {
+        setPaidCounts((current) => ({
+          ...current,
+          ...Object.fromEntries(entries),
+        }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pageRows]);
+
+  /* -------------------------------------------------------------------------- */
+  /*                               Mutations                                    */
+  /* -------------------------------------------------------------------------- */
 
   async function post(id: number, path: string, payload: any, msg: string) {
     setBusy(id);
@@ -908,10 +1157,6 @@ export default function AdminCampaignManager() {
     }
   }
 
-  /**
-   * Direct WordPress API status change request on Approve icon click:
-   * Immediately sets campaign status to `published`.
-   */
   async function approve(r: any) {
     const id = idOf(r);
     if (!id) return;
@@ -939,18 +1184,12 @@ export default function AdminCampaignManager() {
     }
   }
 
-  /**
-   * Opens the Reject popup containing the text input for the reject reason.
-   */
   function openRejectDialog(r: any) {
     setRejectCampaign(r);
     setRejectReason("");
     setRejectError("");
   }
 
-  /**
-   * Posts WordPress API status change request with `status: "declined"` and `decline_reason`.
-   */
   async function submitRejectCampaign(e?: FormEvent) {
     if (e) e.preventDefault();
     if (!rejectCampaign) return;
@@ -1077,8 +1316,7 @@ export default function AdminCampaignManager() {
       for (const field of copyFields) {
         if (source?.[field] !== undefined) payload[field] = source[field];
       }
-      const baseTitle =
-        source?.title || r?.title || "Campaign " + String(id);
+      const baseTitle = source?.title || r?.title || "Campaign " + String(id);
       payload.title = "Copy of " + String(baseTitle);
       payload.status = "draft";
       const result: any = await adminApi("campaigns/create", {
@@ -1366,153 +1604,6 @@ export default function AdminCampaignManager() {
     }
   }
 
-  const visibleRows = useMemo(() => {
-    const filtered = rows.filter((r) => {
-      if (!statusMatches(r, status)) return false;
-      const raw = createdDate(r);
-      if (dateRange === "all" && !startDate && !endDate) return true;
-      if (!raw) return false;
-      const d = new Date(raw);
-      if (Number.isNaN(d.getTime())) return false;
-      if (startDate || endDate) {
-        if (startDate && d < new Date(startDate + "T00:00:00")) return false;
-        if (endDate && d > new Date(endDate + "T23:59:59.999")) return false;
-        return true;
-      }
-      if (dateRange !== "all") return isDateInRange(raw, dateRange);
-      return true;
-    });
-
-    if (!sortField) return filtered;
-
-    const dirMultiplier = sortDir === "asc" ? 1 : -1;
-
-    return [...filtered].sort((a, b) => {
-      if (sortField === "status") {
-        const stA = campaignStatus(a);
-        const stB = campaignStatus(b);
-        const rankA = STATUS_SORT_ORDER[stA] ?? 99;
-        const rankB = STATUS_SORT_ORDER[stB] ?? 99;
-        if (rankA !== rankB) return (rankA - rankB) * dirMultiplier;
-        const cmp = stA.localeCompare(stB);
-        if (cmp !== 0) return cmp * dirMultiplier;
-        return idOf(b) - idOf(a);
-      }
-
-      if (sortField === "id") {
-        return (idOf(a) - idOf(b)) * dirMultiplier;
-      }
-
-      if (sortField === "title") {
-        const titleA = String(a?.title ?? a?.campaign_name ?? "");
-        const titleB = String(b?.title ?? b?.campaign_name ?? "");
-        return titleA.localeCompare(titleB) * dirMultiplier;
-      }
-
-      if (sortField === "goal") {
-        const diff = raised(a) - raised(b);
-        if (diff !== 0) return diff * dirMultiplier;
-        return (goal(a) - goal(b)) * dirMultiplier;
-      }
-
-      if (sortField === "donations") {
-        const countA = hasServerPaidCount(a)
-          ? a.paid_donations_count
-          : paidCounts[idOf(a)] ?? 0;
-        const countB = hasServerPaidCount(b)
-          ? b.paid_donations_count
-          : paidCounts[idOf(b)] ?? 0;
-        return (countA - countB) * dirMultiplier;
-      }
-
-      if (sortField === "created") {
-        return (createdTimestamp(a) - createdTimestamp(b)) * dirMultiplier;
-      }
-
-      return 0;
-    });
-  }, [rows, status, dateRange, startDate, endDate, sortField, sortDir, paidCounts]);
-
-  const campaignSummary = useMemo(() => {
-    let live = 0;
-    let ended = 0;
-    let paused = 0;
-
-    for (const row of visibleRows) {
-      const st = campaignStatus(row);
-      if (["published", "active", "launched"].includes(st)) live += 1;
-      else if (["completed", "complete", "funded", "ended"].includes(st)) ended += 1;
-      else if (st === "paused") paused += 1;
-    }
-
-    return { total: visibleRows.length, live, ended, paused };
-  }, [visibleRows]);
-
-  const totalPages = Math.max(1, Math.ceil(visibleRows.length / 10));
-  const pageRows = useMemo(
-    () => visibleRows.slice((page - 1) * 10, page * 10),
-    [visibleRows, page]
-  );
-
-  // WordPress fallback only: if D1 `paid_donations_count` is missing on any visible row, fetch its donations count
-  useEffect(() => {
-    const missingRows = pageRows.filter((r: any) => {
-      if (hasServerPaidCount(r)) return false;
-      const cid = idOf(r);
-      return cid > 0 && !fetchedPaidIdsRef.current.has(cid);
-    });
-
-    if (!missingRows.length) return;
-
-    let cancelled = false;
-    const idsToFetch = missingRows.map((r: any) => idOf(r));
-    idsToFetch.forEach((cid) => fetchedPaidIdsRef.current.add(cid));
-
-    void Promise.all(
-      idsToFetch.map(async (cid) => {
-        try {
-          const result = await adminApi(
-            "donations/paginated?page=1&per_page=100&campaign_id=" +
-              String(cid) +
-              "&orderby=id&order=desc&include_summary=0"
-          );
-          const donationRows = rowsFrom(result);
-          const count = donationRows.filter((d: any) => {
-            const payment = String(d?.payment_status ?? "").toLowerCase();
-            const dStatus = String(d?.status ?? "").toLowerCase();
-            return payment
-              ? payment === "paid"
-              : [
-                  "paid",
-                  "completed",
-                  "complete",
-                  "successful",
-                  "success",
-                  "approved",
-                ].includes(dStatus);
-          }).length;
-          return [cid, count] as const;
-        } catch {
-          fetchedPaidIdsRef.current.delete(cid);
-          return [cid, 0] as const;
-        }
-      })
-    ).then((entries) => {
-      if (!cancelled) {
-        setPaidCounts((current) => ({
-          ...current,
-          ...Object.fromEntries(entries),
-        }));
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [pageRows]);
-
-  useEffect(() => setPage(1), [status, search, dateRange, startDate, endDate]);
-
   const pageIds = useMemo(
     () => pageRows.map((r) => idOf(r)).filter((id) => id > 0),
     [pageRows]
@@ -1534,46 +1625,225 @@ export default function AdminCampaignManager() {
       s.includes(id) ? s.filter((x) => x !== id) : [...s, id]
     );
 
-  return (
-    <CardBox>
-      <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          {
-            title: "Total Campaigns",
-            value: campaignSummary.total,
-            icon: "solar:layers-linear",
-          },
-          {
-            title: "Live Campaigns",
-            value: campaignSummary.live,
-            icon: "solar:check-circle-linear",
-          },
-          {
-            title: "Ended Campaigns",
-            value: campaignSummary.ended,
-            icon: "solar:flag-linear",
-          },
-          {
-            title: "Paused Campaigns",
-            value: campaignSummary.paused,
-            icon: "solar:pause-circle-linear",
-          },
-        ].map((item) => (
-          <div
-            key={item.title}
-            className="rounded-xl border border-ld bg-white p-5 shadow-sm dark:bg-darkgray"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-darklink">{item.title}</p>
-              <Icon icon={item.icon} className="text-2xl text-primary" />
-            </div>
-            <h3 className="mt-4 text-3xl font-semibold tabular-nums">
-              {loading ? "..." : item.value.toLocaleString()}
-            </h3>
-          </div>
-        ))}
-      </div>
+  /* -------------------------------------------------------------------------- */
+  /*           Top 4 Cards + Collapsible Extra Status Cards                     */
+  /* -------------------------------------------------------------------------- */
 
+  const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
+  const hasNonStatusFilters = Boolean(search.trim() || hasDateFilter);
+
+  const pctShare = (count: number, secondary = false) => {
+    const base = summaryCounts.all;
+    const pct = base > 0 ? Math.round((count / base) * 100) : 0;
+    return secondary ? `Secondary · ${pct}%` : `${pct}% of total`;
+  };
+
+  const summaryCards: SummaryCardItem[] = [
+    // Always-visible Top 4 Cards
+    {
+      key: "all",
+      label: "All",
+      count: summaryCounts.all,
+      subtitle: hasNonStatusFilters ? "Matching filters" : "Active directory",
+      icon: "solar:layers-bold-duotone",
+      iconBoxClass: "bg-primary/10 text-primary dark:bg-primary/20",
+      activeCardClass:
+        "border-primary bg-primary/[0.05] ring-1 ring-primary/30 dark:bg-primary/10",
+    },
+    {
+      key: "published",
+      label: "Published",
+      count: summaryCounts.published,
+      subtitle: pctShare(summaryCounts.published),
+      icon: "solar:check-circle-bold-duotone",
+      iconBoxClass:
+        "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400",
+      activeCardClass:
+        "border-emerald-500 bg-emerald-500/[0.05] ring-1 ring-emerald-500/30 dark:bg-emerald-500/10",
+    },
+    {
+      key: "pending",
+      label: "Pending",
+      count: summaryCounts.pending,
+      subtitle: pctShare(summaryCounts.pending),
+      icon: "solar:clock-circle-bold-duotone",
+      iconBoxClass:
+        "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+      activeCardClass:
+        "border-amber-500 bg-amber-500/[0.05] ring-1 ring-amber-500/30 dark:bg-amber-500/10",
+    },
+    {
+      key: "funded",
+      label: "Funded",
+      count: summaryCounts.funded,
+      subtitle: pctShare(summaryCounts.funded),
+      icon: "solar:confetti-bold-duotone",
+      iconBoxClass:
+        "bg-sky-500/10 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400",
+      activeCardClass:
+        "border-sky-500 bg-sky-500/[0.05] ring-1 ring-sky-500/30 dark:bg-sky-500/10",
+    },
+
+    // Collapsible Remaining 10 Cards (Primary + Secondary)
+    {
+      key: "completed",
+      label: "Completed",
+      count: summaryCounts.completed,
+      subtitle: pctShare(summaryCounts.completed),
+      icon: "solar:flag-2-bold-duotone",
+      iconBoxClass:
+        "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400",
+      activeCardClass:
+        "border-emerald-500 bg-emerald-500/[0.05] ring-1 ring-emerald-500/30 dark:bg-emerald-500/10",
+    },
+    {
+      key: "draft",
+      label: "Draft",
+      count: summaryCounts.draft,
+      subtitle: pctShare(summaryCounts.draft),
+      icon: "solar:document-text-bold-duotone",
+      iconBoxClass:
+        "bg-slate-500/10 text-slate-600 dark:bg-slate-500/20 dark:text-slate-300",
+      activeCardClass:
+        "border-slate-500 bg-slate-500/[0.05] ring-1 ring-slate-500/30 dark:bg-slate-500/10",
+    },
+    {
+      key: "declined",
+      label: "Declined",
+      count: summaryCounts.declined,
+      subtitle: pctShare(summaryCounts.declined),
+      icon: "solar:forbidden-circle-bold-duotone",
+      iconBoxClass: "bg-error/10 text-error dark:bg-error/20",
+      activeCardClass:
+        "border-error bg-error/[0.05] ring-1 ring-error/30 dark:bg-error/10",
+    },
+    {
+      key: "cancelled",
+      label: "Cancelled",
+      count: summaryCounts.cancelled,
+      subtitle: pctShare(summaryCounts.cancelled),
+      icon: "solar:close-square-bold-duotone",
+      iconBoxClass:
+        "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+      activeCardClass:
+        "border-amber-500 bg-amber-500/[0.05] ring-1 ring-amber-500/30 dark:bg-amber-500/10",
+    },
+    {
+      key: "trashed",
+      label: "Trashed",
+      count: summaryCounts.trashed,
+      subtitle: "In trash",
+      icon: "solar:trash-bin-trash-bold-duotone",
+      iconBoxClass:
+        "bg-rose-500/10 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400",
+      activeCardClass:
+        "border-rose-500 bg-rose-500/[0.05] ring-1 ring-rose-500/30 dark:bg-rose-500/10",
+    },
+    {
+      key: "visible",
+      label: "Visible",
+      count: summaryCounts.visible,
+      subtitle: pctShare(summaryCounts.visible, true),
+      icon: "solar:eye-bold-duotone",
+      iconBoxClass:
+        "bg-sky-500/10 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400",
+      activeCardClass:
+        "border-sky-500 bg-sky-500/[0.05] ring-1 ring-sky-500/30 dark:bg-sky-500/10",
+    },
+    {
+      key: "hide",
+      label: "Hidden",
+      count: summaryCounts.hide,
+      subtitle: pctShare(summaryCounts.hide, true),
+      icon: "solar:eye-closed-bold-duotone",
+      iconBoxClass:
+        "bg-purple-500/10 text-purple-600 dark:bg-purple-500/20 dark:text-purple-400",
+      activeCardClass:
+        "border-purple-500 bg-purple-500/[0.05] ring-1 ring-purple-500/30 dark:bg-purple-500/10",
+    },
+    {
+      key: "resume",
+      label: "Resumed",
+      count: summaryCounts.resume,
+      subtitle: pctShare(summaryCounts.resume, true),
+      icon: "solar:play-circle-bold-duotone",
+      iconBoxClass: "bg-primary/10 text-primary dark:bg-primary/20",
+      activeCardClass:
+        "border-primary bg-primary/[0.05] ring-1 ring-primary/30 dark:bg-primary/10",
+    },
+    {
+      key: "pause",
+      label: "Paused",
+      count: summaryCounts.pause,
+      subtitle: pctShare(summaryCounts.pause, true),
+      icon: "solar:pause-circle-bold-duotone",
+      iconBoxClass:
+        "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+      activeCardClass:
+        "border-amber-500 bg-amber-500/[0.05] ring-1 ring-amber-500/30 dark:bg-amber-500/10",
+    },
+    {
+      key: "end",
+      label: "Ended",
+      count: summaryCounts.end,
+      subtitle: pctShare(summaryCounts.end, true),
+      icon: "solar:flag-bold-duotone",
+      iconBoxClass:
+        "bg-rose-500/10 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400",
+      activeCardClass:
+        "border-rose-500 bg-rose-500/[0.05] ring-1 ring-rose-500/30 dark:bg-rose-500/10",
+    },
+  ];
+
+  const topSummaryCards = summaryCards.slice(0, 4);
+  const extraSummaryCards = summaryCards.slice(4);
+  const isCollapsedFilterActive = extraSummaryCards.some(
+    (card) => card.key === status
+  );
+
+  const renderSummaryCard = (card: SummaryCardItem) => {
+    const isActive = status === card.key;
+    return (
+      <button
+        key={card.key}
+        type="button"
+        aria-pressed={isActive}
+        onClick={() => {
+          setStatus((current) =>
+            current === card.key && card.key !== "all" ? "all" : card.key
+          );
+          setPage(1);
+        }}
+        className={`group flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-4 text-left transition-all ${
+          isActive
+            ? card.activeCardClass
+            : "border-ld bg-white/60 hover:border-primary/40 hover:bg-lightgray/40 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]"
+        }`}
+      >
+        <div className="min-w-0">
+          <p className="truncate text-xs font-semibold uppercase tracking-wider text-darklink">
+            {card.label}
+          </p>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-dark dark:text-white">
+            {loading ? "…" : card.count.toLocaleString()}
+          </p>
+          <p className="mt-1 truncate text-xs text-darklink">
+            {loading ? "Calculating…" : card.subtitle}
+          </p>
+        </div>
+
+        <span
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${card.iconBoxClass}`}
+        >
+          <Icon icon={card.icon} className="text-xl" />
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <CardBox className="w-full !max-w-none">
+      {/* Header */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex items-center gap-3">
@@ -1585,7 +1855,8 @@ export default function AdminCampaignManager() {
             )}
           </div>
           <p className="mt-1 text-sm text-darklink">
-            Review and manage campaigns.
+            Review and manage campaigns across primary lifecycle and secondary
+            visibility states.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1619,84 +1890,261 @@ export default function AdminCampaignManager() {
         </div>
       </div>
 
-      <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className="rounded-md border border-ld bg-transparent px-3 py-2.5"
+      {/* First Row: Top 4 Summary Cards */}
+      <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
+        {topSummaryCards.map(renderSummaryCard)}
+      </div>
+
+      {/* Icon Button Divider to Expand / Collapse Remaining Status Cards */}
+      <div className="mt-3 flex items-center">
+        <div className="h-px flex-1 bg-gray-200/80 dark:bg-gray-800" />
+        <button
+          type="button"
+          onClick={() => setShowMoreCards((prev) => !prev)}
+          aria-expanded={showMoreCards}
+          aria-label={
+            showMoreCards
+              ? "Hide additional status cards"
+              : "Show additional status cards"
+          }
+          title={
+            showMoreCards
+              ? "Hide additional status cards"
+              : `Show ${extraSummaryCards.length} more status cards`
+          }
+          className={`relative mx-3 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border transition-all ${
+            showMoreCards || isCollapsedFilterActive
+              ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
+              : "border-ld bg-white text-darklink shadow-xs hover:border-primary/40 hover:bg-lightgray/60 hover:text-primary dark:bg-darkgray dark:hover:bg-white/10"
+          }`}
         >
-          <option value="all">All</option>
-          <option value="pending">Pending</option>
-          <option value="launched">Launched</option>
-          <option value="published">Published</option>
-          <option value="paused">Paused</option>
-          <option value="hidden">Hidden</option>
-          <option value="active">Active</option>
-          <option value="funded">Funded</option>
-          <option value="completed">Completed</option>
-          <option value="ended">Ended</option>
-          <option value="draft">Draft</option>
-          <option value="declined">Declined</option>
-          <option value="cancelled">Cancelled</option>
-          <option value="trash">Trash</option>
-        </select>
-        <div className="flex-1" />
-        <div className="relative sm:w-72">
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search..."
-            className="w-full rounded-md border border-ld bg-transparent px-3 py-2.5"
+          <Icon
+            icon="solar:alt-arrow-down-linear"
+            className={`text-base transition-transform duration-200 ${
+              showMoreCards ? "rotate-180" : ""
+            }`}
           />
-          {search.trim() && rows.length > 0 && (
-            <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-auto rounded-md border border-ld bg-white p-1 shadow-lg dark:bg-darkgray">
-              {rows.slice(0, 8).map((r: any) => {
-                const image = getSafeImage(r);
-                const rid = idOf(r);
-                return (
-                  <Link
-                    key={rid}
-                    href={"/dashboard/campaigns/" + String(rid) + "/overview"}
-                    className="flex items-center gap-3 rounded-md px-3 py-2 hover:bg-lightgray"
+          {!showMoreCards && isCollapsedFilterActive && (
+            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-white dark:ring-darkgray" />
+          )}
+        </button>
+        <div className="h-px flex-1 bg-gray-200/80 dark:bg-gray-800" />
+      </div>
+
+      {/* Collapsible Remaining 10 Status Cards */}
+      {showMoreCards && (
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
+          {extraSummaryCards.map(renderSummaryCard)}
+        </div>
+      )}
+
+      {/* Filter Bar: Click-to-Open Campaign Search Dropdown + Grouped Status Filter + Date Range */}
+      <div className="mt-4 grid gap-3 lg:grid-cols-[1fr_220px_240px]">
+        {/* Search Input with Click-to-Open Image + Title + ID Dropdown */}
+        <div ref={searchBoxRef} className="relative">
+          <Icon
+            icon="solar:magnifer-line-duotone"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-lg text-darklink"
+          />
+          <input
+            type="text"
+            value={search}
+            onFocus={() => setSearchDropdownOpen(true)}
+            onClick={() => setSearchDropdownOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setSearchDropdownOpen(false);
+              }
+            }}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setSearchDropdownOpen(true);
+              setPage(1);
+            }}
+            placeholder="Search campaign name or #ID..."
+            className="w-full rounded-md border border-ld bg-transparent py-2.5 pl-10 pr-9 outline-none focus:border-primary"
+          />
+
+          {search ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                setSearch("");
+                setPage(1);
+              }}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-darklink hover:text-dark dark:hover:text-white"
+            >
+              <Icon
+                icon="solar:close-circle-line-duotone"
+                className="text-base"
+              />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="Toggle campaign list"
+              onClick={() => setSearchDropdownOpen((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-darklink hover:text-dark dark:hover:text-white"
+            >
+              <Icon
+                icon={
+                  searchDropdownOpen
+                    ? "solar:alt-arrow-up-linear"
+                    : "solar:alt-arrow-down-linear"
+                }
+                className="text-sm"
+              />
+            </button>
+          )}
+
+          {searchDropdownOpen && !loading && (
+            <div className="absolute left-0 right-0 top-full z-40 mt-1.5 overflow-hidden rounded-xl border border-ld bg-white shadow-xl dark:bg-darkgray">
+              <div className="flex items-center justify-between border-b border-ld px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-darklink">
+                <span>
+                  {search.trim()
+                    ? `Matching Campaigns (${searchDropdownCandidates.length})`
+                    : `Select Campaign (${STATUS_FILTER_LABELS[status]})`}
+                </span>
+                {search.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="font-medium normal-case text-primary hover:underline"
                   >
-                    {image ? (
-                      <img
-                        src={String(image)}
-                        alt=""
-                        className="h-9 w-9 rounded-md object-cover"
-                      />
-                    ) : (
-                      <span className="h-9 w-9 rounded-md bg-lightgray" />
-                    )}
-                    <span className="min-w-0">
-                      <span className="block truncate font-medium">
-                        {r?.title || "Campaign #" + String(rid)}
-                      </span>
-                      <span className="text-xs text-darklink">
-                        Campaign #{rid}
-                      </span>
-                    </span>
-                  </Link>
-                );
-              })}
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-72 overflow-y-auto p-1.5">
+                {searchDropdownCandidates.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-sm text-darklink">
+                    No campaigns match &ldquo;{search.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  searchDropdownCandidates.map((r: any) => {
+                    const rid = idOf(r);
+                    const image = getSafeImage(r);
+                    const pSt = primaryCampaignStatus(r);
+                    const pVisual = getPrimaryStatusVisual(pSt);
+
+                    return (
+                      <div
+                        key={rid}
+                        className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 transition-colors hover:bg-lightgray/70 dark:hover:bg-white/[0.06]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearch(`#${rid}`);
+                            setSearchDropdownOpen(false);
+                            setPage(1);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        >
+                          {image ? (
+                            <img
+                              src={image}
+                              alt=""
+                              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow-xs"
+                            />
+                          ) : (
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-lightgray text-darklink dark:bg-dark">
+                              <Icon
+                                icon="solar:gallery-bold-duotone"
+                                className="text-lg"
+                              />
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-dark dark:text-white">
+                              {r?.title || `Campaign #${rid}`}
+                            </span>
+                            <span className="mt-0.5 flex items-center gap-2 text-xs text-darklink">
+                              <span className="tabular-nums font-medium">
+                                #{rid}
+                              </span>
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${pVisual.pillClassName}`}
+                              >
+                                {pVisual.label}
+                              </span>
+                            </span>
+                          </span>
+                        </button>
+
+                        <Link
+                          href={`/dashboard/campaigns/${rid}/overview`}
+                          onClick={() => setSearchDropdownOpen(false)}
+                          title="Open campaign overview"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-ld text-darklink transition-colors hover:border-primary/40 hover:text-primary"
+                        >
+                          <Icon
+                            icon="solar:chart-2-line-duotone"
+                            className="text-base"
+                          />
+                        </Link>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
         </div>
+
+        {/* Status Dropdown (Primary & Secondary Groups) */}
+        <select
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value as CampaignFilterStatus);
+            setPage(1);
+          }}
+          className="rounded-md border border-ld bg-transparent px-3 py-2.5 outline-none focus:border-primary"
+        >
+          <option value="all">All statuses</option>
+          <optgroup label="Primary Status">
+            <option value="published">Published</option>
+            <option value="pending">Pending</option>
+            <option value="funded">Funded</option>
+            <option value="completed">Completed</option>
+            <option value="draft">Draft</option>
+            <option value="declined">Declined</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="trashed">Trashed</option>
+          </optgroup>
+          <optgroup label="Secondary Status">
+            <option value="visible">Visible</option>
+            <option value="hide">Hidden</option>
+            <option value="resume">Resumed</option>
+            <option value="pause">Paused</option>
+            <option value="end">Ended</option>
+          </optgroup>
+        </select>
+
+        {/* Date Preset Selector */}
         <DatePresetSelect
           value={dateRange}
-          onChange={setDateRange}
+          onChange={(nextValue) => {
+            setDateRange(nextValue);
+            if (nextValue !== "custom") setPage(1);
+          }}
           startDate={startDate}
           endDate={endDate}
           onStartDateChange={setStartDate}
-          onEndDateChange={setEndDate}
+          onEndDateChange={(nextEnd) => {
+            setEndDate(nextEnd);
+            if (nextEnd) setPage(1);
+          }}
+          className="w-full"
         />
       </div>
 
+      {/* Active Filter Chips */}
       {(status !== "all" ||
         search.trim() ||
-        dateRange !== "all" ||
-        startDate ||
-        endDate ||
+        hasDateFilter ||
         sortField !== null) && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium">Active filters:</span>
@@ -1704,43 +2152,35 @@ export default function AdminCampaignManager() {
             <button
               type="button"
               onClick={() => setStatus("all")}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray dark:hover:bg-darkgray"
             >
-              Status: {status} ×
+              Status: {STATUS_FILTER_LABELS[status] || status} ×
             </button>
           )}
           {search.trim() && (
             <button
               type="button"
               onClick={() => setSearch("")}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray dark:hover:bg-darkgray"
             >
               Search: {search.trim()} ×
             </button>
           )}
-          {dateRange !== "all" && (
+          {hasDateFilter && (
             <button
               type="button"
               onClick={() => {
                 setDateRange("all");
                 setStartDate("");
                 setEndDate("");
+                setPage(1);
               }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray dark:hover:bg-darkgray"
             >
-              Date: {dateRange.replaceAll("_", " ")} ×
-            </button>
-          )}
-          {(startDate || endDate) && dateRange === "all" && (
-            <button
-              type="button"
-              onClick={() => {
-                setStartDate("");
-                setEndDate("");
-              }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
-            >
-              Date range: {startDate || "…"} – {endDate || "…"} ×
+              {dateRange === "custom"
+                ? `Date: ${startDate || "…"} – ${endDate || "Select end"}`
+                : `Date: ${dateRange.replaceAll("_", " ")}`}{" "}
+              ×
             </button>
           )}
           {sortField !== null && (
@@ -1750,7 +2190,7 @@ export default function AdminCampaignManager() {
                 setSortField(null);
                 setSortDir("asc");
               }}
-              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
+              className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray dark:hover:bg-darkgray"
             >
               Sort: {sortField} ({sortDir}) ×
             </button>
@@ -1803,6 +2243,7 @@ export default function AdminCampaignManager() {
         />
       </div>
 
+      {/* Table */}
       <div className="mt-4 overflow-x-auto">
         <Table className="admin-campaigns-table">
           <TableHeader>
@@ -1909,15 +2350,9 @@ export default function AdminCampaignManager() {
             ) : (
               pageRows.map((r) => {
                 const id = idOf(r);
-                const st = campaignStatus(r);
-                const rawPrimary = String(
-                  r?.status ?? r?.campaign_status ?? ""
-                )
-                  .trim()
-                  .toLowerCase();
-                const statusVisual = getCampaignStatusVisual(st);
-                const statusIconClasses =
-                  "shrink-0 text-lg " + statusVisual.iconClassName;
+                const pSt = primaryCampaignStatus(r);
+                const statusVisual = getPrimaryStatusVisual(pSt);
+                const secBadges = activeSecondaryBadges(r);
                 const isFeatured = featured(r);
                 const isBusy = busy === id;
                 const isApprovingThis = approvingId === id;
@@ -1933,29 +2368,10 @@ export default function AdminCampaignManager() {
                 const rowCurrency = r.currency || USD_PREFIX;
 
                 const canReviewStatus =
-                  st === "pending" ||
-                  (![
-                    "published",
-                    "approved",
-                    "active",
-                    "completed",
-                    "complete",
-                    "funded",
-                    "launched",
-                    "trashed",
-                    "trash",
-                  ].includes(rawPrimary) &&
-                    ![
-                      "published",
-                      "approved",
-                      "active",
-                      "completed",
-                      "funded",
-                      "launched",
-                      "ended",
-                      "trashed",
-                      "trash",
-                    ].includes(st));
+                  pSt === "pending" ||
+                  pSt === "draft" ||
+                  pSt === "declined" ||
+                  pSt === "cancelled";
 
                 return (
                   <TableRow key={id}>
@@ -1965,7 +2381,7 @@ export default function AdminCampaignManager() {
                         onCheckedChange={() => toggle(id)}
                       />
                     </TableCell>
-                    <TableCell>#{id}</TableCell>
+                    <TableCell className="tabular-nums">#{id}</TableCell>
                     <TableCell>
                       <button
                         disabled={isBusy}
@@ -1974,10 +2390,14 @@ export default function AdminCampaignManager() {
                         title={isFeatured ? "Unfeature" : "Feature"}
                       >
                         <Icon
-                          icon={isFeatured ? "solar:star-bold" : "solar:star-line-duotone"}
+                          icon={
+                            isFeatured
+                              ? "solar:star-bold"
+                              : "solar:star-line-duotone"
+                          }
                           className={`size-5 transition-colors ${
                             isFeatured
-                              ? "text-yellow-500 dark:text-yellow-400 [.dark_&]:text-yellow-400"
+                              ? "text-amber-500 dark:text-amber-400"
                               : "text-slate-400 dark:text-slate-500"
                           }`}
                         />
@@ -1992,10 +2412,15 @@ export default function AdminCampaignManager() {
                           <img
                             src={imgUrl}
                             alt=""
-                            className="h-11 w-11 rounded-md object-cover"
+                            className="h-11 w-11 shrink-0 rounded-md object-cover"
                           />
                         ) : (
-                          <span className="h-11 w-11 rounded-md bg-lightgray" />
+                          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-lightgray text-darklink dark:bg-dark">
+                            <Icon
+                              icon="solar:gallery-bold-duotone"
+                              className="text-lg"
+                            />
+                          </span>
                         )}
                         <span>
                           {r.title ||
@@ -2028,54 +2453,70 @@ export default function AdminCampaignManager() {
                     </TableCell>
                     <TableCell>{fmtDate(createdDate(r))}</TableCell>
                     <TableCell>
-                      {st === "pending" ? (
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void approve(r)}
-                            title="Approve and publish campaign"
-                            aria-label="Approve and publish campaign"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#bbf7d0] bg-[#dcfce7] text-[#166534] transition-colors hover:bg-[#bbf7d0] disabled:opacity-50 [.dark_&]:border-[#22c55e]/30 [.dark_&]:bg-[#22c55e]/15 [.dark_&]:text-[#4ade80] [.dark_&]:hover:bg-[#22c55e]/25"
-                          >
+                      <div className="flex flex-col items-start gap-1.5">
+                        {pSt === "pending" ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void approve(r)}
+                              title="Approve and publish campaign"
+                              aria-label="Approve and publish campaign"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#bbf7d0] bg-[#dcfce7] text-[#166534] transition-colors hover:bg-[#bbf7d0] disabled:opacity-50 [.dark_&]:border-[#22c55e]/30 [.dark_&]:bg-[#22c55e]/15 [.dark_&]:text-[#4ade80] [.dark_&]:hover:bg-[#22c55e]/25"
+                            >
+                              <Icon
+                                icon={
+                                  isApprovingThis
+                                    ? "solar:refresh-line-duotone"
+                                    : "solar:check-circle-outline"
+                                }
+                                className={
+                                  isApprovingThis
+                                    ? "animate-spin text-lg"
+                                    : "text-lg"
+                                }
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openRejectDialog(r)}
+                              title="Reject campaign"
+                              aria-label="Reject campaign"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#fecaca] bg-[#fee2e2] text-[#dc2626] transition-colors hover:bg-[#fecaca] disabled:opacity-50 [.dark_&]:border-[#ef4444]/30 [.dark_&]:bg-[#ef4444]/15 [.dark_&]:text-[#f87171] [.dark_&]:hover:bg-[#ef4444]/25"
+                            >
+                              <Icon
+                                icon="solar:close-circle-outline"
+                                className="text-lg"
+                              />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-2 whitespace-nowrap">
                             <Icon
-                              icon={
-                                isApprovingThis
-                                  ? "solar:refresh-line-duotone"
-                                  : "solar:check-circle-outline"
-                              }
-                              className={
-                                isApprovingThis
-                                  ? "animate-spin text-lg"
-                                  : "text-lg"
-                              }
+                              icon={statusVisual.icon}
+                              className={`shrink-0 text-lg ${statusVisual.iconClassName}`}
                             />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => openRejectDialog(r)}
-                            title="Reject campaign"
-                            aria-label="Reject campaign"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#fecaca] bg-[#fee2e2] text-[#dc2626] transition-colors hover:bg-[#fecaca] disabled:opacity-50 [.dark_&]:border-[#ef4444]/30 [.dark_&]:bg-[#ef4444]/15 [.dark_&]:text-[#f87171] [.dark_&]:hover:bg-[#ef4444]/25"
-                          >
-                            <Icon
-                              icon="solar:close-circle-outline"
-                              className="text-lg"
-                            />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-2 whitespace-nowrap">
-                          <Icon
-                            icon={statusVisual.icon}
-                            className={statusIconClasses}
-                          />
-                          <span className="text-sm text-dark dark:text-white [.dark_&]:text-white">
-                            {statusVisual.label}
-                          </span>
-                        </div>
-                      )}
+                            <span className="text-sm text-dark dark:text-white">
+                              {statusVisual.label}
+                            </span>
+                          </div>
+                        )}
+
+                        {secBadges.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {secBadges.map((b) => (
+                              <span
+                                key={b.key}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${b.className}`}
+                              >
+                                <Icon icon={b.icon} className="text-xs" />
+                                {b.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right">
                       <DropdownMenu>
@@ -2139,7 +2580,7 @@ export default function AdminCampaignManager() {
                               <DropdownMenuSeparator />
                             </>
                           )}
-                          {st === "trashed" || st === "trash" ? (
+                          {pSt === "trashed" ? (
                             <DropdownMenuItem onClick={() => restore(r)}>
                               <Icon icon="solar:restart-line-duotone" />
                               Restore
@@ -2173,6 +2614,7 @@ export default function AdminCampaignManager() {
         onPageChange={setPage}
       />
 
+      {/* Reject Dialog */}
       <Dialog
         open={Boolean(rejectCampaign)}
         onOpenChange={(open) => {
@@ -2240,6 +2682,7 @@ export default function AdminCampaignManager() {
         </DialogContent>
       </Dialog>
 
+      {/* Empty Trash Dialog */}
       <Dialog
         open={emptyTrashOpen}
         onOpenChange={(open) => {
@@ -2278,6 +2721,7 @@ export default function AdminCampaignManager() {
         </DialogContent>
       </Dialog>
 
+      {/* Bulk Trash Dialog */}
       <Dialog
         open={bulkTrashOpen}
         onOpenChange={(open) => {
@@ -2298,7 +2742,7 @@ export default function AdminCampaignManager() {
               to trash?
             </p>
             <p className="text-sm text-darklink">
-              You can restore them later from the Trash filter.
+              You can restore them later from the Trashed filter.
             </p>
             <div className="flex justify-end gap-2">
               <Button
@@ -2323,6 +2767,7 @@ export default function AdminCampaignManager() {
         </DialogContent>
       </Dialog>
 
+      {/* Single Campaign Trash Dialog */}
       <Dialog
         open={Boolean(trashCampaign)}
         onOpenChange={(open) => {
@@ -2345,7 +2790,7 @@ export default function AdminCampaignManager() {
               to trash?
             </p>
             <p className="text-sm text-darklink">
-              You can restore this campaign later from the Trash filter.
+              You can restore this campaign later from the Trashed filter.
             </p>
             <div className="flex justify-end gap-2">
               <Button
@@ -2370,6 +2815,7 @@ export default function AdminCampaignManager() {
         </DialogContent>
       </Dialog>
 
+      {/* Post Update Dialog */}
       <Dialog
         open={Boolean(updateCampaign)}
         onOpenChange={(v) => !v && setUpdateCampaign(null)}
@@ -2457,6 +2903,7 @@ export default function AdminCampaignManager() {
         </DialogContent>
       </Dialog>
 
+      {/* View Updates & Comments Dialog */}
       <Dialog
         open={Boolean(updatesCampaign)}
         onOpenChange={(v) => {

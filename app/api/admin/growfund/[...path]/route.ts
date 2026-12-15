@@ -2136,6 +2136,26 @@ async function proxy(
           conditions.push(
             `LOWER(COALESCE(c.status, '')) IN ('trash', 'trashed')`
           );
+        } else if (status === "end" || status === "ended") {
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND COALESCE(c.is_ended, 0) = 1`
+          );
+        } else if (status === "hide" || status === "hidden") {
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND COALESCE(c.is_hidden, 0) = 1`
+          );
+        } else if (status === "visible") {
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND COALESCE(c.is_hidden, 0) = 0`
+          );
+        } else if (status === "pause" || status === "paused") {
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND COALESCE(c.is_paused, 0) = 1`
+          );
+        } else if (status === "resume" || status === "resumed") {
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND COALESCE(c.is_paused, 0) = 0`
+          );
         } else if (status === "pending") {
           conditions.push(
             `LOWER(COALESCE(c.status, '')) IN ('pending', 'review', 'submitted', 'awaiting_review', 'inactive')`
@@ -2148,17 +2168,15 @@ async function proxy(
           conditions.push(
             `LOWER(COALESCE(c.status, '')) IN ('cancelled', 'canceled')`
           );
-        } else if (status === "completed") {
+        } else if (status === "completed" || status === "complete") {
           conditions.push(
-            `(LOWER(COALESCE(c.status, '')) IN ('completed', 'complete') OR c.is_ended = 1)`
-          );
-        } else if (status === "paused") {
-          conditions.push(
-            `(LOWER(COALESCE(c.status, '')) = 'paused' OR c.is_paused = 1)`
+            `LOWER(COALESCE(c.status, '')) IN ('completed', 'complete')`
           );
         } else if (status === "funded") {
+          conditions.push(`LOWER(COALESCE(c.status, '')) = 'funded'`);
+        } else if (status === "published") {
           conditions.push(
-            `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND (LOWER(COALESCE(c.status, '')) = 'funded' OR (COALESCE(c.goal_amount, 0) > 0 AND COALESCE(c.fund_raised, 0) >= c.goal_amount))`
+            `LOWER(COALESCE(c.status, '')) IN ('published', 'publish', 'active', 'approved', 'launched')`
           );
         } else {
           conditions.push(`LOWER(COALESCE(c.status, '')) = ?`);

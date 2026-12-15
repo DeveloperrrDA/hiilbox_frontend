@@ -46,11 +46,49 @@ const USD_SIGN = String.fromCharCode(36);
 type SummaryKey = "all" | "completed" | "pending" | "failed";
 type DonationSummary = Record<SummaryKey, number | null>;
 
-const SUMMARY_CARDS: { key: SummaryKey; label: string; color: string }[] = [
-  { key: "all", label: "Total Donations", color: "text-primary" },
-  { key: "completed", label: "Completed", color: "text-success" },
-  { key: "pending", label: "Pending", color: "text-warning" },
-  { key: "failed", label: "Failed", color: "text-error" },
+interface SummaryCardConfig {
+  key: SummaryKey;
+  label: string;
+  icon: string;
+  iconBoxClass: string;
+  activeCardClass: string;
+}
+
+const SUMMARY_CARDS: SummaryCardConfig[] = [
+  {
+    key: "all",
+    label: "Total Donations",
+    icon: "solar:layers-bold-duotone",
+    iconBoxClass: "bg-primary/10 text-primary dark:bg-primary/20",
+    activeCardClass:
+      "border-primary bg-primary/[0.05] ring-1 ring-primary/30 dark:bg-primary/10",
+  },
+  {
+    key: "completed",
+    label: "Completed",
+    icon: "solar:check-circle-bold-duotone",
+    iconBoxClass:
+      "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400",
+    activeCardClass:
+      "border-emerald-500 bg-emerald-500/[0.05] ring-1 ring-emerald-500/30 dark:bg-emerald-500/10",
+  },
+  {
+    key: "pending",
+    label: "Pending",
+    icon: "solar:clock-circle-bold-duotone",
+    iconBoxClass:
+      "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400",
+    activeCardClass:
+      "border-amber-500 bg-amber-500/[0.05] ring-1 ring-amber-500/30 dark:bg-amber-500/10",
+  },
+  {
+    key: "failed",
+    label: "Failed",
+    icon: "solar:close-circle-bold-duotone",
+    iconBoxClass: "bg-error/10 text-error dark:bg-error/20",
+    activeCardClass:
+      "border-error bg-error/[0.05] ring-1 ring-error/30 dark:bg-error/10",
+  },
 ];
 
 const EMPTY_SUMMARY: DonationSummary = {
@@ -274,6 +312,67 @@ function getDonationStatusBadge(rawStatus: unknown): {
   };
 }
 
+function getCampaignDropdownBadge(rawStatus: unknown): {
+  label: string;
+  className: string;
+} {
+  const st = String(rawStatus ?? "")
+    .trim()
+    .toLowerCase();
+
+  if (["published", "active", "approved", "funded"].includes(st)) {
+    return {
+      label: st.charAt(0).toUpperCase() + st.slice(1),
+      className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    };
+  }
+  if (["pending", "review", "submitted", "paused"].includes(st)) {
+    return {
+      label: st.charAt(0).toUpperCase() + st.slice(1),
+      className: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+    };
+  }
+  if (["declined", "rejected", "cancelled", "trash", "trashed"].includes(st)) {
+    return {
+      label: st.charAt(0).toUpperCase() + st.slice(1),
+      className: "bg-rose-500/10 text-rose-700 dark:text-rose-400",
+    };
+  }
+  return {
+    label: (st || "Draft").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+    className: "bg-slate-500/10 text-slate-700 dark:text-slate-300",
+  };
+}
+
+function getCampaignOptionImage(c: any): string {
+  try {
+    let imgs = c?.images || c?.image || c?.campaign?.images;
+    if (typeof imgs === "string" && imgs.trim().startsWith("[")) {
+      imgs = JSON.parse(imgs);
+    }
+    if (Array.isArray(imgs) && imgs.length > 0) {
+      const first = imgs[0];
+      if (typeof first === "string") return first;
+      return (
+        first?.sizes?.thumbnail?.url ||
+        first?.sizes?.woocommerce_gallery_thumbnail?.url ||
+        first?.url ||
+        first?.src ||
+        ""
+      );
+    }
+    if (imgs && typeof imgs === "object") {
+      return imgs?.sizes?.thumbnail?.url || imgs?.url || imgs?.src || "";
+    }
+    if (typeof imgs === "string" && imgs.startsWith("http")) {
+      return imgs;
+    }
+  } catch {
+    // Ignore malformed image data
+  }
+  return "";
+}
+
 function backendStatusParam(uiStatus: string): string | null {
   switch (uiStatus) {
     case "all":
@@ -343,11 +442,6 @@ function isPlaceholderName(val: string): boolean {
   );
 }
 
-/**
- * Admin Donor Name resolution:
- * Always prioritizes `[donor.first_name, donor.last_name]` from the D1 `donor` column
- * or WP API `donor` object—even when `is_anonymous` is true or `donor.id` is `"0"`.
- */
 function adminDonorName(r: any): string {
   const d = parseJsonObject(r?.donor) ?? parseJsonObject(r?.user) ?? {};
 
@@ -463,19 +557,18 @@ function normalizeIdSearch(raw: string): string {
   return trimmed;
 }
 
-/**
- * Normalizes `#123` ID searches and translates `slsh` / `SLSH` to `SOS`
- * so searching `slsh` matches `SOS` records in D1 and WordPress.
- */
 function normalizeSearchQuery(raw: string): string {
   const cleaned = normalizeIdSearch(raw);
   if (!cleaned) return "";
   return cleaned.replace(/\bslsh\b/gi, "SOS");
 }
 
-function normalizeCampaignIdInput(raw: string): string {
+function normalizeCampaignFilterInput(raw: string): string {
   const trimmed = raw.trim();
-  return trimmed.startsWith("#") ? trimmed.slice(1).trim() : trimmed;
+  if (trimmed.startsWith("#") && isDigitsOnly(trimmed.slice(1))) {
+    return trimmed.slice(1);
+  }
+  return trimmed;
 }
 
 function parseLocalTimestamp(raw: unknown): number {
@@ -645,19 +738,11 @@ function netAmountMicro5Of(r: any): number {
   return Math.max(0, amountMicro5Of(r) - processingFeesMicro5);
 }
 
-/* -------------------------------------------------------------------------- */
-/*                     Original Checkout Currency Helpers                     */
-/* -------------------------------------------------------------------------- */
-
 function originalCurrencyOf(r: any): string {
   const normalized = normalizeDisplayCurrency(r?.original_currency, "");
   return normalized ? normalized.toUpperCase() : "";
 }
 
-/**
- * Formats `original_donation_amount` and `original_tip_amount` in major units,
- * displaying `SOS` / `sos` as `SLSH` (e.g. `"600000.00"` -> `"SLSH 600,000.00"`).
- */
 function formatOriginalMajorAmount(
   rawAmount: unknown,
   rawOriginalCurrency?: unknown
@@ -758,8 +843,11 @@ export default function AdminDonationManager() {
   const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [campaignId, setCampaignId] = useState("");
-  const [debouncedCampaignId, setDebouncedCampaignId] = useState("");
+
+  const [campaignFilter, setCampaignFilter] = useState("");
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>("");
+  const [campaignDropdownOpen, setCampaignDropdownOpen] = useState(false);
+  const campaignBoxRef = useRef<HTMLDivElement>(null);
 
   // DatePresetSelect state (`startDate` and `endDate` are exclusively for custom calendar range)
   const [dateRange, setDateRange] = useState<DateRangeKey>("all");
@@ -799,6 +887,84 @@ export default function AdminDonationManager() {
     [visible]
   );
 
+  // Close campaign search dropdown on outside click
+  useEffect(() => {
+    function handleOutside(event: MouseEvent) {
+      if (
+        campaignBoxRef.current &&
+        !campaignBoxRef.current.contains(event.target as Node)
+      ) {
+        setCampaignDropdownOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, []);
+
+  // Load campaigns list for the Campaign search dropdown
+  const { data: campaignOptions = [] } = useSWR<any[]>(
+    "admin_donations_campaign_options",
+    async () => {
+      try {
+        const res: any = await adminApi("campaigns?page=1&per_page=200&status=all");
+        const list = rowsFrom(res);
+        const byId = new Map<number, any>();
+        for (const item of list) {
+          const cid = Number(item?.id ?? item?.ID ?? item?.campaign_id ?? 0);
+          if (cid > 0 && !byId.has(cid)) {
+            byId.set(cid, item);
+          }
+        }
+        return Array.from(byId.values());
+      } catch {
+        return [] as any[];
+      }
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 60000,
+    }
+  );
+
+  const filteredCampaignDropdown = useMemo(() => {
+    const raw = campaignFilter.trim().toLowerCase();
+    if (!raw) {
+      return campaignOptions.slice(0, 30);
+    }
+
+    const normalized = raw.replace(/\s+/g, " ");
+    const idQuery = normalized.startsWith("#")
+      ? normalized.slice(1).trim()
+      : normalized;
+
+    return campaignOptions
+      .filter((c: any) => {
+        const cidStr = String(c?.id ?? c?.ID ?? c?.campaign_id ?? "").trim();
+        const titleStr = String(c?.title ?? c?.campaign_name ?? "")
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, " ");
+
+        if (normalized.startsWith("#") && isDigitsOnly(idQuery)) {
+          return cidStr.includes(idQuery);
+        }
+
+        return (
+          (Boolean(idQuery) && cidStr.includes(idQuery)) ||
+          titleStr.includes(normalized)
+        );
+      })
+      .sort((a: any, b: any) => {
+        const idA = String(a?.id ?? a?.ID ?? a?.campaign_id ?? "");
+        const idB = String(b?.id ?? b?.ID ?? b?.campaign_id ?? "");
+        const exactA = idA === idQuery ? 1 : 0;
+        const exactB = idB === idQuery ? 1 : 0;
+        if (exactA !== exactB) return exactB - exactA;
+        return Number(idB || 0) - Number(idA || 0);
+      })
+      .slice(0, 30);
+  }, [campaignOptions, campaignFilter]);
+
   // Resolve active API date bounds; wait until BOTH custom dates are picked before firing SWR
   const queryDates = useMemo(() => {
     if (dateRange === "all") {
@@ -828,7 +994,6 @@ export default function AdminDonationManager() {
     return next;
   }, [dateRange, startDate, endDate]);
 
-  // Debounce text inputs & translate `slsh` -> `SOS` before querying API
   useEffect(() => {
     const cleaned = normalizeSearchQuery(search);
     if (!cleaned) {
@@ -839,22 +1004,36 @@ export default function AdminDonationManager() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  useEffect(() => {
-    const cleaned = normalizeCampaignIdInput(campaignId);
-    if (!cleaned) {
-      setDebouncedCampaignId("");
-      return;
+  // Resolve campaign_id filter from either a selected campaign ID or a typed numeric ID
+  const effectiveCampaignId = useMemo(() => {
+    if (selectedCampaignId && isDigitsOnly(selectedCampaignId)) {
+      return selectedCampaignId;
     }
-    const timer = setTimeout(() => setDebouncedCampaignId(cleaned), 250);
-    return () => clearTimeout(timer);
-  }, [campaignId]);
+    const cleaned = normalizeCampaignFilterInput(campaignFilter);
+    return cleaned && isDigitsOnly(cleaned) ? cleaned : "";
+  }, [selectedCampaignId, campaignFilter]);
+
+  const effectiveCampaignTitleSearch = useMemo(() => {
+    if (selectedCampaignId) return "";
+    const cleaned = normalizeSearchQuery(campaignFilter);
+    if (!cleaned) return "";
+    if (isDigitsOnly(cleaned)) return "";
+    return cleaned;
+  }, [selectedCampaignId, campaignFilter]);
+
+  const combinedSearchQuery = useMemo(() => {
+    return [debouncedSearch, effectiveCampaignTitleSearch]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+  }, [debouncedSearch, effectiveCampaignTitleSearch]);
 
   useEffect(() => {
     setSelected([]);
   }, [
     status,
-    debouncedSearch,
-    debouncedCampaignId,
+    combinedSearchQuery,
+    effectiveCampaignId,
     queryDates.start,
     queryDates.end,
   ]);
@@ -865,16 +1044,16 @@ export default function AdminDonationManager() {
       [
         "admin_donations",
         status,
-        debouncedSearch,
-        debouncedCampaignId,
+        combinedSearchQuery,
+        effectiveCampaignId,
         queryDates.start,
         queryDates.end,
         page,
       ] as const,
     [
       status,
-      debouncedSearch,
-      debouncedCampaignId,
+      combinedSearchQuery,
+      effectiveCampaignId,
       queryDates.start,
       queryDates.end,
       page,
@@ -898,24 +1077,6 @@ export default function AdminDonationManager() {
       currentEnd,
       currentPage,
     ]) => {
-      if (
-        currentCampaignId &&
-        (!isDigitsOnly(currentCampaignId) || Number(currentCampaignId) <= 0)
-      ) {
-        return {
-          rows: [] as any[],
-          totalPages: 1,
-          totalRecords: 0,
-          hasServerSummary: true,
-          summary: {
-            all: 0,
-            completed: 0,
-            pending: 0,
-            failed: 0,
-          } as DonationSummary,
-        };
-      }
-
       const q = new URLSearchParams({
         page: String(currentPage),
         per_page: "10",
@@ -968,16 +1129,16 @@ export default function AdminDonationManager() {
       needsWpSummary
         ? ([
           "admin_donations_wp_summary",
-          debouncedCampaignId,
-          debouncedSearch,
+          effectiveCampaignId,
+          combinedSearchQuery,
           queryDates.start,
           queryDates.end,
         ] as const)
         : null,
     [
       needsWpSummary,
-      debouncedCampaignId,
-      debouncedSearch,
+      effectiveCampaignId,
+      combinedSearchQuery,
       queryDates.start,
       queryDates.end,
     ]
@@ -1039,7 +1200,6 @@ export default function AdminDonationManager() {
   const rows: any[] = fetchResult?.rows || [];
   const isD1Source = Boolean(fetchResult?.hasServerSummary);
 
-  // Client-side filter safety net when WordPress fallback handled the request
   const filteredRows: any[] = useMemo(() => {
     if (isD1Source) return rows;
 
@@ -1049,7 +1209,7 @@ export default function AdminDonationManager() {
     const endMs = queryDates.end
       ? new Date(queryDates.end + "T23:59:59.999").getTime()
       : null;
-    const wantedCid = debouncedCampaignId ? Number(debouncedCampaignId) : 0;
+    const wantedCid = effectiveCampaignId ? Number(effectiveCampaignId) : 0;
 
     return rows.filter((row: any) => {
       if (!statusMatchesClient(row, status)) return false;
@@ -1071,7 +1231,7 @@ export default function AdminDonationManager() {
     rows,
     isD1Source,
     status,
-    debouncedCampaignId,
+    effectiveCampaignId,
     queryDates.start,
     queryDates.end,
   ]);
@@ -1224,33 +1384,62 @@ export default function AdminDonationManager() {
   };
 
   const hasDateFilter = Boolean(dateRange !== "all" || startDate || endDate);
+  const hasCampaignFilter = Boolean(
+    selectedCampaignId || campaignFilter.trim()
+  );
 
   return (
     <CardBox className="w-full !max-w-none">
+      {/* Interactive Summary Cards */}
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {SUMMARY_CARDS.map((item) => (
-          <div
-            key={item.key}
-            className="rounded-xl border border-ld bg-white/60 p-5 shadow-sm dark:bg-white/5"
-          >
-            <p className="text-sm text-darklink">{item.label}</p>
+        {SUMMARY_CARDS.map((item) => {
+          const isActive = status === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => {
+                setStatus((current) =>
+                  current === item.key && item.key !== "all" ? "all" : item.key
+                );
+                setPage(1);
+              }}
+              className={`group flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-5 text-left shadow-sm transition-all ${
+                isActive
+                  ? item.activeCardClass
+                  : "border-ld bg-white/60 hover:border-primary/40 hover:bg-lightgray/40 dark:bg-white/5 dark:hover:bg-white/[0.08]"
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="text-sm text-darklink">{item.label}</p>
 
-            <p className="mt-2 text-3xl font-semibold text-black dark:text-white flex items-center gap-2">
-              {summaryLoading && summary[item.key] === null
-                ? "…"
-                : summary[item.key] === null
-                  ? "—"
-                  : summary[item.key]?.toLocaleString()}
-              {isValidating && !summaryLoading && (
-                <span className="text-xs text-primary animate-pulse ml-2 font-normal">
-                  Updating...
-                </span>
-              )}
-            </p>
+                <p className="mt-2 flex items-center gap-2 text-3xl font-semibold tabular-nums text-black dark:text-white">
+                  {summaryLoading && summary[item.key] === null
+                    ? "…"
+                    : summary[item.key] === null
+                      ? "—"
+                      : summary[item.key]?.toLocaleString()}
+                  {isValidating && !summaryLoading && (
+                    <span className="ml-1 text-xs font-normal text-primary animate-pulse">
+                      Updating...
+                    </span>
+                  )}
+                </p>
 
-            <p className="mt-2 text-xs text-darklink">Number of donations</p>
-          </div>
-        ))}
+                <p className="mt-2 text-xs text-darklink">
+                  Number of donations
+                </p>
+              </div>
+
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${item.iconBoxClass}`}
+              >
+                <Icon icon={item.icon} className="text-2xl" />
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -1453,15 +1642,151 @@ export default function AdminDonationManager() {
           <option value="trash">Trash</option>
         </select>
 
-        <input
-          value={campaignId}
-          onChange={(e) => {
-            setCampaignId(e.target.value);
-            setPage(1);
-          }}
-          placeholder="Campaign ID (e.g. 12)"
-          className="rounded-md border border-ld bg-transparent px-3 py-2.5"
-        />
+        {/* Campaign Search with Click-to-Open Campaign Dropdown */}
+        <div ref={campaignBoxRef} className="relative">
+          <input
+            value={campaignFilter}
+            onFocus={() => setCampaignDropdownOpen(true)}
+            onClick={() => setCampaignDropdownOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setCampaignDropdownOpen(false);
+              }
+            }}
+            onChange={(e) => {
+              setCampaignFilter(e.target.value);
+              setSelectedCampaignId("");
+              setCampaignDropdownOpen(true);
+              setPage(1);
+            }}
+            placeholder="Search campaign name or #ID..."
+            className="w-full rounded-md border border-ld bg-transparent py-2.5 pl-3 pr-8 outline-none focus:border-primary"
+          />
+
+          {campaignFilter ? (
+            <button
+              type="button"
+              aria-label="Clear campaign filter"
+              onClick={() => {
+                setCampaignFilter("");
+                setSelectedCampaignId("");
+                setPage(1);
+              }}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-darklink hover:text-dark dark:hover:text-white"
+            >
+              <Icon
+                icon="solar:close-circle-line-duotone"
+                className="text-base"
+              />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="Toggle campaign list"
+              onClick={() => setCampaignDropdownOpen((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-darklink hover:text-dark dark:hover:text-white"
+            >
+              <Icon
+                icon={
+                  campaignDropdownOpen
+                    ? "solar:alt-arrow-up-linear"
+                    : "solar:alt-arrow-down-linear"
+                }
+                className="text-sm"
+              />
+            </button>
+          )}
+
+          {campaignDropdownOpen && (
+            <div className="absolute left-0 right-0 top-full z-40 mt-1.5 overflow-hidden rounded-xl border border-ld bg-white shadow-xl dark:bg-darkgray">
+              <div className="flex items-center justify-between border-b border-ld px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-darklink">
+                <span>
+                  {campaignFilter.trim()
+                    ? `Matching Campaigns (${filteredCampaignDropdown.length})`
+                    : "Select Campaign"}
+                </span>
+                {selectedCampaignId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCampaignId("");
+                      setCampaignFilter("");
+                      setPage(1);
+                    }}
+                    className="font-medium normal-case text-primary hover:underline"
+                  >
+                    All campaigns
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-72 overflow-y-auto p-1.5">
+                {filteredCampaignDropdown.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-sm text-darklink">
+                    No campaigns match &ldquo;{campaignFilter.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  filteredCampaignDropdown.map((c: any) => {
+                    const cid = String(c?.id ?? c?.ID ?? c?.campaign_id ?? "");
+                    const img = getCampaignOptionImage(c);
+                    const cBadge = getCampaignDropdownBadge(c?.status);
+                    const isPicked = selectedCampaignId === cid;
+
+                    return (
+                      <button
+                        key={cid}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCampaignId(cid);
+                          setCampaignFilter(
+                            String(c?.title || c?.campaign_name || `Campaign #${cid}`)
+                          );
+                          setCampaignDropdownOpen(false);
+                          setPage(1);
+                        }}
+                        className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          isPicked
+                            ? "bg-primary/10 text-primary"
+                            : "hover:bg-lightgray/70 dark:hover:bg-white/[0.06]"
+                        }`}
+                      >
+                        {img ? (
+                          <img
+                            src={img}
+                            alt=""
+                            className="h-10 w-10 shrink-0 rounded-lg object-cover shadow-xs"
+                          />
+                        ) : (
+                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-lightgray text-darklink dark:bg-dark">
+                            <Icon
+                              icon="solar:gallery-bold-duotone"
+                              className="text-lg"
+                            />
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-dark dark:text-white">
+                            {c?.title || c?.campaign_name || `Campaign #${cid}`}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-2 text-xs text-darklink">
+                            <span className="font-medium tabular-nums">
+                              #{cid}
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${cBadge.className}`}
+                            >
+                              {cBadge.label}
+                            </span>
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <input
           value={search}
@@ -1499,7 +1824,7 @@ export default function AdminDonationManager() {
       </div>
 
       {(status !== "all" ||
-        campaignId.trim() ||
+        hasCampaignFilter ||
         search.trim() ||
         hasDateFilter) && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1518,17 +1843,21 @@ export default function AdminDonationManager() {
               </button>
             )}
 
-            {campaignId.trim() && (
+            {hasCampaignFilter && (
               <button
                 type="button"
                 onClick={() => {
-                  setCampaignId("");
-                  setDebouncedCampaignId("");
+                  setCampaignFilter("");
+                  setSelectedCampaignId("");
                   setPage(1);
                 }}
                 className="rounded-full border border-ld px-3 py-1 text-xs hover:bg-lightgray"
               >
-                Campaign ID: {normalizeCampaignIdInput(campaignId)} ×
+                Campaign:{" "}
+                {selectedCampaignId
+                  ? `${campaignFilter.trim()} (#${selectedCampaignId})`
+                  : campaignFilter.trim()}{" "}
+                ×
               </button>
             )}
 
@@ -1571,8 +1900,8 @@ export default function AdminDonationManager() {
               type="button"
               onClick={() => {
                 setStatus("all");
-                setCampaignId("");
-                setDebouncedCampaignId("");
+                setCampaignFilter("");
+                setSelectedCampaignId("");
                 setSearch("");
                 setDebouncedSearch("");
                 setDateRange("all");

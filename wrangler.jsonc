@@ -17,15 +17,16 @@
 		}
 	],
 	"vars": {
+		"ADMIN_DONORS_D1_ENABLED": "true",
 		"ADMIN_FUNDRAISERS_D1_ENABLED": "true",
 		"ADMIN_WITHDRAWALS_D1_ENABLED": "true",
-		"ADMIN_DONORS_D1_ENABLED": "true",
 		"CAMPAIGNS_D1_ENABLED": "true",
+		"GROWFUND_SYNC_WORKER_URL": "https://sync-worker.mohamoud-ali15.workers.dev",
 		"HIILBOX_DIRECT_CARD_PAYMENT": "true",
+		"NEXT_PUBLIC_GFCM_API_URL": "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1",
 		"NEXT_PUBLIC_SITE_URL": "https://hiilboxfrontend.mohamoud-ali15.workers.dev",
-		"NEXT_PUBLIC_WORDPRESS_URL": "https://cms.hiilbox.com",
 		"NEXT_PUBLIC_WORDPRESS_API_URL": "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1",
-		"NEXT_PUBLIC_GFCM_API_URL": "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1"
+		"NEXT_PUBLIC_WORDPRESS_URL": "https://cms.hiilbox.com"
 	},
 	"observability": {
 		"logs": {
