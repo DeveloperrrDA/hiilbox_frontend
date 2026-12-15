@@ -9,26 +9,43 @@ import {
 
 const JSON_ROOT = String.fromCharCode(36);
 
-function safeParseJson(val: unknown): any {
+export function safeParseJson(val: unknown): any {
   if (val === null || val === undefined) return null;
-  if (typeof val !== "string") return val;
-  const trimmed = val.trim();
-  if (!trimmed) return null;
-  const first = trimmed[0];
-  if (first !== "{" && first !== "[" && first !== '"') return val;
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return val;
+  let current: any = val;
+
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (typeof current !== "string") break;
+    const trimmed = current.trim();
+    if (!trimmed) return null;
+    const first = trimmed[0];
+    if (first !== "{" && first !== "[" && first !== '"') break;
+    try {
+      current = JSON.parse(trimmed);
+    } catch {
+      break;
+    }
   }
+
+  return current;
+}
+
+export function isTruthyFlag(val: unknown): boolean {
+  if (val === true || val === 1) return true;
+  if (typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    return lower === "1" || lower === "true" || lower === "yes";
+  }
+  return false;
 }
 
 function extractRows(data: any): any[] {
   if (Array.isArray(data)) return data;
   if (Array.isArray(data?.data)) return data.data;
   if (Array.isArray(data?.data?.data)) return data.data.data;
+  if (Array.isArray(data?.data?.results)) return data.data.results;
   if (Array.isArray(data?.paginated?.results)) return data.paginated.results;
   if (Array.isArray(data?.results)) return data.results;
+  if (Array.isArray(data?.campaigns)) return data.campaigns;
   if (Array.isArray(data?.items)) return data.items;
   return [];
 }
@@ -37,7 +54,7 @@ export function userRoles(userResponse: any) {
   const source = userResponse?.data ?? userResponse ?? {};
   const raw = source?.roles ?? source?.role ?? source?.user_roles ?? [];
   return (Array.isArray(raw) ? raw : [raw]).map((r: any) =>
-    String(r).toLowerCase()
+    String(r ?? "").toLowerCase()
   );
 }
 
@@ -47,24 +64,98 @@ export function isAdminUser(userResponse: any) {
   );
 }
 
-function parseEntityId(raw: unknown): number {
-  if (raw === null || raw === undefined || raw === "") return 0;
-  const parsed = typeof raw === "string" ? safeParseJson(raw) : raw;
+export function parseEntityId(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") {
+    return 0;
+  }
 
-  if (typeof parsed === "number" || typeof parsed === "string") {
-    const n = Number(String(parsed).trim());
+  const parsed = typeof raw === "string" ? safeParseJson(raw) : raw;
+  if (typeof parsed === "boolean") return 0;
+
+  if (typeof parsed === "number") {
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  if (typeof parsed === "string") {
+    const trimmed = parsed.trim();
+    if (!/^\d+$/.test(trimmed)) return 0;
+    const n = Number(trimmed);
     return Number.isSafeInteger(n) && n > 0 ? n : 0;
   }
 
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const obj = parsed as Record<string, unknown>;
-    const candidate =
-      obj.id ?? obj.ID ?? obj.user_id ?? obj.fundraiser_id ?? 0;
-    const n = Number(candidate);
-    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+    const candidates = [obj.id, obj.ID, obj.user_id, obj.fundraiser_id];
+    for (const candidate of candidates) {
+      if (
+        candidate === null ||
+        candidate === undefined ||
+        typeof candidate === "boolean"
+      ) {
+        continue;
+      }
+      const str = String(candidate).trim();
+      if (!/^\d+$/.test(str)) continue;
+      const n = Number(str);
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    }
   }
 
   return 0;
+}
+
+/**
+ * Shared D1 SQL predicate matching `userId` (binds `[userId, userId]`) against a
+ * campaign's `fundraiser` column whether stored as JSON (`{"id":"2",...}`) or integer.
+ */
+export function buildFundraiserSqlMatch(column = "fundraiser"): string {
+  const pathId = "'" + JSON_ROOT + ".id'";
+  const pathUpperId = "'" + JSON_ROOT + ".ID'";
+  const pathUserId = "'" + JSON_ROOT + ".user_id'";
+  const pathFundraiserId = "'" + JSON_ROOT + ".fundraiser_id'";
+
+  return (
+    "(" +
+    "(json_valid(" +
+    column +
+    ") AND CAST(COALESCE(" +
+    "NULLIF(json_extract(" +
+    column +
+    ", " +
+    pathId +
+    "), ''), " +
+    "NULLIF(json_extract(" +
+    column +
+    ", " +
+    pathUpperId +
+    "), ''), " +
+    "NULLIF(json_extract(" +
+    column +
+    ", " +
+    pathUserId +
+    "), ''), " +
+    "NULLIF(json_extract(" +
+    column +
+    ", " +
+    pathFundraiserId +
+    "), '')" +
+    ") AS INTEGER) = ?) " +
+    "OR (" +
+    "COALESCE(TRIM(CAST(" +
+    column +
+    " AS TEXT)), '') != '' " +
+    "AND LOWER(TRIM(CAST(" +
+    column +
+    " AS TEXT))) != 'null' " +
+    "AND SUBSTR(LTRIM(CAST(" +
+    column +
+    " AS TEXT)), 1, 1) NOT IN ('{', '[') " +
+    "AND CAST(" +
+    column +
+    " AS INTEGER) = ?" +
+    ")" +
+    ")"
+  );
 }
 
 /**
@@ -109,29 +200,12 @@ export async function ownedCampaigns(req: NextRequest, userId: number) {
   const db = await getD1Database();
   if (db) {
     try {
-      const pathId = "'" + JSON_ROOT + ".id'";
-      const pathUpperId = "'" + JSON_ROOT + ".ID'";
-      const pathUserId = "'" + JSON_ROOT + ".user_id'";
-      const pathFundraiserId = "'" + JSON_ROOT + ".fundraiser_id'";
-
       const sql =
         "SELECT * FROM campaigns " +
         "WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('trash', 'trashed') " +
-        "AND (" +
-        "(json_valid(fundraiser) AND CAST(COALESCE(" +
-        "NULLIF(json_extract(fundraiser, " + pathId + "), ''), " +
-        "NULLIF(json_extract(fundraiser, " + pathUpperId + "), ''), " +
-        "NULLIF(json_extract(fundraiser, " + pathUserId + "), ''), " +
-        "NULLIF(json_extract(fundraiser, " + pathFundraiserId + "), '')" +
-        ") AS INTEGER) = ?) " +
-        "OR (" +
-        "COALESCE(TRIM(CAST(fundraiser AS TEXT)), '') != '' " +
-        "AND LOWER(TRIM(CAST(fundraiser AS TEXT))) != 'null' " +
-        "AND SUBSTR(LTRIM(CAST(fundraiser AS TEXT)), 1, 1) NOT IN ('{', '[') " +
-        "AND CAST(fundraiser AS INTEGER) = ?" +
-        ")" +
-        ") " +
-        "ORDER BY id DESC";
+        "AND " +
+        buildFundraiserSqlMatch("fundraiser") +
+        " ORDER BY id DESC";
 
       const [rowsRes, probeRes] = await db.batch([
         db.prepare(sql).bind(userId, userId),
@@ -140,31 +214,60 @@ export async function ownedCampaigns(req: NextRequest, userId: number) {
 
       if (probeRes?.results?.length) {
         return (rowsRes?.results || [])
-          .map((row: any) => ({
-            ...row,
-            id: Number(row.id),
-            images: safeParseJson(row.images) ?? [],
-            author: safeParseJson(row.author),
-            fundraiser: safeParseJson(row.fundraiser),
-            is_featured: Boolean(row.is_featured),
-            has_goal: Boolean(row.has_goal),
-            is_paused: Boolean(row.is_paused),
-            is_hidden: Boolean(row.is_hidden),
-            is_launched: Boolean(row.is_launched),
-            is_ended: Boolean(row.is_ended),
-          }))
+          .map((row: any) => {
+            const goalVal = Number(row?.goal_amount ?? row?.goal ?? 0);
+            const hasGoal =
+              row?.has_goal === undefined || row?.has_goal === null
+                ? goalVal > 0
+                : isTruthyFlag(row.has_goal);
+
+            return {
+              ...row,
+              id: Number(row.id),
+              images: safeParseJson(row.images) ?? [],
+              author: safeParseJson(row.author),
+              fundraiser: safeParseJson(row.fundraiser),
+              collaborators: safeParseJson(row.collaborators) ?? [],
+              is_featured: isTruthyFlag(row.is_featured),
+              has_goal: hasGoal,
+              is_paused: isTruthyFlag(row.is_paused),
+              is_hidden: isTruthyFlag(row.is_hidden),
+              is_launched: isTruthyFlag(row.is_launched),
+              is_ended: isTruthyFlag(row.is_ended),
+            };
+          })
           .filter((c: any) => isListedAsFundraiser(c, userId));
       }
     } catch (err) {
-      console.warn("[_owned] D1 ownedCampaigns failed, falling back to WP:", err);
+      console.warn(
+        "[_owned] D1 ownedCampaigns failed, falling back to WP:",
+        err
+      );
     }
   }
 
   // 2. WordPress REST API fallback (paginated, strictly filtered by `isListedAsFundraiser`)
-  const systemToken = await getSystemToken(req.nextUrl.origin);
-  const byId = new Map<number, any>();
+  let headers: Record<string, string>;
+  try {
+    const systemToken = await getSystemToken(req.nextUrl.origin);
+    headers = combinedHeaders(systemToken);
+  } catch {
+    const userAuth = req.headers.get("authorization") || "";
+    const apiKey =
+      process.env.GROWFUND_CLIENT_API_KEY ||
+      process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+      "";
+    headers = {
+      Accept: "application/json",
+      ...(userAuth ? { Authorization: userAuth } : {}),
+      ...(apiKey ? { "X-API-Key": apiKey } : {}),
+    };
+  }
 
-  for (let page = 1; page <= 10; page += 1) {
+  const byId = new Map<number, any>();
+  let totalFetched = 0;
+
+  for (let page = 1; page <= 25; page += 1) {
     const qs = new URLSearchParams({
       page: String(page),
       per_page: "100",
@@ -174,7 +277,7 @@ export async function ownedCampaigns(req: NextRequest, userId: number) {
     const { response, data }: { response: Response; data: any } =
       await growfundJson(`${apiBase}/campaigns?${qs.toString()}`, {
         method: "GET",
-        headers: combinedHeaders(systemToken),
+        headers,
       });
 
     if (!response.ok) {
@@ -187,6 +290,9 @@ export async function ownedCampaigns(req: NextRequest, userId: number) {
     }
 
     const batch = extractRows(data);
+    if (batch.length === 0) break;
+    totalFetched += batch.length;
+
     for (let i = 0; i < batch.length; i += 1) {
       const c = batch[i];
       if (isListedAsFundraiser(c, userId)) {
@@ -194,7 +300,24 @@ export async function ownedCampaigns(req: NextRequest, userId: number) {
       }
     }
 
-    if (batch.length < 100) break;
+    const meta = data?.pagination ?? data?.paginated ?? data?.data ?? data;
+    const expectedTotal = Number(meta?.total ?? data?.total ?? Number.NaN);
+    const totalPages = Number(
+      meta?.total_pages ?? meta?.last_page ?? Number.NaN
+    );
+    const hasMoreFlag = data?.has_more ?? meta?.has_more;
+
+    if (hasMoreFlag === false) break;
+    if (Number.isFinite(totalPages) && page >= totalPages) break;
+    if (Number.isFinite(expectedTotal) && totalFetched >= expectedTotal) break;
+    if (
+      !Number.isFinite(expectedTotal) &&
+      !Number.isFinite(totalPages) &&
+      hasMoreFlag !== true &&
+      batch.length < 100
+    ) {
+      break;
+    }
   }
 
   return Array.from(byId.values()).sort(

@@ -22,7 +22,7 @@ const Chart = dynamic(() => import("react-apexcharts"), { ssr: false });
 
 const USD_SIGN = String.fromCharCode(36);
 
-const PAID_STATUS_SET = new Set([
+const COMPLETED_STATUS_SET = new Set([
   "paid",
   "completed",
   "complete",
@@ -31,8 +31,10 @@ const PAID_STATUS_SET = new Set([
   "successful",
 ]);
 
-const NON_COMPLETED_PAYMENT_SET = new Set([
+const NON_COMPLETED_STATUS_SET = new Set([
   "pending",
+  "processing",
+  "on-hold",
   "unpaid",
   "failed",
   "cancelled",
@@ -46,22 +48,105 @@ const NON_COMPLETED_PAYMENT_SET = new Set([
 
 const EXCLUDED_STATUS_SET = new Set(["trash", "trashed"]);
 
-interface IntervalBucket {
-  label: string;
-  startMs: number;
-  endMs: number;
+const PLACEHOLDER_EMAIL_VALUES = new Set([
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "-",
+  "—",
+  "anonymous",
+  "guest",
+]);
+
+const PLACEHOLDER_EMAIL_LOCAL_PARTS = new Set([
+  "guest",
+  "anonymous",
+  "noemail",
+  "no-email",
+  "noreply",
+  "no-reply",
+]);
+
+interface AnalyticsMetricsView {
+  totalDonation: number;
+  netDonation: number;
+  netDonationMicro5: number;
+  hasExactNet: boolean;
+  averageDonation: number;
+  totalDonors: number;
+  totalDonationsCount: number;
 }
 
-interface BreakdownItem {
+interface RevenuePointView {
+  label: string;
+  grossValue: number;
+  netValue: number | null;
+}
+
+interface DonorOverTimePointView {
+  label: string;
+  firstTime: number;
+  recurring: number;
+  total: number;
+}
+
+interface TopCampaignItemView {
+  id: string;
+  title: string;
+  hasGoal: boolean;
+  goal: number;
+  grossRaised: number;
+  netRaisedMicro5: number | null;
+  donorsCount: number;
+  donationsCount: number;
+}
+
+interface TopDonorItemView {
+  key: string;
+  name: string;
+  email: string;
+  grossTotal: number;
+  netTotalMicro5: number | null;
+  count: number;
+}
+
+interface RecentContributionItemView {
+  key: string;
+  donorName: string;
+  campaignTitle: string;
+  dateLabel: string;
+  grossAmount: number;
+  netAmountMicro5: number;
+  hasExactNet: boolean;
+  status: string;
+}
+
+interface BreakdownRowView {
   date: string;
   donors: number;
-  totalDonationMicro5: number;
-  netDonationMicro5: number;
+  totalContributions: number;
+  netPayout: number;
+  netPayoutMicro5: number;
+  hasExactNet: boolean;
 }
 
-interface AnalyticsBundle {
-  campaigns: any[];
-  donations: any[];
+interface NormalizedAnalyticsView {
+  metrics: AnalyticsMetricsView;
+  revenueChart: RevenuePointView[];
+  donorOverTime: DonorOverTimePointView[];
+  topCampaigns: TopCampaignItemView[];
+  topDonors: TopDonorItemView[];
+  recentDonations: RecentContributionItemView[];
+  revenueBreakdown: BreakdownRowView[];
+}
+
+interface ClientIntervalBucket {
+  label: string;
+  donorOverTimeLabel: string;
+  startKey: string;
+  endKey: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -151,202 +236,26 @@ function formatMicro5Money(micro5: number): string {
 }
 
 /* -------------------------------------------------------------------------- */
-/*                     Dynamic Interval Bucket Builder                        */
-/* -------------------------------------------------------------------------- */
-
-function buildIntervalBuckets(
-  startDateStr: string,
-  endDateStr: string,
-  options?: { padShortRanges?: boolean }
-): IntervalBucket[] {
-  const padShortRanges = options?.padShortRanges ?? true;
-  const start = new Date(startDateStr + "T00:00:00");
-  const end = new Date(endDateStr + "T00:00:00");
-  if (
-    Number.isNaN(start.getTime()) ||
-    Number.isNaN(end.getTime()) ||
-    start > end
-  ) {
-    return [];
-  }
-
-  const diffDays = Math.round(
-    (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)
-  );
-
-  const actualStart = new Date(start);
-  const actualEnd = new Date(end);
-
-  if (padShortRanges) {
-    if (diffDays === 0) {
-      actualStart.setDate(start.getDate() - 5);
-      actualEnd.setDate(start.getDate() + 6);
-    } else if (diffDays > 0 && diffDays <= 12) {
-      const pad = 12 - diffDays;
-      const padStart = Math.floor(pad / 2);
-      const padEnd = pad - padStart;
-      actualStart.setDate(start.getDate() - padStart);
-      actualEnd.setDate(end.getDate() + padEnd);
-    }
-  }
-
-  const adjustedDiff = Math.round(
-    (actualEnd.getTime() - actualStart.getTime()) / (1000 * 60 * 60 * 24)
-  );
-  const floorMs = new Date(actualStart).setHours(0, 0, 0, 0);
-  const ceilMs = new Date(actualEnd).setHours(23, 59, 59, 999);
-  const sameYear = actualStart.getFullYear() === actualEnd.getFullYear();
-  const buckets: IntervalBucket[] = [];
-
-  if (adjustedDiff <= 12) {
-    for (
-      let d = new Date(actualStart);
-      d <= actualEnd;
-      d.setDate(d.getDate() + 1)
-    ) {
-      const lbl = d.toLocaleDateString(
-        "en-US",
-        !padShortRanges && adjustedDiff === 0
-          ? { month: "short", day: "numeric", year: "numeric" }
-          : sameYear
-            ? { month: "short", day: "numeric" }
-            : { month: "short", day: "numeric", year: "2-digit" }
-      );
-      buckets.push({
-        label: lbl,
-        startMs: new Date(d).setHours(0, 0, 0, 0),
-        endMs: new Date(d).setHours(23, 59, 59, 999),
-      });
-    }
-  } else if (adjustedDiff <= 35) {
-    const chunkSize = Math.ceil(adjustedDiff / 12);
-    for (
-      let d = new Date(actualStart);
-      d <= actualEnd;
-      d.setDate(d.getDate() + chunkSize)
-    ) {
-      const chunkEnd = new Date(d);
-      chunkEnd.setDate(chunkEnd.getDate() + chunkSize - 1);
-      if (chunkEnd > actualEnd) chunkEnd.setTime(actualEnd.getTime());
-
-      const l1 = d.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      });
-      const l2 = chunkEnd.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      });
-
-      let lbl = l1;
-      if (l1 !== l2) {
-        const m1 = l1.split(" ")[0];
-        const m2 = l2.split(" ")[0];
-        lbl = m1 === m2 ? l1 + " - " + l2.split(" ")[1] : l1 + " - " + l2;
-      }
-
-      buckets.push({
-        label: lbl,
-        startMs: new Date(d).setHours(0, 0, 0, 0),
-        endMs: new Date(chunkEnd).setHours(23, 59, 59, 999),
-      });
-    }
-  } else if (adjustedDiff <= 95) {
-    const chunkSize = Math.ceil(adjustedDiff / 12);
-    for (
-      let d = new Date(actualStart);
-      d <= actualEnd;
-      d.setDate(d.getDate() + chunkSize)
-    ) {
-      const chunkEnd = new Date(d);
-      chunkEnd.setDate(chunkEnd.getDate() + chunkSize - 1);
-      if (chunkEnd > actualEnd) chunkEnd.setTime(actualEnd.getTime());
-
-      const l1 = d.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      });
-      const l2 = chunkEnd.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      });
-
-      buckets.push({
-        label: l1 === l2 ? l1 : l1 + " - " + l2,
-        startMs: new Date(d).setHours(0, 0, 0, 0),
-        endMs: new Date(chunkEnd).setHours(23, 59, 59, 999),
-      });
-    }
-  } else if (adjustedDiff <= 366) {
-    let currentMonth = new Date(
-      actualStart.getFullYear(),
-      actualStart.getMonth(),
-      1
-    );
-    while (currentMonth <= actualEnd) {
-      const lbl = currentMonth.toLocaleDateString("en-US", {
-        month: "short",
-        year: "numeric",
-      });
-      const nextMonth = new Date(
-        currentMonth.getFullYear(),
-        currentMonth.getMonth() + 1,
-        1
-      );
-      buckets.push({
-        label: lbl,
-        startMs: Math.max(currentMonth.getTime(), floorMs),
-        endMs: Math.min(nextMonth.getTime() - 1, ceilMs),
-      });
-      currentMonth = nextMonth;
-    }
-  } else {
-    let y = actualStart.getFullYear();
-    let q = Math.floor(actualStart.getMonth() / 3) + 1;
-    const endY = actualEnd.getFullYear();
-    const endQ = Math.floor(actualEnd.getMonth() / 3) + 1;
-
-    while (y < endY || (y === endY && q <= endQ)) {
-      const lbl = "Q" + String(q) + " " + String(y);
-      const rawStartMs = new Date(y, (q - 1) * 3, 1).getTime();
-      const rawEndMs = new Date(y, q * 3, 0, 23, 59, 59, 999).getTime();
-      buckets.push({
-        label: lbl,
-        startMs: Math.max(rawStartMs, floorMs),
-        endMs: Math.min(rawEndMs, ceilMs),
-      });
-      q += 1;
-      if (q > 4) {
-        q = 1;
-        y += 1;
-      }
-    }
-  }
-
-  return buckets;
-}
-
-/* -------------------------------------------------------------------------- */
 /*                         Data & Identity Helpers                            */
 /* -------------------------------------------------------------------------- */
 
-function parseJsonObj(raw: any): Record<string, any> | null {
-  if (!raw) return null;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (trimmed.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-          ? parsed
-          : null;
-      } catch {
-        return null;
-      }
+function parseJsonObj(raw: unknown): Record<string, any> | null {
+  let current: unknown = raw;
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (typeof current !== "string") break;
+    const trimmed = current.trim();
+    if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith('"'))) {
+      break;
     }
-    return null;
+    try {
+      current = JSON.parse(trimmed);
+    } catch {
+      break;
+    }
   }
-  return typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  return current && typeof current === "object" && !Array.isArray(current)
+    ? (current as Record<string, any>)
+    : null;
 }
 
 function cleanText(val: unknown): string {
@@ -358,6 +267,15 @@ function cleanText(val: unknown): string {
   return trimmed;
 }
 
+function isTruthyFlag(val: unknown): boolean {
+  if (val === true || val === 1) return true;
+  if (typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    return lower === "1" || lower === "true" || lower === "yes";
+  }
+  return false;
+}
+
 function isPlaceholderName(val: string): boolean {
   const lower = val.trim().toLowerCase();
   return (
@@ -367,61 +285,57 @@ function isPlaceholderName(val: string): boolean {
     lower === "guest donor" ||
     lower === "unknown" ||
     lower === "unknown donor" ||
-    lower === "—"
+    lower === "—" ||
+    lower === "-"
   );
 }
 
 function isAnonymousFlag(r: any): boolean {
-  const v = r?.is_anonymous ?? r?.anonymous;
-  return (
-    v === true ||
-    v === 1 ||
-    String(v ?? "").trim().toLowerCase() === "true" ||
-    String(v ?? "").trim() === "1"
-  );
+  return isTruthyFlag(r?.is_anonymous ?? r?.anonymous);
 }
 
-function rows(v: any): any[] {
+function parsePositiveInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined || typeof raw === "boolean") {
+    return null;
+  }
+  const str = String(raw).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const n = Number(str);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function normalizeValidEmail(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase();
+  if (!cleaned || PLACEHOLDER_EMAIL_VALUES.has(cleaned)) return null;
+
+  const atIdx = cleaned.indexOf("@");
+  if (atIdx <= 0 || atIdx === cleaned.length - 1) return null;
+
+  const localPart = cleaned.slice(0, atIdx);
+  const domain = cleaned.slice(atIdx + 1);
+  if (
+    !domain.includes(".") ||
+    domain.startsWith(".") ||
+    domain.endsWith(".") ||
+    PLACEHOLDER_EMAIL_LOCAL_PARTS.has(localPart)
+  ) {
+    return null;
+  }
+
+  return cleaned;
+}
+
+function rowsFromPayload(v: any): any[] {
   if (Array.isArray(v)) return v;
   if (Array.isArray(v?.data?.results)) return v.data.results;
   if (Array.isArray(v?.data)) return v.data;
   if (Array.isArray(v?.data?.data)) return v.data.data;
   if (Array.isArray(v?.donations)) return v.donations;
-  if (Array.isArray(v?.donors)) return v.donors;
   if (Array.isArray(v?.campaigns)) return v.campaigns;
   if (Array.isArray(v?.paginated?.results)) return v.paginated.results;
   if (Array.isArray(v?.results)) return v.results;
   return [];
-}
-
-function totalFromMeta(v: any, fallbackCount: number): number {
-  const candidates = [
-    v?.data?.total,
-    v?.total,
-    v?.data?.pagination?.total,
-    v?.pagination?.total,
-    v?.paginated?.total,
-    v?.data?.data?.total,
-  ];
-  for (const c of candidates) {
-    const n = Number(c);
-    if (Number.isFinite(n) && n >= 0) return n;
-  }
-  return fallbackCount;
-}
-
-function isD1Response(res: Response, json: any): boolean {
-  const sourceHeader = String(res.headers.get("X-Hiilbox-Source") ?? "")
-    .trim()
-    .toLowerCase();
-  if (sourceHeader === "d1-edge") return true;
-  return Boolean(
-    json &&
-      typeof json === "object" &&
-      json.pagination &&
-      json.paginated &&
-      Array.isArray(json.data)
-  );
 }
 
 function first(r: any, ...keys: string[]) {
@@ -446,6 +360,28 @@ function num(r: any, ...keys: string[]): number {
   return Number.isFinite(v) ? v : 0;
 }
 
+function metricNumber(rawMetric: any): number {
+  if (rawMetric === null || rawMetric === undefined) return 0;
+  if (typeof rawMetric === "number") {
+    return Number.isFinite(rawMetric) ? rawMetric : 0;
+  }
+  if (typeof rawMetric === "string") {
+    const n = Number(rawMetric.replace(/[^0-9.-]/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (typeof rawMetric === "object") {
+    const candidate =
+      rawMetric.amount ??
+      rawMetric.value ??
+      rawMetric.total ??
+      rawMetric.count ??
+      0;
+    const n = Number(candidate);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
 function donationId(r: any): string {
   return String(first(r, "id", "donation_id", "uid") ?? "").trim();
 }
@@ -456,32 +392,47 @@ function donationAmountMicro5(r: any): number {
   );
 }
 
-function donationAmount(r: any): number {
-  return micro5ToNumber(donationAmountMicro5(r));
-}
-
 /**
- * Computes exact 5-decimal net amount (`total donation - processing fees`),
- * where processing fees = `gateway_fee + platform_fee` in minor units.
+ * Exact 5-decimal net calculation (`amount - (gateway_fee + platform_fee)`):
+ * 1. Uses `net_amount_exact` when provided by D1.
+ * 2. Uses `gateway_fee` + `platform_fee` in minor units (never `processing_fee`).
+ * 3. Falls back to `[GFCM fees]` in `notes` (major units) on raw WP rows.
  */
-function donationNetMicro5(r: any): number {
-  const hasFeeFields =
+function resolveDonationNet(r: any): { micro5: number; hasExact: boolean } {
+  if (
+    typeof r?.net_amount_exact === "string" &&
+    r.net_amount_exact.trim() !== ""
+  ) {
+    return { micro5: dollarsToMicro5(r.net_amount_exact), hasExact: true };
+  }
+
+  const hasDirectFeeCols =
     (r?.gateway_fee !== undefined && r?.gateway_fee !== null) ||
-    (r?.processing_fee !== undefined && r?.processing_fee !== null) ||
-    (r?.payment_gateway_fee !== undefined && r?.payment_gateway_fee !== null) ||
     (r?.platform_fee !== undefined && r?.platform_fee !== null);
 
-  if (hasFeeFields) {
+  if (hasDirectFeeCols) {
     const grossMicro5 = donationAmountMicro5(r);
-    const gatewayRaw =
-      r?.gateway_fee !== undefined &&
-      r?.gateway_fee !== null &&
-      Number(r.gateway_fee) !== 0
-        ? r.gateway_fee
-        : r?.processing_fee ?? r?.payment_gateway_fee ?? 0;
-    const gatewayMicro5 = centsToMicro5(gatewayRaw);
+    const gatewayMicro5 = centsToMicro5(r?.gateway_fee ?? 0);
     const platformMicro5 = centsToMicro5(r?.platform_fee ?? 0);
-    return Math.max(0, grossMicro5 - (gatewayMicro5 + platformMicro5));
+    return {
+      micro5: Math.max(0, grossMicro5 - (gatewayMicro5 + platformMicro5)),
+      hasExact: true,
+    };
+  }
+
+  const notes = typeof r?.notes === "string" ? r.notes : "";
+  if (notes && notes.includes("[GFCM fees]")) {
+    const grossMicro5 = donationAmountMicro5(r);
+    const gwMatch = notes.match(
+      /Total Gateway Fee:\s*\$([0-9]+(?:\.[0-9]+)?)/i
+    );
+    const pfMatch = notes.match(/Platform Fee:\s*\$([0-9]+(?:\.[0-9]+)?)/i);
+    const gwMicro5 = gwMatch ? dollarsToMicro5(gwMatch[1]) : 0;
+    const pfMicro5 = pfMatch ? dollarsToMicro5(pfMatch[1]) : 0;
+    return {
+      micro5: Math.max(0, grossMicro5 - (gwMicro5 + pfMicro5)),
+      hasExact: true,
+    };
   }
 
   const direct = first(
@@ -492,23 +443,19 @@ function donationNetMicro5(r: any): number {
     "net_donation"
   );
   if (direct !== undefined && direct !== null && String(direct).trim() !== "") {
-    return dollarsToMicro5(direct);
+    return { micro5: dollarsToMicro5(direct), hasExact: false };
   }
 
-  return donationAmountMicro5(r);
+  return { micro5: donationAmountMicro5(r), hasExact: false };
 }
 
-function donationStatus(r: any): string {
-  const raw = String(first(r, "status", "donation_status") ?? "")
-    .trim()
-    .toLowerCase();
-  if (raw) return raw;
-  return String(first(r, "payment_status", "order_status") ?? "")
-    .trim()
-    .toLowerCase();
-}
+/**
+ * Primary donation `status` takes priority over `payment_status`.
+ */
+function isCompletedDonation(r: any): boolean {
+  if (!r || typeof r !== "object") return false;
+  if (r?.is_trashed === true || r?.is_deleted === true) return false;
 
-function isSuccessful(r: any): boolean {
   const rawStatus = String(first(r, "status", "donation_status") ?? "")
     .trim()
     .toLowerCase();
@@ -516,50 +463,77 @@ function isSuccessful(r: any): boolean {
     .trim()
     .toLowerCase();
 
-  if (EXCLUDED_STATUS_SET.has(rawStatus) || EXCLUDED_STATUS_SET.has(payStatus)) {
+  if (
+    EXCLUDED_STATUS_SET.has(rawStatus) ||
+    EXCLUDED_STATUS_SET.has(payStatus)
+  ) {
     return false;
   }
-  if (payStatus && NON_COMPLETED_PAYMENT_SET.has(payStatus)) {
-    return false;
+
+  if (rawStatus) {
+    if (NON_COMPLETED_STATUS_SET.has(rawStatus)) return false;
+    if (COMPLETED_STATUS_SET.has(rawStatus)) return true;
   }
+
   if (payStatus) {
-    return PAID_STATUS_SET.has(payStatus);
+    if (NON_COMPLETED_STATUS_SET.has(payStatus)) return false;
+    if (COMPLETED_STATUS_SET.has(payStatus)) return true;
   }
-  return PAID_STATUS_SET.has(rawStatus);
+
+  return false;
 }
 
-function donationDate(r: any): Date | null {
-  const raw = first(
-    r,
-    "created_at",
-    "date_created",
-    "date",
-    "created",
-    "paid_at",
-    "completed_at"
-  );
+function extractYmd(raw: unknown): string | null {
   if (!raw) return null;
   const str = String(raw).trim();
-  if (!str) return null;
-  if (str.length === 10 && str[4] === "-" && str[7] === "-") {
-    const localDay = new Date(str + "T00:00:00");
-    return Number.isNaN(localDay.getTime()) ? null : localDay;
-  }
+  const m = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (m) return m[1];
   const normalized =
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
-  const d = new Date(normalized);
-  return !Number.isNaN(d.getTime()) ? d : null;
+  const dt = new Date(normalized);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString().slice(0, 10);
 }
 
-function campaignId(r: any): number {
+function donationDateRaw(r: any): string {
+  return String(
+    first(
+      r,
+      "created_at",
+      "date_created",
+      "date",
+      "created",
+      "paid_at",
+      "completed_at"
+    ) ?? ""
+  ).trim();
+}
+
+function formatDateLabel(raw: string): string {
+  if (!raw) return "—";
+  const ymd = extractYmd(raw);
+  if (ymd) {
+    const [y, m, d] = ymd.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    }
+  }
+  return raw;
+}
+
+function campaignIdOf(r: any): number {
   const parsedCamp = parseJsonObj(r?.campaign);
   const raw =
     r?.campaign_id ?? parsedCamp?.id ?? r?.campaign?.id ?? r?.fund_id ?? 0;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return parsePositiveInt(raw) ?? 0;
 }
 
-function campaignTitle(r: any): string {
+function campaignTitleOf(r: any): string {
   const parsedCamp = parseJsonObj(r?.campaign);
   return cleanText(
     parsedCamp?.title ??
@@ -571,77 +545,38 @@ function campaignTitle(r: any): string {
   );
 }
 
-function extractEntityId(raw: any): number {
-  if (raw === null || raw === undefined || raw === "") return 0;
-  if (typeof raw === "number" || typeof raw === "string") {
-    const trimmed = String(raw).trim();
-    if (trimmed.startsWith("{")) {
-      const parsed = parseJsonObj(trimmed);
-      const pid = Number(parsed?.id ?? parsed?.ID ?? parsed?.user_id ?? 0);
-      return Number.isFinite(pid) && pid > 0 ? pid : 0;
-    }
-    const n = Number(trimmed);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  }
-  if (typeof raw === "object") {
-    const n = Number(raw?.id ?? raw?.ID ?? raw?.user_id ?? 0);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  }
-  return 0;
-}
-
-function isListedAsFundraiser(campaign: any, userId: number): boolean {
-  if (!campaign || !userId) return false;
+/**
+ * Strictly checks `campaign.fundraiser` / `campaign.fundraiser_id` (matching `_owned.ts`).
+ * Never falls back to `author` / `created_by`.
+ */
+function isStrictFundraiserCampaign(campaign: any, userId: number): boolean {
+  if (!campaign || !Number.isSafeInteger(userId) || userId <= 0) return false;
   const st = String(campaign?.status ?? "").trim().toLowerCase();
   if (EXCLUDED_STATUS_SET.has(st)) return false;
 
-  const ownerIds = [
-    extractEntityId(campaign?.fundraiser),
-    extractEntityId(campaign?.fundraiser_id),
-    extractEntityId(campaign?.author),
-    extractEntityId(campaign?.author_id),
-    extractEntityId(campaign?.creator),
-    extractEntityId(campaign?.creator_id),
-    extractEntityId(campaign?.user_id),
-    extractEntityId(campaign?.created_by),
-    extractEntityId(campaign?.owner_id),
-  ].filter((n) => n > 0);
+  const parsedFundraiser = parseJsonObj(campaign?.fundraiser);
+  const candidates = [
+    campaign?.fundraiser,
+    campaign?.fundraiser_id,
+    parsedFundraiser?.id,
+    parsedFundraiser?.ID,
+    parsedFundraiser?.user_id,
+    parsedFundraiser?.fundraiser_id,
+  ];
 
-  return ownerIds.includes(userId);
+  for (const c of candidates) {
+    const id = parsePositiveInt(c);
+    if (id !== null && id === userId) return true;
+  }
+  return false;
 }
 
-function extractDonorId(r: any): number {
-  const d = parseJsonObj(r?.donor) ?? parseJsonObj(r?.user) ?? {};
-  const n = Number(
-    d?.id ?? d?.ID ?? d?.user_id ?? r?.donor_id ?? r?.user_id ?? 0
-  );
-  return Number.isSafeInteger(n) && n > 0 ? n : 0;
-}
-
-function extractRawDonorEmail(r: any): string {
-  const d = parseJsonObj(r?.donor) ?? parseJsonObj(r?.user) ?? {};
-  return cleanText(
-    d?.email ??
-      d?.user_email ??
-      r?.donor_email ??
-      r?.email ??
-      r?.user_email ??
-      ""
-  ).toLowerCase();
-}
-
-/**
- * Role-aware donor name resolution:
- * - Fundraiser mode: returns `"Anonymous"` whenever `is_anonymous` is true.
- * - Admin mode: reveals `first_name` + `last_name` from `r.donor` even when `is_anonymous` is true.
- */
 function resolveDonorName(r: any, isAdmin: boolean): string {
   if (!isAdmin && isAnonymousFlag(r)) {
     return "Anonymous";
   }
 
   const d = parseJsonObj(r?.donor) ?? parseJsonObj(r?.user) ?? {};
-
   const dFirst = cleanText(d.first_name);
   const dLast = cleanText(d.last_name);
   const combinedDonor = [dFirst, dLast]
@@ -664,22 +599,11 @@ function resolveDonorName(r: any, isAdmin: boolean): string {
   if (combinedRow) return combinedRow;
 
   for (const candidate of [
-    r?.donor_name,
-    r?.full_name,
-    r?.display_name,
-    r?.name,
-  ]) {
-    const cleaned = cleanText(candidate);
-    if (cleaned && !isPlaceholderName(cleaned)) return cleaned;
-  }
-
-  for (const candidate of [
     d.username,
     d.email,
     d.user_email,
     r?.donor_email,
     r?.email,
-    r?.user_email,
   ]) {
     const cleaned = cleanText(candidate);
     if (cleaned) return cleaned;
@@ -688,306 +612,896 @@ function resolveDonorName(r: any, isAdmin: boolean): string {
   return isAnonymousFlag(r) ? "Anonymous" : "Guest";
 }
 
-function resolveDonorEmailForRole(r: any, isAdmin: boolean): string {
-  if (!isAdmin && isAnonymousFlag(r)) {
-    return "";
+/* -------------------------------------------------------------------------- */
+/*       Pre-Grouped WP & D1 Payload Parser + Raw Donations Fallback          */
+/* -------------------------------------------------------------------------- */
+
+function hasPreGroupedSections(payload: any): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return false;
   }
-  return extractRawDonorEmail(r);
-}
-
-function buildEmailToIdMap(list: any[], isAdmin: boolean): Map<string, number> {
-  const map = new Map<string, number>();
-  for (let i = 0; i < list.length; i += 1) {
-    const r = list[i];
-    if (!isAdmin && isAnonymousFlag(r)) continue;
-    const id = extractDonorId(r);
-    const email = extractRawDonorEmail(r);
-    if (id > 0 && email && !map.has(email)) {
-      map.set(email, id);
-    }
-  }
-  return map;
-}
-
-function resolveDonorKey(
-  r: any,
-  fallbackIndex: number,
-  isAdmin: boolean,
-  emailToId: Map<string, number>
-): string {
-  if (!isAdmin && isAnonymousFlag(r)) {
-    return "anon:" + (donationId(r) || String(fallbackIndex));
-  }
-
-  const directId = extractDonorId(r);
-  const email = extractRawDonorEmail(r);
-  const resolvedId =
-    directId > 0 ? directId : email ? emailToId.get(email) ?? 0 : 0;
-
-  if (resolvedId > 0) {
-    return "id:" + String(resolvedId);
-  }
-  if (email) {
-    return "email:" + email;
-  }
-  return "guest:" + (donationId(r) || String(fallbackIndex));
-}
-
-function campaignName(c: any): string {
-  const title = cleanText(first(c, "title", "name", "post_title"));
-  if (title) return title;
-  const id = first(c, "id", "ID", "campaign_id");
-  return id ? "Campaign #" + String(id) : "Campaign";
-}
-
-function campaignGoal(c: any): number {
-  return num(c, "goal_amount", "goal", "target_amount", "funding_goal");
-}
-
-function formatDate(d: Date | null): string {
-  if (!d) return "—";
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-}
-
-function bucketSeries(
-  allPaidDonations: any[],
-  buckets: IntervalBucket[],
-  mode: "revenue" | "donors",
-  useNetAmount: boolean,
-  isAdmin: boolean,
-  emailToId: Map<string, number>
-) {
-  if (buckets.length === 0) return [];
-
-  const totalsMicro5ByIdx = new Array<number>(buckets.length).fill(0);
-  const setsByIdx = buckets.map(() => new Set<string>());
-
-  for (let idx = 0; idx < allPaidDonations.length; idx += 1) {
-    const r = allPaidDonations[idx];
-    const dt = donationDate(r);
-    if (!dt) continue;
-    const ts = dt.getTime();
-    const bIdx = buckets.findIndex((b) => ts >= b.startMs && ts <= b.endMs);
-    if (bIdx === -1) continue;
-
-    if (mode === "revenue") {
-      totalsMicro5ByIdx[bIdx] += useNetAmount
-        ? donationNetMicro5(r)
-        : donationAmountMicro5(r);
-    } else {
-      setsByIdx[bIdx].add(resolveDonorKey(r, idx, isAdmin, emailToId));
-    }
-  }
-
-  return buckets.map((b, idx) => ({
-    label: b.label,
-    value:
-      mode === "revenue"
-        ? micro5ToNumber(totalsMicro5ByIdx[idx])
-        : setsByIdx[idx].size,
-  }));
-}
-
-function resolveRangeBounds(
-  range: DateRangeKey,
-  customStart: string,
-  customEnd: string
-): { startMs: number | null; endMs: number | null } {
-  if (range === "custom") {
-    const startMs = customStart
-      ? new Date(customStart + "T00:00:00.000").getTime()
-      : null;
-    const endMs = customEnd
-      ? new Date(customEnd + "T23:59:59.999").getTime()
-      : null;
-    if (startMs !== null && endMs !== null && startMs > endMs) {
-      return { startMs: endMs, endMs: startMs };
-    }
-    return { startMs, endMs };
-  }
-
-  if (range === "all") {
-    return { startMs: null, endMs: null };
-  }
-
-  const preset = getDateRange(range);
-  const startMs = preset.start
-    ? new Date(
-        preset.start.getFullYear(),
-        preset.start.getMonth(),
-        preset.start.getDate(),
-        0,
-        0,
-        0,
-        0
-      ).getTime()
-    : null;
-  const endMs = preset.end
-    ? new Date(
-        preset.end.getFullYear(),
-        preset.end.getMonth(),
-        preset.end.getDate(),
-        23,
-        59,
-        59,
-        999
-      ).getTime()
-    : null;
-
-  return { startMs, endMs };
-}
-
-function dedupePaidDonations(rawList: any[], allowedIds?: Set<number>): any[] {
-  const seenIds = new Set<string>();
-  const seenFallback = new Set<string>();
-  const result: any[] = [];
-
-  for (let idx = 0; idx < rawList.length; idx += 1) {
-    const d = rawList[idx];
-    if (allowedIds) {
-      const cid = campaignId(d);
-      if (!cid || !allowedIds.has(cid)) continue;
-    }
-    if (!isSuccessful(d)) continue;
-
-    const idKey = donationId(d);
-    if (idKey) {
-      if (seenIds.has(idKey)) continue;
-      seenIds.add(idKey);
-      result.push(d);
-      continue;
-    }
-
-    const fbKey =
-      String(campaignId(d)) +
-      "|" +
-      String(donationDate(d)?.getTime() ?? 0) +
-      "|" +
-      String(donationAmountMicro5(d)) +
-      "|" +
-      String(idx);
-    if (seenFallback.has(fbKey)) continue;
-    seenFallback.add(fbKey);
-    result.push(d);
-  }
-
-  return result;
-}
-
-function mergeCampaigns(sources: any[][]): any[] {
-  const byId = new Map<string, any>();
-
-  for (let sIdx = 0; sIdx < sources.length; sIdx += 1) {
-    const list = sources[sIdx];
-    for (let idx = 0; idx < list.length; idx += 1) {
-      const c = list[idx];
-      const st = String(c?.status ?? "").trim().toLowerCase();
-      if (EXCLUDED_STATUS_SET.has(st)) continue;
-
-      const idNum = Number(c?.id ?? c?.ID ?? c?.campaign_id ?? 0);
-      const key =
-        idNum > 0
-          ? "id:" + String(idNum)
-          : "row:" + String(sIdx) + ":" + String(idx);
-      const existing = byId.get(key);
-      if (!existing) {
-        byId.set(key, c);
-      } else {
-        byId.set(key, {
-          ...existing,
-          ...c,
-          title: cleanText(c?.title) || cleanText(existing?.title),
-          goal_amount:
-            Number(c?.goal_amount ?? 0) > 0
-              ? c.goal_amount
-              : existing?.goal_amount,
-          fundraiser: c?.fundraiser ?? existing?.fundraiser,
-          author: c?.author ?? existing?.author,
-        });
-      }
-    }
-  }
-
-  return Array.from(byId.values());
-}
-
-function hasCompleteDonationMetadata(donationList: any[]): boolean {
-  if (donationList.length === 0) return true;
-  return donationList.some(
-    (d: any) =>
-      d?.campaign_id !== undefined ||
-      d?.campaign !== undefined ||
-      d?.donor !== undefined ||
-      d?.donor_id !== undefined
+  return Boolean(
+    payload.metrics ||
+      Array.isArray(payload.revenue_breakdown) ||
+      Array.isArray(payload["revenue-breakdown"]) ||
+      Array.isArray(payload.revenue_chart) ||
+      Array.isArray(payload["revenue-chart"])
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/*              Fast D1 Batched Endpoint + WP Fallback Fetchers               */
-/* -------------------------------------------------------------------------- */
+function parsePreGroupedPayload(
+  payload: Record<string, any>,
+  isAdmin: boolean
+): NormalizedAnalyticsView {
+  const m = payload.metrics ?? {};
+  const rawRevenueChart: any[] =
+    payload.revenue_chart ?? payload["revenue-chart"] ?? [];
+  const rawBreakdown: any[] =
+    payload.revenue_breakdown ?? payload["revenue-breakdown"] ?? [];
+  const rawDonorOverTime: any[] =
+    payload.donor_over_time ?? payload["donor-over-time"] ?? [];
+  const rawTopCampaigns: any[] =
+    payload.top_campaigns ?? payload["top-campaigns"] ?? [];
+  const rawTopDonors: any[] =
+    payload.top_donors ?? payload["top-donors"] ?? [];
+  const rawRecent: any[] =
+    payload.recent_contributions ?? payload["recent-contributions"] ?? [];
 
-async function fetchPaginatedEndpoint(
-  urlPath: string,
-  headers: Record<string, string>,
-  perPage = 1000
-): Promise<{ list: any[]; fromD1: boolean }> {
-  const allRows: any[] = [];
-  let currentPage = 1;
-  let detectedD1 = false;
+  // 1. Metrics (Total Donation + Net Donation + Average Donation + Total Donors)
+  const totalDonation = metricNumber(m.total_donation);
+  const netExactStr =
+    typeof m?.net_donation?.exact === "string"
+      ? m.net_donation.exact.trim()
+      : "";
+  const netAmountNum = metricNumber(m.net_donation);
+  const netMicro5 = netExactStr
+    ? dollarsToMicro5(netExactStr)
+    : dollarsToMicro5(netAmountNum);
+  const averageDonation = metricNumber(m.average_donation);
+  const totalDonors = Math.round(metricNumber(m.total_donors));
+  const totalDonationsCount = Math.round(metricNumber(m.total_donations));
 
-  while (true) {
-    const sep = urlPath.includes("?") ? "&" : "?";
-    const fullUrl =
-      urlPath +
-      sep +
-      "page=" +
-      String(currentPage) +
-      "&per_page=" +
-      String(perPage);
+  // 2. Revenue Chart
+  const revenueChart: RevenuePointView[] = (
+    Array.isArray(rawRevenueChart) ? rawRevenueChart : []
+  ).map((pt: any) => ({
+    label: String(pt?.date ?? pt?.label ?? ""),
+    grossValue: Number(pt?.revenue ?? 0) || 0,
+    netValue:
+      pt?.net_revenue !== undefined && pt?.net_revenue !== null
+        ? Number(pt.net_revenue) || 0
+        : null,
+  }));
 
-    const res = await fetch(fullUrl, { headers, cache: "no-store" });
-    const json: any = await res.json().catch(() => null);
+  // 3. Donor Over Time (`first_time_total`, `recurring_total`)
+  const donorOverTime: DonorOverTimePointView[] = (
+    Array.isArray(rawDonorOverTime) ? rawDonorOverTime : []
+  ).map((pt: any) => {
+    const firstTime = Number(pt?.first_time_total ?? 0) || 0;
+    const recurring = Number(pt?.recurring_total ?? 0) || 0;
+    const explicitTotal =
+      pt?.total !== undefined ? Number(pt.total) || 0 : firstTime + recurring;
+    return {
+      label: String(pt?.date ?? pt?.label ?? ""),
+      firstTime,
+      recurring,
+      total: explicitTotal,
+    };
+  });
 
-    if (!res.ok || !json) {
-      if (currentPage === 1) {
-        throw new Error(json?.message || "Unable to load analytics data.");
-      }
-      break;
-    }
+  // 4. Top Campaigns (Only campaigns with completed donations > 0)
+  const topCampaigns: TopCampaignItemView[] = (
+    Array.isArray(rawTopCampaigns) ? rawTopCampaigns : []
+  )
+    .map((c: any) => {
+      const goal = Number(c?.goal_amount ?? c?.goal ?? 0) || 0;
+      const hasGoal =
+        c?.has_goal === undefined || c?.has_goal === null
+          ? goal > 0
+          : isTruthyFlag(c.has_goal);
+      const grossRaised = Number(c?.fund_raised ?? c?.total ?? 0) || 0;
+      const netExact =
+        typeof c?.net_raised_exact === "string"
+          ? c.net_raised_exact.trim()
+          : "";
+      const netRaisedMicro5 = netExact
+        ? dollarsToMicro5(netExact)
+        : c?.net_raised !== undefined && c?.net_raised !== null
+          ? dollarsToMicro5(c.net_raised)
+          : null;
 
-    if (currentPage === 1) {
-      detectedD1 = isD1Response(res, json);
-    }
+      return {
+        id: String(c?.id ?? ""),
+        title: cleanText(c?.title) || `Campaign #${c?.id ?? ""}`,
+        hasGoal,
+        goal,
+        grossRaised,
+        netRaisedMicro5,
+        donorsCount: Number(c?.number_of_contributors ?? c?.donors ?? 0) || 0,
+        donationsCount:
+          Number(c?.number_of_contributions ?? c?.donations ?? 0) || 0,
+      };
+    })
+    .filter((c) => c.donationsCount > 0);
 
-    const pageRows = rows(json);
-    allRows.push(...pageRows);
+  // 5. Top Donors
+  const topDonors: TopDonorItemView[] = (
+    Array.isArray(rawTopDonors) ? rawTopDonors : []
+  ).map((d: any, idx: number) => {
+    const firstName = cleanText(d?.first_name);
+    const lastName = cleanText(d?.last_name);
+    const combined = [firstName, lastName].filter(Boolean).join(" ").trim();
+    const name = combined || cleanText(d?.display_name ?? d?.name) || "Guest";
+    const isAnonName = name.toLowerCase() === "anonymous";
+    const email = !isAdmin && isAnonName ? "" : cleanText(d?.email);
+    const grossTotal = Number(d?.total_contributions ?? d?.total ?? 0) || 0;
+    const netExact =
+      typeof d?.net_contributions_exact === "string"
+        ? d.net_contributions_exact.trim()
+        : "";
+    const netTotalMicro5 = netExact
+      ? dollarsToMicro5(netExact)
+      : d?.net_contributions !== undefined && d?.net_contributions !== null
+        ? dollarsToMicro5(d.net_contributions)
+        : null;
 
-    const expectedTotal = totalFromMeta(json, allRows.length);
-    const hasMore =
-      json?.data?.has_more === true ||
-      json?.has_more === true ||
-      (expectedTotal > 0 && allRows.length < expectedTotal);
+    return {
+      key: `${d?.id || email || name}-${idx}`,
+      name,
+      email,
+      grossTotal,
+      netTotalMicro5,
+      count: Number(d?.number_of_contributions ?? d?.count ?? 0) || 0,
+    };
+  });
 
-    if (pageRows.length === 0) break;
-    if (!hasMore && pageRows.length < perPage) break;
+  // 6. Recent Contributions (Strictly completed donations)
+  const recentDonations: RecentContributionItemView[] = (
+    Array.isArray(rawRecent) ? rawRecent : []
+  )
+    .filter(isCompletedDonation)
+    .slice(0, 6)
+    .map((r: any, idx: number) => {
+      const cid = campaignIdOf(r);
+      const campTitle =
+        campaignTitleOf(r) || (cid > 0 ? `Campaign #${cid}` : "Campaign");
+      const net = resolveDonationNet(r);
 
-    currentPage += 1;
-    if (currentPage > 500) break;
-  }
+      return {
+        key: donationId(r) || `recent-${idx}`,
+        donorName: resolveDonorName(r, isAdmin),
+        campaignTitle: campTitle,
+        dateLabel: formatDateLabel(donationDateRaw(r)),
+        grossAmount: micro5ToNumber(donationAmountMicro5(r)),
+        netAmountMicro5: net.micro5,
+        hasExactNet: net.hasExact,
+        status: "completed",
+      };
+    });
 
-  return { list: allRows, fromD1: detectedD1 };
+  // 7. Revenue Breakdown (Pre-grouped server intervals, newest period first)
+  const mappedBreakdown: BreakdownRowView[] = (
+    Array.isArray(rawBreakdown) ? rawBreakdown : []
+  ).map((row: any) => {
+    const netExact =
+      typeof row?.net_payout_exact === "string"
+        ? row.net_payout_exact.trim()
+        : typeof row?.net_donation_exact === "string"
+          ? row.net_donation_exact.trim()
+          : "";
+    const netPayoutNum =
+      Number(row?.net_payout ?? row?.net_donation ?? 0) || 0;
+    const netPayoutMicro5 = netExact
+      ? dollarsToMicro5(netExact)
+      : dollarsToMicro5(netPayoutNum);
+
+    return {
+      date: String(row?.date ?? ""),
+      donors: Number(row?.number_of_contributors ?? row?.donors ?? 0) || 0,
+      totalContributions:
+        Number(row?.total_contributions ?? row?.total_donation ?? 0) || 0,
+      netPayout: netExact ? micro5ToNumber(netPayoutMicro5) : netPayoutNum,
+      netPayoutMicro5,
+      hasExactNet: Boolean(netExact),
+    };
+  });
+
+  return {
+    metrics: {
+      totalDonation,
+      netDonation: Boolean(netExactStr)
+        ? micro5ToNumber(netMicro5)
+        : netAmountNum,
+      netDonationMicro5: netMicro5,
+      hasExactNet: Boolean(netExactStr),
+      averageDonation,
+      totalDonors,
+      totalDonationsCount,
+    },
+    revenueChart,
+    donorOverTime,
+    topCampaigns,
+    topDonors,
+    recentDonations,
+    revenueBreakdown: [...mappedBreakdown].reverse(),
+  };
 }
 
-async function fetchFundraiserAnalyticsBundle(
-  userId: number
-): Promise<AnalyticsBundle> {
+/* -------------------------------------------------------------------------- */
+/*     Client-Side Fallback Builder (Matches WP/D1 Buckets & Union-Find)      */
+/* -------------------------------------------------------------------------- */
+
+function buildClientWpBuckets(
+  startYmd: string,
+  endYmd: string,
+  padShortRanges: boolean
+): ClientIntervalBucket[] {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(startYmd) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(endYmd)
+  ) {
+    return [];
+  }
+
+  const [sy, sm, sd] = startYmd.split("-").map(Number);
+  const [ey, em, ed] = endYmd.split("-").map(Number);
+  const start = new Date(Date.UTC(sy, sm - 1, sd));
+  const end = new Date(Date.UTC(ey, em - 1, ed));
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime()) ||
+    start > end
+  ) {
+    return [];
+  }
+
+  const diffDays = Math.round((end.getTime() - start.getTime()) / 86_400_000);
+  const actualStart = new Date(start);
+  const actualEnd = new Date(end);
+
+  if (padShortRanges) {
+    if (diffDays === 0) {
+      actualStart.setUTCDate(start.getUTCDate() - 5);
+      actualEnd.setUTCDate(start.getUTCDate() + 6);
+    } else if (diffDays > 0 && diffDays <= 12) {
+      const pad = 12 - diffDays;
+      const padStart = Math.floor(pad / 2);
+      const padEnd = pad - padStart;
+      actualStart.setUTCDate(start.getUTCDate() - padStart);
+      actualEnd.setUTCDate(end.getUTCDate() + padEnd);
+    }
+  }
+
+  const adjustedDiff = Math.round(
+    (actualEnd.getTime() - actualStart.getTime()) / 86_400_000
+  );
+  const floorYmd = actualStart.toISOString().slice(0, 10);
+  const ceilYmd = actualEnd.toISOString().slice(0, 10);
+  const sameYear = actualStart.getUTCFullYear() === actualEnd.getUTCFullYear();
+  const buckets: ClientIntervalBucket[] = [];
+
+  const fmtMonthDay = (dt: Date) =>
+    dt.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+
+  const fmtMonthYear = (dt: Date) =>
+    dt.toLocaleDateString("en-US", {
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    });
+
+  if (adjustedDiff <= 12) {
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setUTCDate(d.getUTCDate() + 1)
+    ) {
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString(
+        "en-US",
+        !padShortRanges && adjustedDiff === 0
+          ? { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }
+          : sameYear
+            ? { month: "short", day: "numeric", timeZone: "UTC" }
+            : {
+                month: "short",
+                day: "numeric",
+                year: "2-digit",
+                timeZone: "UTC",
+              }
+      );
+      buckets.push({
+        label,
+        donorOverTimeLabel: label,
+        startKey: key,
+        endKey: key,
+      });
+    }
+  } else if (adjustedDiff <= 95) {
+    const chunkSize = Math.ceil(adjustedDiff / 12);
+    const compactSameMonth = adjustedDiff <= 35;
+
+    for (
+      let d = new Date(actualStart);
+      d <= actualEnd;
+      d.setUTCDate(d.getUTCDate() + chunkSize)
+    ) {
+      const chunkEnd = new Date(d);
+      chunkEnd.setUTCDate(chunkEnd.getUTCDate() + chunkSize - 1);
+      if (chunkEnd > actualEnd) chunkEnd.setTime(actualEnd.getTime());
+
+      const l1 = fmtMonthDay(d);
+      const l2 = fmtMonthDay(chunkEnd);
+      let label = l1;
+      if (l1 !== l2) {
+        const m1 = l1.split(" ")[0];
+        const m2 = l2.split(" ")[0];
+        label =
+          compactSameMonth && m1 === m2
+            ? `${l1} - ${l2.split(" ")[1]}`
+            : `${l1} - ${l2}`;
+      }
+
+      buckets.push({
+        label,
+        donorOverTimeLabel: l2,
+        startKey: d.toISOString().slice(0, 10),
+        endKey: chunkEnd.toISOString().slice(0, 10),
+      });
+    }
+  } else if (adjustedDiff <= 366) {
+    let current = new Date(
+      Date.UTC(actualStart.getUTCFullYear(), actualStart.getUTCMonth(), 1)
+    );
+    while (current <= actualEnd) {
+      const label = fmtMonthYear(current);
+      const monthEnd = new Date(
+        Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 0)
+      );
+      const sKey = current.toISOString().slice(0, 10);
+      const eKey = monthEnd.toISOString().slice(0, 10);
+      buckets.push({
+        label,
+        donorOverTimeLabel: label,
+        startKey: sKey < floorYmd ? floorYmd : sKey,
+        endKey: eKey > ceilYmd ? ceilYmd : eKey,
+      });
+      current = new Date(
+        Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1)
+      );
+    }
+  } else {
+    let y = actualStart.getUTCFullYear();
+    let q = Math.floor(actualStart.getUTCMonth() / 3) + 1;
+    const endY = actualEnd.getUTCFullYear();
+    const endQ = Math.floor(actualEnd.getUTCMonth() / 3) + 1;
+
+    while (y < endY || (y === endY && q <= endQ)) {
+      const qStartDate = new Date(Date.UTC(y, (q - 1) * 3, 1));
+      const qEndDate = new Date(Date.UTC(y, q * 3, 0));
+      const qStart = qStartDate.toISOString().slice(0, 10);
+      const qEnd = qEndDate.toISOString().slice(0, 10);
+      const startMonthLbl = fmtMonthYear(qStartDate);
+      const endMonthLbl = fmtMonthYear(qEndDate);
+
+      buckets.push({
+        label: `${startMonthLbl} - ${endMonthLbl}`,
+        donorOverTimeLabel: endMonthLbl,
+        startKey: qStart < floorYmd ? floorYmd : qStart,
+        endKey: qEnd > ceilYmd ? ceilYmd : qEnd,
+      });
+      q += 1;
+      if (q > 4) {
+        q = 1;
+        y += 1;
+      }
+    }
+  }
+
+  return buckets;
+}
+
+function extractClientDonorTokens(r: any): string[] {
+  const donorObj = parseJsonObj(r?.donor);
+  const userObj = parseJsonObj(r?.user);
+  const dBilling = parseJsonObj(donorObj?.billing_address);
+  const rBilling = parseJsonObj(r?.billing_address);
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+
+  const opaqueKey =
+    typeof r?.donor_key === "string" ? r.donor_key.trim() : "";
+  if (opaqueKey) {
+    const tok = `key:${opaqueKey}`;
+    seen.add(tok);
+    tokens.push(tok);
+  }
+
+  for (const cand of [
+    r?.donor_id,
+    donorObj?.id,
+    donorObj?.ID,
+    donorObj?.donor_id,
+    donorObj?.user_id,
+    userObj?.id,
+    userObj?.ID,
+    userObj?.user_id,
+  ]) {
+    const id = parsePositiveInt(cand);
+    if (id !== null) {
+      const tok = `id:${id}`;
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        tokens.push(tok);
+      }
+    }
+  }
+
+  for (const cand of [
+    donorObj?.email,
+    donorObj?.user_email,
+    donorObj?.donor_email,
+    donorObj?.billing_email,
+    dBilling?.email,
+    userObj?.email,
+    userObj?.user_email,
+    r?.donor_email,
+    r?.email,
+    r?.user_email,
+    r?.billing_email,
+    rBilling?.email,
+    r?.joined_donor_email,
+    r?.joined_user_email,
+  ]) {
+    const em = normalizeValidEmail(cand);
+    if (em !== null) {
+      const tok = `email:${em}`;
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        tokens.push(tok);
+      }
+    }
+  }
+
+  return tokens;
+}
+
+function buildClientDonorResolver(completedRows: any[]) {
+  const parent = new Map<string, string>();
+
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.has(root) && parent.get(root) !== root) {
+      root = parent.get(root)!;
+    }
+    let curr = x;
+    while (parent.has(curr) && parent.get(curr) !== root) {
+      const next = parent.get(curr)!;
+      parent.set(curr, root);
+      curr = next;
+    }
+    return root;
+  };
+
+  const rank = (tok: string) =>
+    tok.startsWith("id:") ? 0 : tok.startsWith("key:") ? 1 : 2;
+
+  const union = (a: string, b: string) => {
+    const rA = find(a);
+    const rB = find(b);
+    if (rA === rB) return;
+    const kA = rank(rA);
+    const kB = rank(rB);
+    if (kA < kB || (kA === kB && rA < rB)) {
+      parent.set(rB, rA);
+    } else {
+      parent.set(rA, rB);
+    }
+  };
+
+  for (const row of completedRows) {
+    const tokens = extractClientDonorTokens(row);
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!parent.has(tokens[i])) parent.set(tokens[i], tokens[i]);
+      if (i > 0) union(tokens[0], tokens[i]);
+    }
+  }
+
+  return (row: any, fallbackIdx: number): string => {
+    const tokens = extractClientDonorTokens(row);
+    if (tokens.length > 0) {
+      const primary = tokens[0];
+      return parent.has(primary) ? find(primary) : primary;
+    }
+    return `anon-donation:${donationId(row) || fallbackIdx}`;
+  };
+}
+
+function buildAnalyticsViewFromRaw(params: {
+  campaigns: any[];
+  donations: any[];
+  isAdmin: boolean;
+  isAllDates: boolean;
+  startDate: string;
+  endDate: string;
+}): NormalizedAnalyticsView {
+  const { campaigns, donations, isAdmin, isAllDates, startDate, endDate } =
+    params;
+
+  const campaignMap = new Map<
+    number,
+    { title: string; goal: number; hasGoal: boolean }
+  >();
+  for (const c of campaigns) {
+    const cid = parsePositiveInt(c?.id ?? c?.ID ?? c?.campaign_id) ?? 0;
+    if (cid <= 0) continue;
+    const st = String(c?.status ?? "").trim().toLowerCase();
+    if (EXCLUDED_STATUS_SET.has(st)) continue;
+    const goal = num(c, "goal_amount", "goal", "target_amount");
+    const hasGoal =
+      c?.has_goal === undefined || c?.has_goal === null
+        ? goal > 0
+        : isTruthyFlag(c.has_goal);
+    campaignMap.set(cid, {
+      title: cleanText(first(c, "title", "name")) || `Campaign #${cid}`,
+      goal,
+      hasGoal,
+    });
+  }
+
+  const seenIds = new Set<string>();
+  const allCompleted: any[] = [];
+
+  for (let i = 0; i < donations.length; i += 1) {
+    const r = donations[i];
+    if (!isCompletedDonation(r)) continue;
+    const cid = campaignIdOf(r);
+    if (cid <= 0) continue;
+    if (campaignMap.size > 0 && !campaignMap.has(cid)) continue;
+
+    const key = donationId(r) || `idx-${i}`;
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    allCompleted.push(r);
+  }
+
+  const resolveKey = buildClientDonorResolver(allCompleted);
+  const hasDateFilter = !isAllDates && Boolean(startDate || endDate);
+
+  const inRange = allCompleted.filter((r) => {
+    if (!hasDateFilter) return true;
+    const ymd = extractYmd(donationDateRaw(r));
+    if (!ymd) return false;
+    if (startDate && ymd < startDate) return false;
+    if (endDate && ymd > endDate) return false;
+    return true;
+  });
+
+  // 1. Metrics
+  let grossMicro5 = 0;
+  let netMicro5 = 0;
+  const periodDonors = new Set<string>();
+
+  for (let i = 0; i < inRange.length; i += 1) {
+    const r = inRange[i];
+    grossMicro5 += donationAmountMicro5(r);
+    netMicro5 += resolveDonationNet(r).micro5;
+    periodDonors.add(resolveKey(r, i));
+  }
+
+  const totalDonation = micro5ToNumber(grossMicro5);
+  const netDonation = micro5ToNumber(netMicro5);
+  const averageDonation =
+    inRange.length > 0
+      ? micro5ToNumber(Math.trunc(grossMicro5 / inRange.length))
+      : 0;
+
+  // Date bounds for interval charts & breakdown
+  const todayYmd = formatDateParam(new Date());
+  let earliestYmd: string | null = null;
+  let latestYmd: string | null = null;
+  for (const r of allCompleted) {
+    const ymd = extractYmd(donationDateRaw(r));
+    if (!ymd) continue;
+    if (!earliestYmd || ymd < earliestYmd) earliestYmd = ymd;
+    if (!latestYmd || ymd > latestYmd) latestYmd = ymd;
+  }
+
+  const defaultYearStart = `${new Date().getFullYear()}-01-01`;
+  const effectiveStart =
+    (!isAllDates && startDate) || earliestYmd || defaultYearStart;
+  const effectiveEnd =
+    (!isAllDates && endDate) ||
+    (latestYmd && latestYmd > todayYmd ? latestYmd : todayYmd);
+  const safeStart =
+    effectiveStart <= effectiveEnd ? effectiveStart : defaultYearStart;
+
+  const chartBuckets = buildClientWpBuckets(safeStart, effectiveEnd, true);
+  const tableBuckets = buildClientWpBuckets(safeStart, effectiveEnd, false);
+
+  // 2. Revenue Chart
+  const chartGross = new Array<number>(chartBuckets.length).fill(0);
+  const chartNet = new Array<number>(chartBuckets.length).fill(0);
+  for (const r of allCompleted) {
+    const ymd = extractYmd(donationDateRaw(r));
+    if (!ymd) continue;
+    const idx = chartBuckets.findIndex(
+      (b) => ymd >= b.startKey && ymd <= b.endKey
+    );
+    if (idx !== -1) {
+      chartGross[idx] += donationAmountMicro5(r);
+      chartNet[idx] += resolveDonationNet(r).micro5;
+    }
+  }
+  const revenueChart: RevenuePointView[] = chartBuckets.map((b, idx) => ({
+    label: b.label,
+    grossValue: micro5ToNumber(chartGross[idx]),
+    netValue: micro5ToNumber(chartNet[idx]),
+  }));
+
+  // 3. Donor Over Time
+  const chrono = [...allCompleted]
+    .map((r, idx) => ({
+      ymd: extractYmd(donationDateRaw(r)),
+      key: resolveKey(r, idx),
+    }))
+    .filter((x): x is { ymd: string; key: string } => Boolean(x.ymd))
+    .sort((a, b) => a.ymd.localeCompare(b.ymd));
+
+  const cumulative = new Map<string, number>();
+  let cursor = 0;
+  const donorOverTime: DonorOverTimePointView[] = chartBuckets.map((b) => {
+    while (cursor < chrono.length && chrono[cursor].ymd < b.startKey) {
+      const k = chrono[cursor].key;
+      cumulative.set(k, (cumulative.get(k) || 0) + 1);
+      cursor += 1;
+    }
+    const active = new Set<string>();
+    while (cursor < chrono.length && chrono[cursor].ymd <= b.endKey) {
+      const k = chrono[cursor].key;
+      cumulative.set(k, (cumulative.get(k) || 0) + 1);
+      active.add(k);
+      cursor += 1;
+    }
+    let firstTime = 0;
+    let recurring = 0;
+    for (const k of active) {
+      if ((cumulative.get(k) || 0) <= 1) firstTime += 1;
+      else recurring += 1;
+    }
+    return {
+      label: b.donorOverTimeLabel,
+      firstTime,
+      recurring,
+      total: firstTime + recurring,
+    };
+  });
+
+  // 4. Top Campaigns
+  const byCamp = new Map<
+    number,
+    { grossMicro5: number; netMicro5: number; count: number; donors: Set<string> }
+  >();
+  for (let i = 0; i < inRange.length; i += 1) {
+    const r = inRange[i];
+    const cid = campaignIdOf(r);
+    let entry = byCamp.get(cid);
+    if (!entry) {
+      entry = { grossMicro5: 0, netMicro5: 0, count: 0, donors: new Set() };
+      byCamp.set(cid, entry);
+    }
+    entry.grossMicro5 += donationAmountMicro5(r);
+    entry.netMicro5 += resolveDonationNet(r).micro5;
+    entry.count += 1;
+    entry.donors.add(resolveKey(r, i));
+  }
+
+  const topCampaigns: TopCampaignItemView[] = Array.from(byCamp.entries())
+    .filter(([, s]) => s.count > 0)
+    .sort((a, b) => {
+      const diff = isAdmin
+        ? b[1].grossMicro5 - a[1].grossMicro5
+        : b[1].netMicro5 - a[1].netMicro5;
+      return diff !== 0
+        ? diff
+        : b[1].count - a[1].count || b[1].donors.size - a[1].donors.size;
+    })
+    .slice(0, 5)
+    .map(([cid, s]) => {
+      const meta = campaignMap.get(cid);
+      const goal = meta?.goal ?? 0;
+      return {
+        id: String(cid),
+        title: meta?.title || `Campaign #${cid}`,
+        hasGoal: meta?.hasGoal ?? goal > 0,
+        goal,
+        grossRaised: micro5ToNumber(s.grossMicro5),
+        netRaisedMicro5: s.netMicro5,
+        donorsCount: s.donors.size,
+        donationsCount: s.count,
+      };
+    });
+
+  // 5. Top Donors (Privacy-safe anonymous separation for non-admins)
+  const donorGroups = new Map<
+    string,
+    {
+      name: string;
+      email: string;
+      grossMicro5: number;
+      netMicro5: number;
+      count: number;
+    }
+  >();
+  for (let i = 0; i < inRange.length; i += 1) {
+    const r = inRange[i];
+    const baseKey = resolveKey(r, i);
+    const maskAnon = !isAdmin && isAnonymousFlag(r);
+    const groupKey = maskAnon ? `anon:${baseKey}` : `pub:${baseKey}`;
+    const name = resolveDonorName(r, isAdmin);
+    const parsedD = parseJsonObj(r?.donor);
+    const email = maskAnon
+      ? ""
+      : normalizeValidEmail(
+          parsedD?.email ?? parsedD?.user_email ?? r?.donor_email ?? r?.email
+        ) || "";
+
+    const cur = donorGroups.get(groupKey);
+    if (!cur) {
+      donorGroups.set(groupKey, {
+        name,
+        email,
+        grossMicro5: donationAmountMicro5(r),
+        netMicro5: resolveDonationNet(r).micro5,
+        count: 1,
+      });
+    } else {
+      cur.grossMicro5 += donationAmountMicro5(r);
+      cur.netMicro5 += resolveDonationNet(r).micro5;
+      cur.count += 1;
+      if (isPlaceholderName(cur.name) && !isPlaceholderName(name)) {
+        cur.name = name;
+      }
+      if (!cur.email && email) cur.email = email;
+    }
+  }
+
+  const topDonors: TopDonorItemView[] = Array.from(donorGroups.entries())
+    .sort((a, b) => {
+      const diff = isAdmin
+        ? b[1].grossMicro5 - a[1].grossMicro5
+        : b[1].netMicro5 - a[1].netMicro5;
+      return diff !== 0 ? diff : b[1].count - a[1].count;
+    })
+    .slice(0, 5)
+    .map(([key, item]) => ({
+      key,
+      name: item.name,
+      email: item.email,
+      grossTotal: micro5ToNumber(item.grossMicro5),
+      netTotalMicro5: item.netMicro5,
+      count: item.count,
+    }));
+
+  // 6. Recent Donations
+  const recentDonations: RecentContributionItemView[] = [...inRange]
+    .sort((a, b) => {
+      const tA = new Date(donationDateRaw(a)).getTime() || 0;
+      const tB = new Date(donationDateRaw(b)).getTime() || 0;
+      return tB - tA || Number(donationId(b) || 0) - Number(donationId(a) || 0);
+    })
+    .slice(0, 6)
+    .map((r, idx) => {
+      const cid = campaignIdOf(r);
+      const net = resolveDonationNet(r);
+      return {
+        key: donationId(r) || `recent-${idx}`,
+        donorName: resolveDonorName(r, isAdmin),
+        campaignTitle:
+          campaignMap.get(cid)?.title ||
+          campaignTitleOf(r) ||
+          `Campaign #${cid}`,
+        dateLabel: formatDateLabel(donationDateRaw(r)),
+        grossAmount: micro5ToNumber(donationAmountMicro5(r)),
+        netAmountMicro5: net.micro5,
+        hasExactNet: true,
+        status: "completed",
+      };
+    });
+
+  // 7. Revenue Breakdown
+  const bdGroups = tableBuckets.map((b) => ({
+    date: b.label,
+    donors: new Set<string>(),
+    grossMicro5: 0,
+    netMicro5: 0,
+  }));
+  for (let i = 0; i < inRange.length; i += 1) {
+    const r = inRange[i];
+    const ymd = extractYmd(donationDateRaw(r));
+    if (!ymd) continue;
+    const idx = tableBuckets.findIndex(
+      (b) => ymd >= b.startKey && ymd <= b.endKey
+    );
+    if (idx === -1) continue;
+    bdGroups[idx].donors.add(resolveKey(r, i));
+    bdGroups[idx].grossMicro5 += donationAmountMicro5(r);
+    bdGroups[idx].netMicro5 += resolveDonationNet(r).micro5;
+  }
+
+  const revenueBreakdown: BreakdownRowView[] = [...bdGroups]
+    .reverse()
+    .map((g) => ({
+      date: g.date,
+      donors: g.donors.size,
+      totalContributions: micro5ToNumber(g.grossMicro5),
+      netPayout: micro5ToNumber(g.netMicro5),
+      netPayoutMicro5: g.netMicro5,
+      hasExactNet: true,
+    }));
+
+  return {
+    metrics: {
+      totalDonation,
+      netDonation,
+      netDonationMicro5: netMicro5,
+      hasExactNet: true,
+      averageDonation,
+      totalDonors: periodDonors.size,
+      totalDonationsCount: inRange.length,
+    },
+    revenueChart,
+    donorOverTime,
+    topCampaigns,
+    topDonors,
+    recentDonations,
+    revenueBreakdown,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*              D1-Edge + Native WordPress Fallback Fetchers                  */
+/* -------------------------------------------------------------------------- */
+
+async function fetchFundraiserRoleAnalytics(
+  userId: number,
+  isAllDates: boolean,
+  rangeStart: string,
+  rangeEnd: string
+): Promise<NormalizedAnalyticsView> {
   const token = localStorage.getItem("access_token") || "";
   const headers = { Authorization: "Bearer " + token };
 
+  // 1. Primary Fast Path: `/api/dashboard/analytics?type=role-analytics` (D1 + Server WP Fallback)
+  try {
+    const qs = new URLSearchParams({ type: "role-analytics" });
+    if (isAllDates) {
+      qs.set("all_dates", "1");
+    } else {
+      if (rangeStart) qs.set("start_date", rangeStart);
+      if (rangeEnd) qs.set("end_date", rangeEnd);
+    }
+
+    const res = await fetch(`/api/dashboard/analytics?${qs.toString()}`, {
+      headers,
+      cache: "no-store",
+    });
+    const json: any = await res.json().catch(() => null);
+    const data = res.ok && json?.data ? json.data : null;
+
+    if (data && hasPreGroupedSections(data)) {
+      return parsePreGroupedPayload(data, false);
+    }
+  } catch {
+    // Fall through to secondary endpoint fallback
+  }
+
+  // 2. Secondary Fallback: `/api/dashboard/fundraiser-donations` + `/api/dashboard/campaigns`
   const [dr, cr] = await Promise.all([
     fetch("/api/dashboard/fundraiser-donations", {
       headers,
@@ -1005,174 +1519,130 @@ async function fetchFundraiserAnalyticsBundle(
   ]);
 
   if (!dr.ok) {
-    throw new Error(dj?.message || "Unable to load donations.");
+    throw new Error(dj?.message || "Unable to load fundraiser donations.");
   }
   if (!cr.ok) {
-    throw new Error(cj?.message || "Unable to load campaigns.");
+    throw new Error(cj?.message || "Unable to load fundraiser campaigns.");
   }
 
-  const fundraiserCampaigns = rows(cj).filter((c: any) =>
-    isListedAsFundraiser(c, userId)
-  );
-  const allowedCampaignIds = new Set<number>(
-    fundraiserCampaigns
-      .map((c: any) => Number(c?.id ?? c?.ID ?? 0))
-      .filter((cid) => cid > 0)
+  const strictCampaigns = rowsFromPayload(cj).filter((c: any) =>
+    isStrictFundraiserCampaign(c, userId)
   );
 
-  return {
-    campaigns: fundraiserCampaigns,
-    donations: dedupePaidDonations(rows(dj), allowedCampaignIds),
-  };
+  return buildAnalyticsViewFromRaw({
+    campaigns: strictCampaigns,
+    donations: rowsFromPayload(dj),
+    isAdmin: false,
+    isAllDates,
+    startDate: rangeStart,
+    endDate: rangeEnd,
+  });
 }
 
-async function fetchAdminAnalyticsBundle(
+async function fetchAdminRoleAnalytics(
   isAllDates: boolean,
   rangeStart: string,
-  rangeEnd: string,
-  fetchStart: string,
-  fetchEnd: string
-): Promise<AnalyticsBundle> {
+  rangeEnd: string
+): Promise<NormalizedAnalyticsView> {
   const token = localStorage.getItem("access_token") || "";
   const headers = { Authorization: "Bearer " + token };
 
-  // 1. Primary Fast Path: Single D1 batched `type=role-analytics` request
+  // 1. Primary Fast Path: Single D1 Batched `/api/admin/growfund/analytics?type=role-analytics`
   try {
-    const fastQs = new URLSearchParams({ type: "role-analytics" });
+    const qs = new URLSearchParams({ type: "role-analytics" });
     if (isAllDates) {
-      fastQs.set("all_dates", "1");
+      qs.set("all_dates", "1");
     } else {
-      if (rangeStart) fastQs.set("start_date", rangeStart);
-      if (rangeEnd) fastQs.set("end_date", rangeEnd);
-      if (fetchStart) fastQs.set("fetch_start", fetchStart);
-      if (fetchEnd) fastQs.set("fetch_end", fetchEnd);
+      if (rangeStart) qs.set("start_date", rangeStart);
+      if (rangeEnd) qs.set("end_date", rangeEnd);
     }
 
-    const fastRes = await fetch(
-      "/api/admin/growfund/analytics?" + fastQs.toString(),
+    const res = await fetch(
+      `/api/admin/growfund/analytics?${qs.toString()}`,
       { headers, cache: "no-store" }
     );
-    const fastJson: any = await fastRes.json().catch(() => null);
-    const fastPayload =
-      fastRes.ok && fastJson?.data && typeof fastJson.data === "object"
-        ? fastJson.data
-        : null;
+    const json: any = await res.json().catch(() => null);
+    const data = res.ok && json?.data ? json.data : null;
+
+    if (data && hasPreGroupedSections(data)) {
+      return parsePreGroupedPayload(data, true);
+    }
 
     if (
-      fastPayload &&
-      Array.isArray(fastPayload.campaigns) &&
-      Array.isArray(fastPayload.donations) &&
-      hasCompleteDonationMetadata(fastPayload.donations)
+      data &&
+      Array.isArray(data.campaigns) &&
+      Array.isArray(data.donations)
     ) {
-      return {
-        campaigns: mergeCampaigns([fastPayload.campaigns]),
-        donations: dedupePaidDonations(fastPayload.donations),
-      };
+      return buildAnalyticsViewFromRaw({
+        campaigns: data.campaigns,
+        donations: data.donations,
+        isAdmin: true,
+        isAllDates,
+        startDate: rangeStart,
+        endDate: rangeEnd,
+      });
     }
   } catch {
-    // Fall through to secondary D1 / WordPress fallback
+    // Fall through to 7 native WP analytics types
   }
 
-  // 2. Secondary Path: `dashboard-overview` + full campaigns list
-  const campFirstPromise = fetchPaginatedEndpoint(
-    "/api/admin/growfund/campaigns?status=all",
-    headers,
-    1000
-  ).catch(() => ({ list: [] as any[], fromD1: false }));
+  // 2. Native WordPress 7-Type Parallel Fallback (Zero custom query params!)
+  const fbStart = !isAllDates && rangeStart ? rangeStart : "2020-01-01";
+  const fbEnd =
+    !isAllDates && rangeEnd ? rangeEnd : formatDateParam(new Date());
 
-  try {
-    const ovQs = new URLSearchParams({ type: "dashboard-overview" });
-    if (!isAllDates) {
-      if (rangeStart) ovQs.set("start_date", rangeStart);
-      if (rangeEnd) ovQs.set("end_date", rangeEnd);
-      if (fetchStart) ovQs.set("fetch_start", fetchStart);
-      if (fetchEnd) ovQs.set("fetch_end", fetchEnd);
-    } else {
-      ovQs.set("start_date", "2000-01-01");
-      ovQs.set("end_date", formatDateParam(new Date()));
-      ovQs.set("fetch_start", "2000-01-01");
-      ovQs.set("fetch_end", formatDateParam(new Date()));
-    }
+  const wpTypes = [
+    "metrics",
+    "revenue-chart",
+    "revenue-breakdown",
+    "donor-over-time",
+    "top-campaigns",
+    "top-donors",
+    "recent-contributions",
+  ] as const;
 
-    const [ovRes, campFirst] = await Promise.all([
-      fetch("/api/admin/growfund/analytics?" + ovQs.toString(), {
+  const responses = await Promise.all(
+    wpTypes.map(async (t) => {
+      const qs = new URLSearchParams({
+        type: t,
+        start_date: fbStart,
+        end_date: fbEnd,
+      });
+      const r = await fetch(`/api/admin/growfund/analytics?${qs.toString()}`, {
         headers,
         cache: "no-store",
-      }),
-      campFirstPromise,
-    ]);
-
-    const ovJson: any = await ovRes.json().catch(() => null);
-    const ovPayload =
-      ovRes.ok && ovJson?.data && typeof ovJson.data === "object"
-        ? ovJson.data
-        : null;
-
-    if (
-      ovPayload &&
-      Array.isArray(ovPayload.donations) &&
-      hasCompleteDonationMetadata(ovPayload.donations)
-    ) {
-      return {
-        campaigns: mergeCampaigns([
-          campFirst.list,
-          Array.isArray(ovPayload.top_campaigns) ? ovPayload.top_campaigns : [],
-          Array.isArray(ovPayload.campaigns) ? ovPayload.campaigns : [],
-        ]),
-        donations: dedupePaidDonations(ovPayload.donations),
-      };
-    }
-  } catch {
-    // Fall through to WordPress paginated fallback
-  }
-
-  // 3. Automatic WordPress / Paginated Fallback
-  const campFirst = await campFirstPromise;
-  let extraCampRows: any[] = [];
-
-  if (!campFirst.fromD1) {
-    const extraStatuses = ["pending", "rejected", "draft"];
-    const extraResults = await Promise.allSettled(
-      extraStatuses.map((st) =>
-        fetchPaginatedEndpoint(
-          "/api/admin/growfund/campaigns?status=" + st,
-          headers,
-          500
-        )
-      )
-    );
-    for (const r of extraResults) {
-      if (r.status === "fulfilled") {
-        extraCampRows = extraCampRows.concat(r.value.list);
+      });
+      const j: any = await r.json().catch(() => null);
+      if (!r.ok && t === "metrics") {
+        throw new Error(j?.message || "Unable to load analytics.");
       }
-    }
-  }
-
-  const donQs = new URLSearchParams({
-    status: "completed,complete,paid,approved,success,successful",
-    orderby: "id",
-    order: "desc",
-    include_summary: "0",
-  });
-  if (!isAllDates) {
-    if (fetchStart) donQs.set("start_date", fetchStart);
-    if (fetchEnd) donQs.set("end_date", fetchEnd);
-  }
-
-  const donFirst = await fetchPaginatedEndpoint(
-    "/api/admin/growfund/donations/paginated?" + donQs.toString(),
-    headers,
-    1000
+      return j?.data ?? null;
+    })
   );
 
-  return {
-    campaigns: mergeCampaigns([campFirst.list, extraCampRows]),
-    donations: dedupePaidDonations(donFirst.list),
-  };
+  return parsePreGroupedPayload(
+    {
+      metrics: responses[0] ?? {},
+      revenue_chart: responses[1] ?? [],
+      revenue_breakdown: responses[2] ?? [],
+      donor_over_time: responses[3] ?? [],
+      top_campaigns: responses[4] ?? [],
+      top_donors: responses[5] ?? [],
+      recent_contributions: responses[6] ?? [],
+    },
+    true
+  );
 }
+
+/* -------------------------------------------------------------------------- */
+/*                             RoleAnalytics UI                               */
+/* -------------------------------------------------------------------------- */
 
 export default function RoleAnalytics() {
   const [role, setRole] = useState<DashboardRole>("guest");
+  const [currentUserId, setCurrentUserId] = useState<number>(0);
+  const [roleReady, setRoleReady] = useState(false);
+
   const [range, setRange] = useState<DateRangeKey>("this_year");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -1182,13 +1652,18 @@ export default function RoleAnalytics() {
   });
 
   useEffect(() => {
-    setRole(dashboardRole(savedDashboardUser()));
+    const syncAuth = () => {
+      const saved = savedDashboardUser();
+      setRole(dashboardRole(saved));
+      setCurrentUserId(
+        Number(saved?.id ?? saved?.ID ?? saved?.user_id ?? 0) || 0
+      );
+      setRoleReady(true);
+    };
+    syncAuth();
+    window.addEventListener("hiilbox-auth-changed", syncAuth);
+    return () => window.removeEventListener("hiilbox-auth-changed", syncAuth);
   }, []);
-
-  const currentUser = savedDashboardUser();
-  const currentUserId = Number(
-    currentUser?.id ?? currentUser?.ID ?? currentUser?.user_id ?? 0
-  );
 
   const activeRange = useMemo(() => {
     if (range === "custom") {
@@ -1200,7 +1675,10 @@ export default function RoleAnalytics() {
         lastCommittedCustomRef.current = next;
         return { mode: "custom" as DateRangeKey, ...next };
       }
-      return { mode: "custom" as DateRangeKey, ...lastCommittedCustomRef.current };
+      return {
+        mode: "custom" as DateRangeKey,
+        ...lastCommittedCustomRef.current,
+      };
     }
 
     if (range === "all") {
@@ -1215,66 +1693,55 @@ export default function RoleAnalytics() {
     };
   }, [range, startDate, endDate]);
 
-  const fetchWindow = useMemo(() => {
-    if (activeRange.mode === "all" || !activeRange.start || !activeRange.end) {
-      return { fetchStart: "", fetchEnd: "" };
-    }
-    const padded = buildIntervalBuckets(activeRange.start, activeRange.end, {
-      padShortRanges: true,
-    });
-    if (padded.length === 0) {
-      return { fetchStart: activeRange.start, fetchEnd: activeRange.end };
-    }
-    return {
-      fetchStart: formatDateParam(new Date(padded[0].startMs)),
-      fetchEnd: formatDateParam(new Date(padded[padded.length - 1].endMs)),
-    };
-  }, [activeRange.mode, activeRange.start, activeRange.end]);
-
   const swrKey = useMemo(() => {
-    if (role === "fundraiser") {
-      return ["role_analytics_fundraiser", currentUserId] as const;
+    if (!roleReady) return null;
+    if (role === "fundraiser" && currentUserId > 0) {
+      return [
+        "role_analytics_fundraiser",
+        currentUserId,
+        activeRange.mode,
+        activeRange.start,
+        activeRange.end,
+      ] as const;
     }
     if (role === "admin") {
       return [
         "role_analytics_admin",
-        activeRange.mode === "all" ? "all" : "range",
+        0,
+        activeRange.mode,
         activeRange.start,
         activeRange.end,
-        fetchWindow.fetchStart,
-        fetchWindow.fetchEnd,
       ] as const;
     }
     return null;
   }, [
+    roleReady,
     role,
     currentUserId,
     activeRange.mode,
     activeRange.start,
     activeRange.end,
-    fetchWindow.fetchStart,
-    fetchWindow.fetchEnd,
   ]);
 
   const {
-    data: bundle,
+    data: view,
     error: swrError,
     isLoading,
     isValidating,
     mutate,
-  } = useSWR<AnalyticsBundle>(
+  } = useSWR<NormalizedAnalyticsView>(
     swrKey,
     (keyParts) => {
-      if (keyParts[0] === "role_analytics_fundraiser") {
-        return fetchFundraiserAnalyticsBundle(Number(keyParts[1] || 0));
+      const kind = keyParts[0];
+      const uid = Number(keyParts[1] || 0);
+      const isAllDates = keyParts[2] === "all";
+      const rStart = String(keyParts[3] || "");
+      const rEnd = String(keyParts[4] || "");
+
+      if (kind === "role_analytics_fundraiser") {
+        return fetchFundraiserRoleAnalytics(uid, isAllDates, rStart, rEnd);
       }
-      return fetchAdminAnalyticsBundle(
-        keyParts[1] === "all",
-        String(keyParts[2] || ""),
-        String(keyParts[3] || ""),
-        String(keyParts[4] || ""),
-        String(keyParts[5] || "")
-      );
+      return fetchAdminRoleAnalytics(isAllDates, rStart, rEnd);
     },
     {
       revalidateOnFocus: false,
@@ -1283,9 +1750,7 @@ export default function RoleAnalytics() {
     }
   );
 
-  const donations = bundle?.donations ?? [];
-  const campaigns = bundle?.campaigns ?? [];
-  const loading = isLoading;
+  const loading = !roleReady || (isLoading && !view);
   const error = swrError
     ? swrError instanceof Error
       ? swrError.message
@@ -1295,323 +1760,26 @@ export default function RoleAnalytics() {
   const isFundraiser = role === "fundraiser";
   const isAdmin = role === "admin";
 
-  const campaignLookup = useMemo(() => {
-    const map = new Map<number, { title: string; goal: number }>();
-    for (let i = 0; i < campaigns.length; i += 1) {
-      const c = campaigns[i];
-      const cid = Number(c?.id ?? c?.ID ?? c?.campaign_id ?? 0);
-      if (cid > 0) {
-        map.set(cid, {
-          title: campaignName(c),
-          goal: campaignGoal(c),
-        });
-      }
-    }
-    return map;
-  }, [campaigns]);
+  const metrics: AnalyticsMetricsView = view?.metrics ?? {
+    totalDonation: 0,
+    netDonation: 0,
+    netDonationMicro5: 0,
+    hasExactNet: false,
+    averageDonation: 0,
+    totalDonors: 0,
+    totalDonationsCount: 0,
+  };
+  const revenueChart = view?.revenueChart ?? [];
+  const donorOverTime = view?.donorOverTime ?? [];
+  const topCampaigns = view?.topCampaigns ?? [];
+  const topDonors = view?.topDonors ?? [];
+  const recentDonations = view?.recentDonations ?? [];
+  const revenueBreakdown = view?.revenueBreakdown ?? [];
 
-  const allPaidDonations = useMemo(
-    () => donations.filter((r) => isSuccessful(r) && Boolean(donationDate(r))),
-    [donations]
-  );
+  const chartShowsNetForFundraiser =
+    isFundraiser && revenueChart.some((pt) => pt.netValue !== null);
 
-  const emailToId = useMemo(
-    () => buildEmailToIdMap(allPaidDonations, isAdmin),
-    [allPaidDonations, isAdmin]
-  );
-
-  const successful = useMemo(() => {
-    const { startMs, endMs } = resolveRangeBounds(
-      activeRange.mode,
-      activeRange.start,
-      activeRange.end
-    );
-
-    return allPaidDonations.filter((r) => {
-      const d = donationDate(r);
-      if (!d) return false;
-      const ts = d.getTime();
-      if (startMs !== null && ts < startMs) return false;
-      if (endMs !== null && ts > endMs) return false;
-      return true;
-    });
-  }, [allPaidDonations, activeRange.mode, activeRange.start, activeRange.end]);
-
-  // 1. Summary Cards
-  const stats = useMemo(() => {
-    let grossMicro5 = 0;
-    let netMicro5 = 0;
-    const periodDonors = new Set<string>();
-
-    for (let idx = 0; idx < successful.length; idx += 1) {
-      const r = successful[idx];
-      grossMicro5 += donationAmountMicro5(r);
-      netMicro5 += donationNetMicro5(r);
-      periodDonors.add(resolveDonorKey(r, idx, isAdmin, emailToId));
-    }
-
-    const total = micro5ToNumber(grossMicro5);
-    const net = micro5ToNumber(netMicro5);
-    const donationCount = successful.length;
-
-    const averageMicro5 =
-      donationCount > 0
-        ? Math.trunc((isFundraiser ? netMicro5 : grossMicro5) / donationCount)
-        : 0;
-    const average =
-      donationCount > 0
-        ? (isFundraiser ? net : total) / donationCount
-        : 0;
-
-    return {
-      total,
-      net,
-      netMicro5,
-      average,
-      averageMicro5,
-      donors: periodDonors.size,
-    };
-  }, [successful, isFundraiser, isAdmin, emailToId]);
-
-  const intervalBounds = useMemo(() => {
-    const todayStr = formatDateParam(new Date());
-
-    if (activeRange.start && activeRange.end) {
-      return { start: activeRange.start, end: activeRange.end };
-    }
-
-    const dates = allPaidDonations
-      .map(donationDate)
-      .filter((d): d is Date => d !== null)
-      .sort((a, b) => a.getTime() - b.getTime());
-
-    if (dates.length > 0) {
-      const earliestStr = formatDateParam(dates[0]);
-      const latestStr = formatDateParam(dates[dates.length - 1]);
-      return earliestStr <= latestStr
-        ? { start: earliestStr, end: latestStr }
-        : { start: earliestStr, end: todayStr };
-    }
-
-    const fallbackYearStart = String(new Date().getFullYear()) + "-01-01";
-    return { start: fallbackYearStart, end: todayStr };
-  }, [allPaidDonations, activeRange.start, activeRange.end]);
-
-  const chartBuckets = useMemo(
-    () =>
-      buildIntervalBuckets(intervalBounds.start, intervalBounds.end, {
-        padShortRanges: true,
-      }),
-    [intervalBounds.start, intervalBounds.end]
-  );
-
-  const breakdownBuckets = useMemo(
-    () =>
-      buildIntervalBuckets(intervalBounds.start, intervalBounds.end, {
-        padShortRanges: false,
-      }),
-    [intervalBounds.start, intervalBounds.end]
-  );
-
-  // 2. Revenue & Donor Trend Charts
-  const revenue = useMemo(
-    () =>
-      bucketSeries(
-        allPaidDonations,
-        chartBuckets,
-        "revenue",
-        isFundraiser,
-        isAdmin,
-        emailToId
-      ),
-    [allPaidDonations, chartBuckets, isFundraiser, isAdmin, emailToId]
-  );
-
-  const donorTrend = useMemo(
-    () =>
-      bucketSeries(
-        allPaidDonations,
-        chartBuckets,
-        "donors",
-        isFundraiser,
-        isAdmin,
-        emailToId
-      ),
-    [allPaidDonations, chartBuckets, isFundraiser, isAdmin, emailToId]
-  );
-
-  // 3. Revenue Breakdown Table (Total Donations vs. Net Donations = Total - (gateway_fee + platform_fee))
-  const revenueBreakdown: BreakdownItem[] = useMemo(() => {
-    if (breakdownBuckets.length === 0) return [];
-
-    const groups = breakdownBuckets.map((b) => ({
-      date: b.label,
-      donors: new Set<string>(),
-      totalMicro5: 0,
-      netMicro5: 0,
-    }));
-
-    for (let dIdx = 0; dIdx < successful.length; dIdx += 1) {
-      const donation = successful[dIdx];
-      const dt = donationDate(donation);
-      if (!dt) continue;
-      const ts = dt.getTime();
-      const idx = breakdownBuckets.findIndex(
-        (b) => ts >= b.startMs && ts <= b.endMs
-      );
-      if (idx === -1) continue;
-
-      const current = groups[idx];
-      current.donors.add(resolveDonorKey(donation, dIdx, isAdmin, emailToId));
-      current.totalMicro5 += donationAmountMicro5(donation);
-      current.netMicro5 += donationNetMicro5(donation);
-    }
-
-    return [...groups].reverse().map((row) => ({
-      date: row.date,
-      donors: row.donors.size,
-      totalDonationMicro5: row.totalMicro5,
-      netDonationMicro5: row.netMicro5,
-    }));
-  }, [successful, breakdownBuckets, isAdmin, emailToId]);
-
-  // 4. Top Campaigns
-  const topCampaigns = useMemo(() => {
-    const map = new Map<
-      number,
-      {
-        id: number;
-        title: string;
-        totalMicro5: number;
-        count: number;
-        donors: Set<string>;
-        goal: number;
-      }
-    >();
-
-    for (let idx = 0; idx < successful.length; idx += 1) {
-      const r = successful[idx];
-      const cid = campaignId(r);
-      if (!cid) continue;
-
-      let entry = map.get(cid);
-      if (!entry) {
-        const meta = campaignLookup.get(cid);
-        const fallbackGoal = num(
-          r,
-          "campaign_goal",
-          "campaign.goal_amount",
-          "campaign.goal"
-        );
-        entry = {
-          id: cid,
-          title:
-            meta?.title ||
-            campaignTitle(r) ||
-            "Campaign #" + String(cid),
-          totalMicro5: 0,
-          count: 0,
-          donors: new Set<string>(),
-          goal: meta?.goal && meta.goal > 0 ? meta.goal : fallbackGoal,
-        };
-      }
-
-      entry.totalMicro5 += isFundraiser
-        ? donationNetMicro5(r)
-        : donationAmountMicro5(r);
-      entry.count += 1;
-      entry.donors.add(resolveDonorKey(r, idx, isAdmin, emailToId));
-      map.set(cid, entry);
-    }
-
-    return Array.from(map.values())
-      .filter((item) => item.count > 0)
-      .sort(
-        (a, b) =>
-          b.totalMicro5 - a.totalMicro5 ||
-          b.count - a.count ||
-          b.donors.size - a.donors.size
-      )
-      .slice(0, 5)
-      .map(({ totalMicro5, ...rest }) => ({
-        ...rest,
-        totalMicro5,
-        total: micro5ToNumber(totalMicro5),
-      }));
-  }, [successful, campaignLookup, isFundraiser, isAdmin, emailToId]);
-
-  // 5. Top Donors
-  const topDonors = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        key: string;
-        name: string;
-        email: string;
-        totalMicro5: number;
-        count: number;
-      }
-    >();
-
-    for (let idx = 0; idx < successful.length; idx += 1) {
-      const r = successful[idx];
-      const key = resolveDonorKey(r, idx, isAdmin, emailToId);
-      const resolvedName = resolveDonorName(r, isAdmin);
-      const resolvedEmail = resolveDonorEmailForRole(r, isAdmin);
-
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, {
-          key,
-          name: resolvedName,
-          email: resolvedEmail,
-          totalMicro5: isFundraiser
-            ? donationNetMicro5(r)
-            : donationAmountMicro5(r),
-          count: 1,
-        });
-      } else {
-        if (isPlaceholderName(existing.name) && !isPlaceholderName(resolvedName)) {
-          existing.name = resolvedName;
-        }
-        if (!existing.email && resolvedEmail) {
-          existing.email = resolvedEmail;
-        }
-        existing.totalMicro5 += isFundraiser
-          ? donationNetMicro5(r)
-          : donationAmountMicro5(r);
-        existing.count += 1;
-      }
-    }
-
-    return Array.from(map.values())
-      .sort(
-        (a, b) =>
-          b.totalMicro5 - a.totalMicro5 || b.count - a.count
-      )
-      .slice(0, 5)
-      .map(({ totalMicro5, ...rest }) => ({
-        ...rest,
-        totalMicro5,
-        total: micro5ToNumber(totalMicro5),
-      }));
-  }, [successful, isFundraiser, isAdmin, emailToId]);
-
-  // 6. Recent Donations
-  const recent = useMemo(
-    () =>
-      [...successful]
-        .sort(
-          (a, b) =>
-            (donationDate(b)?.getTime() || 0) -
-              (donationDate(a)?.getTime() || 0) ||
-            Number(donationId(b) || 0) - Number(donationId(a) || 0)
-        )
-        .slice(0, 6),
-    [successful]
-  );
-
-  if (role === "donor" || role === "guest") {
+  if (roleReady && (role === "donor" || role === "guest")) {
     return (
       <div className="rounded-md border border-error/30 bg-lighterror px-4 py-3 text-sm text-error">
         Analytics are available to administrators and fundraisers.
@@ -1629,7 +1797,7 @@ export default function RoleAnalytics() {
     dataLabels: { enabled: false },
     grid: { borderColor: "rgba(120,130,140,.18)" },
     xaxis: {
-      categories: revenue.map((x) => x.label),
+      categories: revenueChart.map((x) => x.label),
       axisBorder: { show: false },
       axisTicks: { show: false },
       labels: { style: { colors: "#7c8798" } },
@@ -1637,15 +1805,16 @@ export default function RoleAnalytics() {
     yaxis: {
       min: 0,
       labels: {
-        formatter: (v: number) =>
-          isFundraiser ? formatMicro5Money(dollarsToMicro5(v)) : formatMoney(v),
+        formatter: (v: number) => formatMoney(v),
         style: { colors: "#7c8798" },
       },
     },
     tooltip: {
       y: {
         formatter: (v: number) =>
-          isFundraiser ? formatMicro5Money(dollarsToMicro5(v)) : formatMoney(v),
+          chartShowsNetForFundraiser
+            ? formatMicro5Money(dollarsToMicro5(v))
+            : formatMoney(v),
       },
     },
     colors: ["#2f915c"],
@@ -1665,7 +1834,7 @@ export default function RoleAnalytics() {
     dataLabels: { enabled: false },
     grid: { borderColor: "rgba(120,130,140,.16)" },
     xaxis: {
-      categories: donorTrend.map((x) => x.label),
+      categories: donorOverTime.map((x) => x.label),
       tickAmount: 4,
       labels: { hideOverlappingLabels: true, style: { colors: "#7c8798" } },
     },
@@ -1685,39 +1854,44 @@ export default function RoleAnalytics() {
         },
       },
     },
-    colors: ["#9b63ff"],
+    legend: {
+      show: true,
+      position: "top",
+      horizontalAlign: "right",
+      fontSize: "12px",
+    },
+    colors: ["#9b63ff", "#13deb9"],
     fill: {
       type: "gradient",
       gradient: { opacityFrom: 0.2, opacityTo: 0.02 },
     },
   };
 
+  // Both Fundraiser and Admin show Total Donation (gross) + Net Donation (net)
   const cards = [
     {
-      label: isFundraiser ? "Total Net Donation" : "Total Donation",
-      value: isFundraiser
-        ? formatMicro5Money(stats.netMicro5)
-        : formatMoney(stats.total),
+      label: "Total Donation",
+      value: formatMoney(metrics.totalDonation),
       bg: "bg-[#e6f5fc]",
       icon: "solar:hand-money-line-duotone",
     },
     {
       label: "Net Donation",
-      value: formatMicro5Money(stats.netMicro5),
+      value: metrics.hasExactNet
+        ? formatMicro5Money(metrics.netDonationMicro5)
+        : formatMoney(metrics.netDonation),
       bg: "bg-[#e7f7ef]",
       icon: "solar:wallet-money-line-duotone",
     },
     {
-      label: isFundraiser ? "Average Net Donation" : "Average Donation",
-      value: isFundraiser
-        ? formatMicro5Money(stats.averageMicro5)
-        : formatMoney(stats.average),
+      label: "Average Donation",
+      value: formatMoney(metrics.averageDonation),
       bg: "bg-[#f3eafd]",
       icon: "solar:chart-2-line-duotone",
     },
     {
       label: "Total Donors",
-      value: String(stats.donors),
+      value: metrics.totalDonors.toLocaleString(),
       bg: "bg-[#fff4c9]",
       icon: "solar:users-group-rounded-line-duotone",
     },
@@ -1741,7 +1915,7 @@ export default function RoleAnalytics() {
           </div>
           <p className="mt-1 text-sm text-darklink">
             {isFundraiser
-              ? "Net performance data from donations to campaigns where you are listed as a fundraiser."
+              ? "Performance data from completed donations to campaigns where you are listed as a fundraiser."
               : "System-wide performance across all campaigns and fundraisers."}
           </p>
         </div>
@@ -1802,7 +1976,9 @@ export default function RoleAnalytics() {
 
       <CardBox>
         <h5 className="card-title">
-          {isFundraiser ? "Net Revenue for Period" : "Revenue for Period"}
+          {chartShowsNetForFundraiser
+            ? "Net Revenue for Period"
+            : "Revenue for Period"}
         </h5>
         <div className="mt-4 min-h-[330px]">
           {loading ? (
@@ -1814,8 +1990,12 @@ export default function RoleAnalytics() {
               options={revenueOptions}
               series={[
                 {
-                  name: isFundraiser ? "Net Revenue" : "Revenue",
-                  data: revenue.map((x) => Number(x.value)),
+                  name: chartShowsNetForFundraiser ? "Net Revenue" : "Revenue",
+                  data: revenueChart.map((x) =>
+                    chartShowsNetForFundraiser && x.netValue !== null
+                      ? x.netValue
+                      : x.grossValue
+                  ),
                 },
               ]}
               type="area"
@@ -1841,15 +2021,16 @@ export default function RoleAnalytics() {
             {topCampaigns.length ? (
               topCampaigns.map((c) => {
                 const pct =
-                  c.goal > 0 ? Math.min(100, (c.total / c.goal) * 100) : 0;
+                  c.hasGoal && c.goal > 0
+                    ? Math.min(100, (c.grossRaised / c.goal) * 100)
+                    : 0;
+
                 return (
                   <div key={c.id}>
                     <div className="flex items-start justify-between gap-4">
                       <div className="min-w-0 flex-1">
                         <Link
-                          href={
-                            "/dashboard/campaigns/" + String(c.id) + "/overview"
-                          }
+                          href={`/dashboard/campaigns/${c.id}/overview`}
                           className="font-medium text-dark hover:text-primary dark:text-white"
                         >
                           {c.title}
@@ -1862,18 +2043,28 @@ export default function RoleAnalytics() {
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-darklink">
                           <strong className="font-medium tabular-nums text-dark dark:text-white">
-                            {isFundraiser
-                              ? formatMicro5Money(c.totalMicro5)
-                              : formatMoney(c.total)}
+                            {formatMoney(c.grossRaised)}
                           </strong>
-                          {c.goal > 0 && <span>of {formatMoney(c.goal)}</span>}
+                          {c.hasGoal && c.goal > 0 && (
+                            <span>of {formatMoney(c.goal)}</span>
+                          )}
+                          {isFundraiser && c.netRaisedMicro5 !== null && (
+                            <>
+                              <span>•</span>
+                              <span className="tabular-nums text-success font-medium">
+                                Net {formatMicro5Money(c.netRaisedMicro5)}
+                              </span>
+                            </>
+                          )}
                           <span>•</span>
-                          <span>
-                            {c.donors.size} Donor{c.donors.size === 1 ? "" : "s"}
+                          <span className="tabular-nums">
+                            {c.donorsCount.toLocaleString()} Donor
+                            {c.donorsCount === 1 ? "" : "s"}
                           </span>
                           <span>•</span>
-                          <span>
-                            {c.count} Donation{c.count === 1 ? "" : "s"}
+                          <span className="tabular-nums">
+                            {c.donationsCount.toLocaleString()} Donation
+                            {c.donationsCount === 1 ? "" : "s"}
                           </span>
                         </div>
                       </div>
@@ -1900,7 +2091,14 @@ export default function RoleAnalytics() {
               <Chart
                 options={donorOptions}
                 series={[
-                  { name: "Donors", data: donorTrend.map((x) => x.value) },
+                  {
+                    name: "First-time",
+                    data: donorOverTime.map((x) => x.firstTime),
+                  },
+                  {
+                    name: "Recurring",
+                    data: donorOverTime.map((x) => x.recurring),
+                  },
                 ]}
                 type="area"
                 height={300}
@@ -1925,14 +2123,15 @@ export default function RoleAnalytics() {
                       {d.name}
                     </p>
                     <p className="mt-1 truncate text-sm text-darklink">
-                      {d.count} donation{d.count === 1 ? "" : "s"}
+                      {d.count.toLocaleString()} donation
+                      {d.count === 1 ? "" : "s"}
                       {d.email ? " · " + d.email : ""}
                     </p>
                   </div>
                   <span className="rounded-md bg-lightprimary px-3 py-1.5 text-sm font-semibold tabular-nums text-primary">
-                    {isFundraiser
-                      ? formatMicro5Money(d.totalMicro5)
-                      : formatMoney(d.total)}
+                    {isFundraiser && d.netTotalMicro5 !== null
+                      ? formatMicro5Money(d.netTotalMicro5)
+                      : formatMoney(d.grossTotal)}
                   </span>
                 </div>
               ))
@@ -1947,22 +2146,16 @@ export default function RoleAnalytics() {
         <CardBox className="col-span-12 lg:col-span-6">
           <h5 className="card-title">Recent Donations</h5>
           <div className="mt-5 divide-y divide-ld">
-            {recent.length ? (
-              recent.map((r, rIdx) => {
-                const singleAmountText = isFundraiser
-                  ? formatMicro5Money(donationNetMicro5(r))
-                  : formatMoney(donationAmount(r));
-                const cid = campaignId(r);
-                const metaCamp = cid > 0 ? campaignLookup.get(cid) : undefined;
-                const campLabel =
-                  metaCamp?.title ||
-                  campaignTitle(r) ||
-                  (cid > 0 ? "Campaign #" + String(cid) : "Campaign");
-                const displayDonorName = resolveDonorName(r, isAdmin);
+            {recentDonations.length ? (
+              recentDonations.map((r) => {
+                const singleAmountText =
+                  isFundraiser && r.hasExactNet
+                    ? formatMicro5Money(r.netAmountMicro5)
+                    : formatMoney(r.grossAmount);
 
                 return (
                   <div
-                    key={donationId(r) || "recent-" + String(rIdx)}
+                    key={r.key}
                     className="flex items-start justify-between gap-4 py-4 first:pt-0"
                   >
                     <div className="min-w-0">
@@ -1974,20 +2167,20 @@ export default function RoleAnalytics() {
                           />
                         </span>
                         <p className="truncate font-medium text-dark dark:text-white">
-                          {displayDonorName}
+                          {r.donorName}
                         </p>
                       </div>
                       <p className="mt-1 truncate text-sm text-darklink">
-                        {campLabel} · {formatDate(donationDate(r))}
+                        {r.campaignTitle} · {r.dateLabel}
                       </p>
                     </div>
                     <div className="text-right">
                       <span className="rounded-md bg-lightsuccess px-2.5 py-1 text-sm font-semibold tabular-nums text-success">
                         {singleAmountText}
                       </span>
-                      {donationStatus(r) && (
+                      {r.status && (
                         <p className="mt-2 text-xs capitalize text-darklink">
-                          {donationStatus(r)}
+                          {r.status}
                         </p>
                       )}
                     </div>
@@ -2052,7 +2245,7 @@ export default function RoleAnalytics() {
               ) : (
                 revenueBreakdown.map((row, index) => (
                   <tr
-                    key={row.date + "-" + String(index)}
+                    key={`${row.date}-${index}`}
                     className={
                       index % 2 === 1 ? "bg-lightgray dark:bg-darkgray" : ""
                     }
@@ -2062,10 +2255,12 @@ export default function RoleAnalytics() {
                       {row.donors.toLocaleString()}
                     </td>
                     <td className="px-3 py-5 tabular-nums">
-                      {formatMoney(micro5ToNumber(row.totalDonationMicro5))}
+                      {formatMoney(row.totalContributions)}
                     </td>
-                    <td className="px-3 py-5 tabular-nums">
-                      {formatMicro5Money(row.netDonationMicro5)}
+                    <td className="px-3 py-5 font-medium tabular-nums text-success">
+                      {row.hasExactNet
+                        ? formatMicro5Money(row.netPayoutMicro5)
+                        : formatMoney(row.netPayout)}
                     </td>
                   </tr>
                 ))

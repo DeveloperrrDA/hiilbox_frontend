@@ -38,8 +38,10 @@ interface EnrichedCampaign extends Record<string, any> {
   __lifetimeNetMicro5: number;
   __lifetimeNetDollars: number;
   __lifetimeCount: number;
+  __lifetimeDonors: number;
   __periodNetMicro5: number;
   __periodCount: number;
+  __periodDonors: number;
   __effectiveStatus: string;
 }
 
@@ -74,8 +76,10 @@ const COMPLETED_STATUS_SET = new Set([
   "successful",
 ]);
 
-const NON_COMPLETED_PAYMENT_SET = new Set([
+const NON_COMPLETED_STATUS_SET = new Set([
   "pending",
+  "processing",
+  "on-hold",
   "unpaid",
   "failed",
   "cancelled",
@@ -85,6 +89,27 @@ const NON_COMPLETED_PAYMENT_SET = new Set([
   "refunded",
   "trash",
   "trashed",
+]);
+
+const PLACEHOLDER_EMAIL_VALUES = new Set([
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "-",
+  "—",
+  "anonymous",
+  "guest",
+]);
+
+const PLACEHOLDER_EMAIL_LOCAL_PARTS = new Set([
+  "guest",
+  "anonymous",
+  "noemail",
+  "no-email",
+  "noreply",
+  "no-reply",
 ]);
 
 const STATUS_DONUT_COLORS: Record<string, string> = {
@@ -262,6 +287,251 @@ function donationNetMicro5(d: any): number {
 }
 
 /* -------------------------------------------------------------------------- */
+/*     Completed Donation Filter & Donor ID + Email Union-Find Deduplicator   */
+/* -------------------------------------------------------------------------- */
+
+function parseJsonRecord(raw: unknown): Record<string, any> | null {
+  let current = raw;
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (typeof current === "string") {
+      const trimmed = current.trim();
+      if (
+        !trimmed ||
+        (!trimmed.startsWith("{") && !trimmed.startsWith('"'))
+      ) {
+        break;
+      }
+      try {
+        current = JSON.parse(trimmed);
+      } catch {
+        break;
+      }
+    }
+  }
+  return current && typeof current === "object" && !Array.isArray(current)
+    ? (current as Record<string, any>)
+    : null;
+}
+
+function parsePositiveInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined || typeof raw === "boolean") {
+    return null;
+  }
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeValidDonorEmail(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase();
+  if (!cleaned || PLACEHOLDER_EMAIL_VALUES.has(cleaned)) return null;
+
+  const atIdx = cleaned.indexOf("@");
+  if (atIdx <= 0 || atIdx === cleaned.length - 1) return null;
+
+  const localPart = cleaned.slice(0, atIdx);
+  const domain = cleaned.slice(atIdx + 1);
+  if (
+    !domain.includes(".") ||
+    domain.startsWith(".") ||
+    domain.endsWith(".") ||
+    PLACEHOLDER_EMAIL_LOCAL_PARTS.has(localPart)
+  ) {
+    return null;
+  }
+
+  return cleaned;
+}
+
+function extractDonorIdentityTokens(donation: any): string[] {
+  const donorObj = parseJsonRecord(donation?.donor);
+  const userObj = parseJsonRecord(donation?.user);
+  const donorBilling = parseJsonRecord(donorObj?.billing_address);
+  const rowBilling = parseJsonRecord(donation?.billing_address);
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+
+  const opaqueDonorKey =
+    typeof donation?.donor_key === "string" ? donation.donor_key.trim() : "";
+  if (opaqueDonorKey) {
+    const keyToken = `key:${opaqueDonorKey}`;
+    seen.add(keyToken);
+    tokens.push(keyToken);
+  }
+
+  const idCandidates = [
+    donation?.donor_id,
+    donorObj?.id,
+    donorObj?.ID,
+    donorObj?.donor_id,
+    donorObj?.user_id,
+    userObj?.id,
+    userObj?.ID,
+    userObj?.user_id,
+  ];
+
+  const emailCandidates = [
+    donorObj?.email,
+    donorObj?.user_email,
+    donorObj?.donor_email,
+    donorObj?.billing_email,
+    donorBilling?.email,
+    userObj?.email,
+    userObj?.user_email,
+    donation?.donor_email,
+    donation?.email,
+    donation?.user_email,
+    donation?.billing_email,
+    rowBilling?.email,
+    donation?.joined_donor_email,
+    donation?.joined_user_email,
+  ];
+
+  for (const candidate of idCandidates) {
+    const parsedId = parsePositiveInt(candidate);
+    if (parsedId !== null) {
+      const token = `id:${parsedId}`;
+      if (!seen.has(token)) {
+        seen.add(token);
+        tokens.push(token);
+      }
+    }
+  }
+
+  for (const candidate of emailCandidates) {
+    const email = normalizeValidDonorEmail(candidate);
+    if (email !== null) {
+      const token = `email:${email}`;
+      if (!seen.has(token)) {
+        seen.add(token);
+        tokens.push(token);
+      }
+    }
+  }
+
+  return tokens;
+}
+
+function buildDonorKeyResolver(
+  completedDonations: any[]
+): (donation: any, fallbackIndex?: number) => string {
+  const parent = new Map<string, string>();
+
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.has(root) && parent.get(root) !== root) {
+      root = parent.get(root)!;
+    }
+    let curr = x;
+    while (parent.has(curr) && parent.get(curr) !== root) {
+      const next = parent.get(curr)!;
+      parent.set(curr, root);
+      curr = next;
+    }
+    return root;
+  };
+
+  const rankPrefix = (tok: string): number => {
+    if (tok.startsWith("id:")) return 0;
+    if (tok.startsWith("key:")) return 1;
+    return 2;
+  };
+
+  const union = (a: string, b: string) => {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA === rootB) return;
+
+    const rA = rankPrefix(rootA);
+    const rB = rankPrefix(rootB);
+    if (rA < rB) {
+      parent.set(rootB, rootA);
+    } else if (rB < rA) {
+      parent.set(rootA, rootB);
+    } else if (rootA < rootB) {
+      parent.set(rootB, rootA);
+    } else {
+      parent.set(rootA, rootB);
+    }
+  };
+
+  for (const donation of completedDonations) {
+    const tokens = extractDonorIdentityTokens(donation);
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (!parent.has(tokens[i])) {
+        parent.set(tokens[i], tokens[i]);
+      }
+      if (i > 0) {
+        union(tokens[0], tokens[i]);
+      }
+    }
+  }
+
+  return (donation: any, fallbackIndex = 0): string => {
+    const tokens = extractDonorIdentityTokens(donation);
+    if (tokens.length > 0) {
+      const primary = tokens[0];
+      return parent.has(primary) ? find(primary) : primary;
+    }
+    const rawDonationId =
+      donation?.id ??
+      donation?.ID ??
+      donation?.donation_id ??
+      donation?.uid ??
+      donation?.transaction_id ??
+      fallbackIndex;
+    return `anon-donation:${String(rawDonationId).trim() || fallbackIndex}`;
+  };
+}
+
+function dedupeDonationRows(rows: any[]): any[] {
+  const seen = new Set<string>();
+  const deduped: any[] = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || typeof row !== "object") continue;
+
+    const parsedId = parsePositiveInt(row?.id ?? row?.ID ?? row?.donation_id);
+    const uid = row?.uid ? String(row.uid).trim() : "";
+    const key =
+      parsedId !== null ? `id:${parsedId}` : uid ? `uid:${uid}` : "";
+
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+
+    deduped.push(row);
+  }
+
+  return deduped;
+}
+
+function hasDonorIdentityFields(rows: any[]): boolean {
+  if (rows.length === 0) return true;
+  return rows.some(
+    (d) =>
+      d &&
+      typeof d === "object" &&
+      ("donor_key" in d ||
+        "donor" in d ||
+        "donor_id" in d ||
+        "donor_email" in d ||
+        "email" in d)
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*                    Date, Campaign & Status Resolution                      */
 /* -------------------------------------------------------------------------- */
 
@@ -297,7 +567,15 @@ function currencyCodeOf(campaigns: Campaign[]): string {
   ).toUpperCase();
 }
 
+/**
+ * Primary donation status (`status`) takes priority over `payment_status` so:
+ * 1. Manual/admin-completed donations (`status = "completed"`, `payment_status = "unpaid"`) are included.
+ * 2. Cancelled/failed/pending/refunded rows (`status = "cancelled"`, `payment_status = "paid"`) are excluded.
+ */
 function isCompletedDonationRow(r: any): boolean {
+  if (!r || typeof r !== "object") return false;
+  if (r?.is_trashed === true || r?.is_deleted === true) return false;
+
   const raw = String(r?.status ?? r?.donation_status ?? "")
     .trim()
     .toLowerCase();
@@ -313,9 +591,17 @@ function isCompletedDonationRow(r: any): boolean {
   ) {
     return false;
   }
-  if (pay && NON_COMPLETED_PAYMENT_SET.has(pay)) return false;
-  if (raw && COMPLETED_STATUS_SET.has(raw)) return true;
-  if (pay && COMPLETED_STATUS_SET.has(pay)) return true;
+
+  if (raw) {
+    if (NON_COMPLETED_STATUS_SET.has(raw)) return false;
+    if (COMPLETED_STATUS_SET.has(raw)) return true;
+  }
+
+  if (pay) {
+    if (NON_COMPLETED_STATUS_SET.has(pay)) return false;
+    if (COMPLETED_STATUS_SET.has(pay)) return true;
+  }
+
   return false;
 }
 
@@ -329,6 +615,17 @@ function parseLocalTimestamp(raw: unknown): number {
   const normalized =
     str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
   return new Date(normalized).getTime();
+}
+
+function donationTimestamp(d: any): number {
+  return parseLocalTimestamp(
+    d?.created_at ??
+      d?.date_created ??
+      d?.date ??
+      d?.created ??
+      d?.paid_at ??
+      d?.completed_at
+  );
 }
 
 function getSafeCampaignImage(c: Campaign): string {
@@ -354,15 +651,29 @@ function getSafeCampaignImage(c: Campaign): string {
   return "";
 }
 
+function isTrashedCampaign(c: Campaign): boolean {
+  const primary = String(c?.status ?? c?.campaign_status ?? "")
+    .trim()
+    .toLowerCase();
+  return (
+    primary === "trash" ||
+    primary === "trashed" ||
+    c?.is_trashed === true ||
+    c?.is_deleted === true
+  );
+}
+
 /**
  * Resolves effective campaign status including secondary flags (`is_ended`, `is_paused`, `is_hidden`).
  */
 function resolveCampaignStatus(c: Campaign, netRaisedDollars: number): string {
-  const primary = String(c?.status ?? c?.campaign_status ?? "")
-    .trim()
-    .toLowerCase() || "unknown";
+  if (isTrashedCampaign(c)) return "trashed";
 
-  if (primary === "trash" || primary === "trashed") return "trashed";
+  const primary =
+    String(c?.status ?? c?.campaign_status ?? "")
+      .trim()
+      .toLowerCase() || "unknown";
+
   if (
     ["pending", "review", "submitted", "awaiting_review", "inactive"].includes(
       primary
@@ -376,7 +687,11 @@ function resolveCampaignStatus(c: Campaign, netRaisedDollars: number): string {
 
   const secondary = String(c?.secondary_status ?? "").trim().toLowerCase();
 
-  if (isTruthyFlag(c?.is_ended) || primary === "ended" || secondary === "ended") {
+  if (
+    isTruthyFlag(c?.is_ended) ||
+    primary === "ended" ||
+    secondary === "ended"
+  ) {
     return "ended";
   }
   if (
@@ -694,7 +1009,7 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
 
   const headers = { Authorization: "Bearer " + token };
 
-  // 1. Primary Fast Path: Single D1 Batched Endpoint (with automatic server WP fallback)
+  // 1. Primary Fast Path: Single D1 Batched Endpoint
   try {
     const res = await fetch(
       "/api/dashboard/analytics?type=fundraiser-overview",
@@ -709,9 +1024,45 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
       Array.isArray(payload.campaigns) &&
       Array.isArray(payload.donations)
     ) {
+      const liveCampaigns = (payload.campaigns as Campaign[]).filter(
+        (c) => !isTrashedCampaign(c)
+      );
+      const ownedIds = new Set<number>(
+        liveCampaigns
+          .map((c) => Number(c?.id ?? 0))
+          .filter((id) => id > 0)
+      );
+
+      let donations = dedupeDonationRows(payload.donations as any[]).filter(
+        (d) => {
+          const cid = Number(d?.campaign_id ?? d?.campaign?.id ?? 0);
+          return cid > 0 && ownedIds.has(cid) && isCompletedDonationRow(d);
+        }
+      );
+
+      // If `analytics?type=fundraiser-overview` returned lean donation rows without donor identity fields,
+      // enrich once from `/api/dashboard/fundraiser-donations` so per-campaign & total Donors are 100% accurate.
+      if (donations.length > 0 && !hasDonorIdentityFields(donations)) {
+        try {
+          const donRes = await fetch("/api/dashboard/fundraiser-donations", {
+            headers,
+            cache: "no-store",
+          });
+          const donJson: any = await donRes.json().catch(() => null);
+          if (donRes.ok && Array.isArray(donJson?.data)) {
+            donations = dedupeDonationRows(donJson.data).filter((d: any) => {
+              const cid = Number(d?.campaign_id ?? d?.campaign?.id ?? 0);
+              return cid > 0 && ownedIds.has(cid) && isCompletedDonationRow(d);
+            });
+          }
+        } catch {
+          // Keep primary donations if enrichment endpoint is unreachable
+        }
+      }
+
       return {
-        campaigns: payload.campaigns as Campaign[],
-        donations: payload.donations as any[],
+        campaigns: liveCampaigns,
+        donations,
       };
     }
   } catch {
@@ -738,7 +1089,9 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
     );
   }
 
-  const ownedList = Array.isArray(campJson?.data) ? campJson.data : [];
+  const ownedList = (Array.isArray(campJson?.data) ? campJson.data : []).filter(
+    (c: any) => !isTrashedCampaign(c)
+  );
   const ownedIds = new Set<number>(
     ownedList
       .map((c: any) => Number(c?.id ?? 0))
@@ -746,7 +1099,7 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
   );
 
   const rawDons = Array.isArray(donJson?.data) ? donJson.data : [];
-  const scopedDons = rawDons.filter((d: any) => {
+  const scopedDons = dedupeDonationRows(rawDons).filter((d: any) => {
     const cid = Number(d?.campaign_id ?? d?.campaign?.id ?? 0);
     return cid > 0 && ownedIds.has(cid) && isCompletedDonationRow(d);
   });
@@ -824,33 +1177,59 @@ export default function FundraiserDashboard() {
     }
   );
 
-  const campaigns = bundle?.campaigns ?? [];
+  const liveCampaigns = useMemo(
+    () => (bundle?.campaigns ?? []).filter((c) => !isTrashedCampaign(c)),
+    [bundle?.campaigns]
+  );
   const donationsList = bundle?.donations ?? [];
+  const hasLoadedDonations = Array.isArray(bundle?.donations);
+
   const error = swrError
     ? swrError instanceof Error
       ? swrError.message
       : "Unable to load dashboard."
     : "";
 
-  const code = useMemo(() => currencyCodeOf(campaigns), [campaigns]);
+  const code = useMemo(() => currencyCodeOf(liveCampaigns), [liveCampaigns]);
 
-  // Aggregate exact lifetime net & period net per campaign from completed donations
+  // Aggregate exact lifetime & period metrics strictly from completed donations of owned non-trashed campaigns
   const computed = useMemo(() => {
+    const isAllTime = dateRange.label === "All time";
+    const liveCampaignIds = new Set<number>(
+      liveCampaigns
+        .map((c) => Number(c?.id ?? 0))
+        .filter((id) => id > 0)
+    );
+
+    const completedDonations = dedupeDonationRows(donationsList).filter((d) => {
+      if (!isCompletedDonationRow(d)) return false;
+      const cid = Number(d?.campaign_id ?? d?.campaign?.id ?? 0);
+      return cid > 0 && liveCampaignIds.has(cid);
+    });
+
+    const resolveDonorKey = buildDonorKeyResolver(completedDonations);
+
     let effectiveStart = dateRange.start;
     let effectiveEnd = dateRange.end;
 
-    if (dateRange.label === "All time" && donationsList.length > 0) {
+    if (isAllTime && completedDonations.length > 0) {
       let earliestMs = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < donationsList.length; i += 1) {
-        const ts = parseLocalTimestamp(donationsList[i]?.created_at);
-        if (!Number.isNaN(ts) && ts < earliestMs) {
-          earliestMs = ts;
+      let latestMs = new Date(effectiveEnd + "T00:00:00").getTime();
+
+      for (let i = 0; i < completedDonations.length; i += 1) {
+        const ts = donationTimestamp(completedDonations[i]);
+        if (!Number.isNaN(ts)) {
+          if (ts < earliestMs) earliestMs = ts;
+          if (ts > latestMs) latestMs = ts;
         }
       }
+
       if (Number.isFinite(earliestMs)) {
         const earliestYmd = toLocalISOString(new Date(earliestMs));
-        if (earliestYmd <= effectiveEnd) {
+        const latestYmd = toLocalISOString(new Date(latestMs));
+        if (earliestYmd <= latestYmd) {
           effectiveStart = earliestYmd;
+          effectiveEnd = latestYmd;
         }
       }
     }
@@ -861,94 +1240,109 @@ export default function FundraiserDashboard() {
         ? buckets
         : [{ label: "Data", startMs: 0, endMs: Number.POSITIVE_INFINITY }];
 
-    const exactStartMs =
-      dateRange.label === "All time"
-        ? 0
-        : new Date(dateRange.start + "T00:00:00").getTime();
-    const exactEndMs = new Date(dateRange.end + "T23:59:59.999").getTime();
+    const exactStartMs = isAllTime
+      ? Number.NEGATIVE_INFINITY
+      : new Date(dateRange.start + "T00:00:00").getTime();
+    const exactEndMs = isAllTime
+      ? Number.POSITIVE_INFINITY
+      : new Date(dateRange.end + "T23:59:59.999").getTime();
 
     const netByBucketMicro5 = new Array<number>(safeBuckets.length).fill(0);
     const countByBucket = new Array<number>(safeBuckets.length).fill(0);
 
     const lifetimeByCamp = new Map<
       number,
-      { netMicro5: number; count: number }
+      { netMicro5: number; count: number; donors: Set<string> }
     >();
     const periodByCamp = new Map<
       number,
-      { netMicro5: number; count: number }
+      { netMicro5: number; count: number; donors: Set<string> }
     >();
 
+    const allFundedDonorsSet = new Set<string>();
     let periodNetMicro5 = 0;
     let periodDonationsCount = 0;
 
-    for (let i = 0; i < donationsList.length; i += 1) {
-      const d = donationsList[i];
-      if (!isCompletedDonationRow(d)) continue;
-
+    for (let i = 0; i < completedDonations.length; i += 1) {
+      const d = completedDonations[i];
       const cid = Number(d?.campaign_id ?? d?.campaign?.id ?? 0);
       const netMicro5 = donationNetMicro5(d);
+      const donorKey = resolveDonorKey(d, i);
 
-      if (cid > 0) {
-        const life = lifetimeByCamp.get(cid) || { netMicro5: 0, count: 0 };
-        life.netMicro5 += netMicro5;
-        life.count += 1;
+      let life = lifetimeByCamp.get(cid);
+      if (!life) {
+        life = { netMicro5: 0, count: 0, donors: new Set<string>() };
         lifetimeByCamp.set(cid, life);
       }
+      life.netMicro5 += netMicro5;
+      life.count += 1;
+      life.donors.add(donorKey);
+      allFundedDonorsSet.add(donorKey);
 
-      const ts = parseLocalTimestamp(d?.created_at);
-      if (Number.isNaN(ts)) continue;
+      const ts = donationTimestamp(d);
 
-      for (let bIdx = 0; bIdx < safeBuckets.length; bIdx += 1) {
-        const b = safeBuckets[bIdx];
-        if (ts >= b.startMs && ts <= b.endMs) {
-          netByBucketMicro5[bIdx] += netMicro5;
-          countByBucket[bIdx] += 1;
-          break;
+      if (!Number.isNaN(ts)) {
+        for (let bIdx = 0; bIdx < safeBuckets.length; bIdx += 1) {
+          const b = safeBuckets[bIdx];
+          if (ts >= b.startMs && ts <= b.endMs) {
+            netByBucketMicro5[bIdx] += netMicro5;
+            countByBucket[bIdx] += 1;
+            break;
+          }
         }
       }
 
-      if (ts >= exactStartMs && ts <= exactEndMs) {
+      const inSelectedPeriod = isAllTime
+        ? true
+        : !Number.isNaN(ts) && ts >= exactStartMs && ts <= exactEndMs;
+
+      if (inSelectedPeriod) {
         periodNetMicro5 += netMicro5;
         periodDonationsCount += 1;
 
-        if (cid > 0) {
-          const per = periodByCamp.get(cid) || { netMicro5: 0, count: 0 };
-          per.netMicro5 += netMicro5;
-          per.count += 1;
+        let per = periodByCamp.get(cid);
+        if (!per) {
+          per = { netMicro5: 0, count: 0, donors: new Set<string>() };
           periodByCamp.set(cid, per);
         }
+        per.netMicro5 += netMicro5;
+        per.count += 1;
+        per.donors.add(donorKey);
       }
     }
 
-    // Hydrate each owned campaign with exact lifetime net, period net, and effective status
     let totalLifetimeNetMicro5 = 0;
     let totalGoalAmount = 0;
     let activeCount = 0;
     const statusMap = new Map<string, number>();
 
-    const enrichedCampaigns: EnrichedCampaign[] = campaigns.map(
+    const enrichedCampaigns: EnrichedCampaign[] = liveCampaigns.map(
       (c: Campaign): EnrichedCampaign => {
         const cid = Number(c?.id ?? 0);
         const lifeAgg = lifetimeByCamp.get(cid);
         const perAgg = periodByCamp.get(cid);
 
-        const fallbackServerNetMicro5 =
-          typeof c?.net_raised_exact === "string" && c.net_raised_exact
+        const fallbackServerNetMicro5 = !hasLoadedDonations
+          ? typeof c?.net_raised_exact === "string" && c.net_raised_exact
             ? dollarsToMicro5(c.net_raised_exact)
             : c?.net_raised !== undefined
               ? dollarsToMicro5(c.net_raised)
-              : 0;
+              : 0
+          : 0;
 
         const lifetimeNetMicro5 = lifeAgg
           ? lifeAgg.netMicro5
           : fallbackServerNetMicro5;
         const lifetimeCount = lifeAgg
           ? lifeAgg.count
-          : n(c?.paid_donations_count ?? c?.number_of_contributions);
+          : !hasLoadedDonations
+            ? n(c?.paid_donations_count)
+            : 0;
+        const lifetimeDonors = lifeAgg ? lifeAgg.donors.size : 0;
 
         const periodCampNetMicro5 = perAgg ? perAgg.netMicro5 : 0;
         const periodCampCount = perAgg ? perAgg.count : 0;
+        const periodCampDonors = perAgg ? perAgg.donors.size : 0;
 
         const lifetimeNetDollars = micro5ToNumber(lifetimeNetMicro5);
         const effectiveStatus = resolveCampaignStatus(c, lifetimeNetDollars);
@@ -978,8 +1372,10 @@ export default function FundraiserDashboard() {
           __lifetimeNetMicro5: lifetimeNetMicro5,
           __lifetimeNetDollars: lifetimeNetDollars,
           __lifetimeCount: lifetimeCount,
+          __lifetimeDonors: lifetimeDonors,
           __periodNetMicro5: periodCampNetMicro5,
           __periodCount: periodCampCount,
+          __periodDonors: periodCampDonors,
           __effectiveStatus: effectiveStatus,
         };
       }
@@ -991,14 +1387,25 @@ export default function FundraiserDashboard() {
         ? Math.min(100, (totalLifetimeNetDollars / totalGoalAmount) * 100)
         : 0;
 
-    const topCampaigns: EnrichedCampaign[] = [...enrichedCampaigns]
-      .sort(
-        (a, b) =>
-          b.__lifetimeNetMicro5 - a.__lifetimeNetMicro5 ||
-          b.__periodNetMicro5 - a.__periodNetMicro5 ||
-          Number(b.id || 0) - Number(a.id || 0)
-      )
-      .slice(0, 8);
+    // Ordered list for Campaign Performance (shows all live campaigns)
+    const performanceCampaigns: EnrichedCampaign[] = [...enrichedCampaigns].sort(
+      (a, b) =>
+        b.__lifetimeNetMicro5 - a.__lifetimeNetMicro5 ||
+        b.__lifetimeCount - a.__lifetimeCount ||
+        Number(b.id || 0) - Number(a.id || 0)
+    );
+
+    // Strictly campaigns with at least 1 completed donation for "Funding by campaign"
+    const fundedCampaigns: EnrichedCampaign[] = performanceCampaigns.filter(
+      (c) => c.__lifetimeCount > 0
+    );
+
+    let fundedTotalNetMicro5 = 0;
+    let fundedTotalDonations = 0;
+    for (const c of fundedCampaigns) {
+      fundedTotalNetMicro5 += c.__lifetimeNetMicro5;
+      fundedTotalDonations += c.__lifetimeCount;
+    }
 
     const statusCounts = Array.from(statusMap.entries()).sort(
       (a, b) => b[1] - a[1]
@@ -1014,46 +1421,25 @@ export default function FundraiserDashboard() {
       totalGoalAmount,
       activeCount,
       overallProgress,
-      topCampaigns,
+      fundedCampaigns,
+      fundedTotals: {
+        netMicro5: fundedTotalNetMicro5,
+        donations: fundedTotalDonations,
+        donors: allFundedDonorsSet.size,
+      },
+      performanceCampaigns,
       statusCounts,
       chartLabels,
       chartNetSeries,
       countByBucket,
     };
-  }, [campaigns, donationsList, dateRange]);
+  }, [liveCampaigns, donationsList, hasLoadedDonations, dateRange]);
 
   const name =
     user.first_name?.trim() ||
     user.display_name?.trim() ||
     user.username?.trim() ||
     "Fundraiser";
-
-  const fundingOptions: any = useMemo(
-    () => ({
-      chart: { toolbar: { show: false }, fontFamily: "inherit" },
-      dataLabels: { enabled: false },
-      plotOptions: {
-        bar: { borderRadius: 6, horizontal: true, barHeight: "55%" },
-      },
-      xaxis: {
-        categories: computed.topCampaigns.map((c) =>
-          String(c?.title || "Campaign #" + String(c?.id))
-        ),
-        labels: {
-          formatter: (v: number) =>
-            new Intl.NumberFormat(undefined, { notation: "compact" }).format(v),
-        },
-      },
-      grid: { borderColor: "rgba(0,0,0,.08)", strokeDashArray: 3 },
-      colors: ["#01A14B"],
-      tooltip: {
-        y: {
-          formatter: (v: number) => formatMicro5(dollarsToMicro5(v), code),
-        },
-      },
-    }),
-    [computed.topCampaigns, code]
-  );
 
   const statusOptions: any = useMemo(
     () => ({
@@ -1238,7 +1624,7 @@ export default function FundraiserDashboard() {
             <div className="flex w-fit items-center rounded-xl bg-white/10 backdrop-blur-sm border border-white/20 overflow-hidden">
               <div className="px-6 py-4 text-center">
                 <h5 className="text-2xl font-bold text-white tabular-nums">
-                  {loading ? "…" : campaigns.length}
+                  {loading ? "…" : liveCampaigns.length}
                 </h5>
                 <small className="block text-xs font-semibold text-white/80 uppercase tracking-wider mt-1">
                   Campaigns
@@ -1480,41 +1866,139 @@ export default function FundraiserDashboard() {
         )}
       </CardBox>
 
-      {/* Mid Section Charts */}
+      {/* Mid Section: Funding by Campaign Table & Overall Progress */}
       <div className="grid grid-cols-12 gap-6 mt-6">
-        <CardBox className="col-span-12 lg:col-span-8 border-0 shadow-sm rounded-2xl p-7">
-          <div className="flex items-center justify-between mb-6">
+        <CardBox className="col-span-12 lg:col-span-8 p-0 border-0 shadow-sm rounded-2xl h-full flex flex-col overflow-hidden">
+          <div className="p-7 pb-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3">
             <div>
               <h5 className="text-xl font-bold text-gray-900 dark:text-white">
                 Funding by campaign
               </h5>
               <p className="mt-1 text-sm text-gray-500">
-                Exact net raised totals across your top campaigns.
+                Completed donations, raised totals, and unique donors per
+                funded campaign.
               </p>
             </div>
-            <Button asChild variant="outline" className="rounded-full h-9">
+            <Button
+              asChild
+              variant="outline"
+              className="rounded-full h-9 shrink-0"
+            >
               <Link href="/dashboard/campaigns">View All</Link>
             </Button>
           </div>
-          {computed.topCampaigns.length ? (
-            <Chart
-              options={fundingOptions}
-              series={[
-                {
-                  name: "Net Raised",
-                  data: computed.topCampaigns.map(
-                    (c) => c.__lifetimeNetDollars
-                  ),
-                },
-              ]}
-              type="bar"
-              height={Math.max(280, computed.topCampaigns.length * 48)}
-            />
-          ) : (
-            <p className="py-14 text-center text-sm text-gray-500">
-              No campaign data yet.
-            </p>
-          )}
+
+          <SimpleBar className="max-h-[430px] flex-grow">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader className="bg-gray-50/60 dark:bg-gray-800/50">
+                  <TableRow className="border-b border-gray-100 dark:border-gray-800">
+                    <TableHead className="py-4 px-7 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                      Campaign name
+                    </TableHead>
+                    <TableHead className="py-4 px-4 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
+                      Raised amount
+                    </TableHead>
+                    <TableHead className="py-4 px-4 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
+                      Donations
+                    </TableHead>
+                    <TableHead className="py-4 px-7 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
+                      Donors
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+
+                <TableBody className="divide-y divide-gray-100 dark:divide-gray-800">
+                  {loading && computed.fundedCampaigns.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={4}
+                        className="py-12 text-center text-sm text-gray-500"
+                      >
+                        Loading campaign funding...
+                      </TableCell>
+                    </TableRow>
+                  ) : computed.fundedCampaigns.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={4}
+                        className="py-14 text-center text-sm text-gray-500"
+                      >
+                        No campaigns with completed donations yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    <>
+                      {computed.fundedCampaigns.map((c, index) => {
+                        const imgUrl = getSafeCampaignImage(c);
+                        return (
+                          <TableRow
+                            key={c.id || index}
+                            className="hover:bg-gray-50/50 dark:hover:bg-gray-800/20 transition-colors border-0"
+                          >
+                            <TableCell className="px-7 py-4">
+                              <div className="flex items-center gap-3.5 min-w-[200px]">
+                                {imgUrl ? (
+                                  <img
+                                    src={imgUrl}
+                                    alt=""
+                                    className="h-10 w-10 rounded-lg object-cover shadow-xs shrink-0"
+                                  />
+                                ) : (
+                                  <div className="h-10 w-10 rounded-lg bg-gray-100 dark:bg-gray-800 flex items-center justify-center shrink-0">
+                                    <Icon
+                                      icon="solar:gallery-bold"
+                                      className="text-gray-400 text-lg"
+                                    />
+                                  </div>
+                                )}
+                                <Link
+                                  href={`/dashboard/campaigns/${c.id}/overview`}
+                                  className="font-semibold text-sm text-gray-900 dark:text-white hover:text-primary transition-colors line-clamp-1"
+                                  title={String(c.title || `Campaign #${c.id}`)}
+                                >
+                                  {c.title || `Campaign #${c.id}`}
+                                </Link>
+                              </div>
+                            </TableCell>
+
+                            <TableCell className="px-4 py-4 text-right font-semibold text-sm text-gray-900 dark:text-white tabular-nums whitespace-nowrap">
+                              {formatMicro5(c.__lifetimeNetMicro5, code)}
+                            </TableCell>
+
+                            <TableCell className="px-4 py-4 text-right text-sm text-gray-700 dark:text-gray-300 tabular-nums">
+                              {c.__lifetimeCount.toLocaleString()}
+                            </TableCell>
+
+                            <TableCell className="px-7 py-4 text-right text-sm text-gray-700 dark:text-gray-300 tabular-nums">
+                              {c.__lifetimeDonors.toLocaleString()}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+
+                      {/* Totals Row (Skips Campaign Name Column) */}
+                      <TableRow className="bg-gray-50/90 dark:bg-gray-800/60 border-t-2 border-gray-200 dark:border-gray-700 hover:bg-gray-50/90 dark:hover:bg-gray-800/60">
+                        <TableCell className="px-7 py-4" />
+                        <TableCell className="px-4 py-4 text-right font-bold text-sm text-success tabular-nums whitespace-nowrap">
+                          {formatMicro5(computed.fundedTotals.netMicro5, code)}
+                        </TableCell>
+                        <TableCell className="px-4 py-4 text-right font-bold text-sm text-gray-900 dark:text-white tabular-nums">
+                          {computed.fundedTotals.donations.toLocaleString()}
+                        </TableCell>
+                        <TableCell
+                          className="px-7 py-4 text-right font-bold text-sm text-gray-900 dark:text-white tabular-nums"
+                          title="Unique donors across all completed donations"
+                        >
+                          {computed.fundedTotals.donors.toLocaleString()}
+                        </TableCell>
+                      </TableRow>
+                    </>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </SimpleBar>
         </CardBox>
 
         <CardBox className="col-span-12 lg:col-span-4 border-0 shadow-sm rounded-2xl p-7 flex flex-col justify-between">
@@ -1610,7 +2094,7 @@ export default function FundraiserDashboard() {
                 </TableHeader>
 
                 <TableBody className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {loading && computed.topCampaigns.length === 0 ? (
+                  {loading && computed.performanceCampaigns.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={3}
@@ -1619,7 +2103,7 @@ export default function FundraiserDashboard() {
                         Loading campaigns...
                       </TableCell>
                     </TableRow>
-                  ) : computed.topCampaigns.length === 0 ? (
+                  ) : computed.performanceCampaigns.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={3}
@@ -1629,9 +2113,9 @@ export default function FundraiserDashboard() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    computed.topCampaigns.map((c, index) => {
-                      const netMicro5 = c.__lifetimeNetMicro5 as number;
-                      const netDollars = c.__lifetimeNetDollars as number;
+                    computed.performanceCampaigns.map((c, index) => {
+                      const netMicro5 = c.__lifetimeNetMicro5;
+                      const netDollars = c.__lifetimeNetDollars;
                       const g = goal(c);
                       const hasGoal = campaignHasGoal(c);
                       const pct =
@@ -1677,8 +2161,13 @@ export default function FundraiserDashboard() {
                                   </h6>
                                 </Link>
                                 <p className="text-xs text-gray-500 mt-1 tabular-nums">
-                                  {Number(c.__lifetimeCount || 0).toLocaleString()}{" "}
-                                  donation{c.__lifetimeCount === 1 ? "" : "s"}
+                                  {c.__lifetimeCount.toLocaleString()} donation
+                                  {c.__lifetimeCount === 1 ? "" : "s"}
+                                  {c.__lifetimeDonors > 0
+                                    ? ` · ${c.__lifetimeDonors.toLocaleString()} donor${
+                                        c.__lifetimeDonors === 1 ? "" : "s"
+                                      }`
+                                    : ""}
                                 </p>
                               </div>
                             </div>

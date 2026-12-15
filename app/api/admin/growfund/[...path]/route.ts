@@ -30,6 +30,21 @@ const D1_EDGE_HEADERS = {
   "X-Hiilbox-Source": "D1-Edge",
 } as const;
 
+const WP_FALLBACK_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "X-Hiilbox-Source": "WP-Fallback",
+} as const;
+
+const NATIVE_WP_ANALYTICS_TYPES = new Set([
+  "metrics",
+  "revenue-chart",
+  "top-campaigns",
+  "top-donors",
+  "donor-over-time",
+  "revenue-breakdown",
+  "recent-contributions",
+]);
+
 const PAID_DONATION_STATUSES = new Set([
   "paid",
   "completed",
@@ -39,20 +54,135 @@ const PAID_DONATION_STATUSES = new Set([
   "approved",
 ]);
 
+const NON_COMPLETED_DONATION_STATUSES = new Set([
+  "trash",
+  "trashed",
+  "pending",
+  "processing",
+  "on-hold",
+  "unpaid",
+  "failed",
+  "cancelled",
+  "canceled",
+  "declined",
+  "rejected",
+  "refunded",
+]);
+
+const SERVER_PLACEHOLDER_EMAILS = new Set([
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "-",
+  "—",
+  "anonymous",
+  "guest",
+]);
+
+const SERVER_PLACEHOLDER_LOCAL_PARTS = new Set([
+  "guest",
+  "anonymous",
+  "noemail",
+  "no-email",
+  "noreply",
+  "no-reply",
+]);
+
+const SERVER_PLACEHOLDER_NAMES = new Set([
+  "anonymous",
+  "guest",
+  "guest donor",
+  "unknown",
+  "unknown donor",
+  "—",
+  "-",
+]);
+
+// Set to `true` only if your D1 sync script stores raw integer cents in `donations.amount`
+const D1_AMOUNT_IS_CENTS = false;
+
+interface ServerIntervalBucket {
+  label: string;
+  donorOverTimeLabel: string;
+  startKey: string;
+  endKey: string;
+}
+
+interface ServerPaidItem {
+  ymd: string;
+  donorKey: string;
+  amountMicro5: number;
+  gatewayFeeMicro5: number;
+  platformFeeMicro5: number;
+}
+
+interface AdminPreparedDonation {
+  row: any;
+  parsedDonor: any;
+  id: number;
+  uid: string;
+  dedupeKey: string;
+  campaignId: number;
+  ymd: string | null;
+  createdAt: string;
+  updatedAt: string;
+  sortTs: number;
+  amountMicro5: number;
+  gatewayFeeMicro5: number;
+  platformFeeMicro5: number;
+  netMicro5: number;
+  isAnonymous: boolean;
+  isManual: boolean;
+  canonicalDonorKey: string;
+}
+
+interface AdminDonorDirectoryEntry {
+  id: number;
+  first_name: string;
+  last_name: string;
+  email: string;
+  username: string | null;
+  phone: string | null;
+}
+
 function safeParse(val: any): any {
   if (val === null || val === undefined) return null;
-  if (typeof val !== "string") return val;
-  const trimmed = val.trim();
-  if (!trimmed) return "";
-  const first = trimmed[0];
-  if (first !== "{" && first !== "[" && first !== '"') {
-    return val;
+  let current: any = val;
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (typeof current !== "string") break;
+    const trimmed = current.trim();
+    if (!trimmed) return "";
+    const first = trimmed[0];
+    if (first !== "{" && first !== "[" && first !== '"') {
+      break;
+    }
+    try {
+      current = JSON.parse(trimmed);
+    } catch {
+      break;
+    }
   }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return val;
+  return current;
+}
+
+function isTruthyFlag(val: unknown): boolean {
+  if (val === true || val === 1) return true;
+  if (typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    return lower === "1" || lower === "true" || lower === "yes";
   }
+  return false;
+}
+
+function cleanText(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  const str = String(val).trim();
+  if (!str) return "";
+  const lower = str.toLowerCase();
+  if (lower === "null" || lower === "undefined") return "";
+  return str;
 }
 
 function nextDayIso(dateStr: string): string | null {
@@ -103,47 +233,31 @@ function extractYmd(raw: unknown): string | null {
   const str = String(raw).trim();
   const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
   if (match) return match[1];
-  const dt = new Date(str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str);
+  const dt = new Date(
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str
+  );
   if (Number.isNaN(dt.getTime())) return null;
   return dt.toISOString().slice(0, 10);
 }
 
-const NON_COMPLETED_DONATION_STATUSES = new Set([
-  "trash",
-  "trashed",
-  "pending",
-  "unpaid",
-  "failed",
-  "cancelled",
-  "canceled",
-  "declined",
-  "rejected",
-  "refunded",
-]);
-
-const SERVER_PLACEHOLDER_EMAILS = new Set([
-  "null",
-  "undefined",
-  "none",
-  "n/a",
-  "na",
-  "-",
-  "—",
-  "anonymous",
-  "guest",
-]);
-
-const SERVER_PLACEHOLDER_LOCAL_PARTS = new Set([
-  "guest",
-  "anonymous",
-  "noemail",
-  "no-email",
-  "noreply",
-  "no-reply",
-]);
+function parseTimestamp(raw: unknown): number {
+  if (!raw) return 0;
+  const str = String(raw).trim();
+  if (!str) return 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const t = new Date(`${str}T00:00:00Z`).getTime();
+    return Number.isNaN(t) ? 0 : t;
+  }
+  const normalized =
+    str.includes(" ") && !str.includes("T") ? str.replace(" ", "T") : str;
+  const t = new Date(normalized).getTime();
+  return Number.isNaN(t) ? 0 : t;
+}
 
 function isPaidDonationRow(row: any): boolean {
   if (!row || typeof row !== "object") return false;
+  if (row?.is_trashed === true || row?.is_deleted === true) return false;
+
   const rawStatus = String(row?.status ?? row?.donation_status ?? "")
     .trim()
     .toLowerCase();
@@ -164,6 +278,23 @@ function isPaidDonationRow(row: any): boolean {
   }
 
   return false;
+}
+
+/**
+ * SQL WHERE predicate matching `isPaidDonationRow()` (`status` prioritized over `payment_status`).
+ */
+function completedDonationSqlPredicate(alias = ""): string {
+  const p = alias ? `${alias}.` : "";
+  return `(
+    LOWER(TRIM(COALESCE(${p}status, ''))) NOT IN ('trash', 'trashed', 'pending', 'processing', 'on-hold', 'unpaid', 'failed', 'cancelled', 'canceled', 'declined', 'rejected', 'refunded')
+    AND (
+      LOWER(TRIM(COALESCE(${p}status, ''))) IN ('paid', 'completed', 'complete', 'successful', 'success', 'approved')
+      OR (
+        TRIM(COALESCE(${p}status, '')) = ''
+        AND LOWER(TRIM(COALESCE(${p}payment_status, ''))) IN ('paid', 'completed', 'complete', 'successful', 'success', 'approved')
+      )
+    )
+  )`;
 }
 
 function parseServerDonorId(raw: unknown): number | null {
@@ -197,7 +328,9 @@ function normalizeServerDonorEmail(raw: unknown): string | null {
 
 function extractServerDonorTokens(row: any, parsedDonor: any): string[] {
   const donorObj =
-    parsedDonor && typeof parsedDonor === "object" ? parsedDonor : null;
+    parsedDonor && typeof parsedDonor === "object" && !Array.isArray(parsedDonor)
+      ? parsedDonor
+      : null;
   const billingObj = safeParse(donorObj?.billing_address);
 
   const idCandidates = [
@@ -249,8 +382,16 @@ function extractServerDonorTokens(row: any, parsedDonor: any): string[] {
   return tokens;
 }
 
-function buildServerDonorKeyResolver(paidRows: Array<{ row: any; parsedDonor: any }>) {
+function buildServerDonorKeyResolver(
+  paidRows: Array<{ row: any; parsedDonor: any }>,
+  directoryById?: Map<number, AdminDonorDirectoryEntry>,
+  directoryByEmail?: Map<string, AdminDonorDirectoryEntry>
+) {
   const parent = new Map<string, string>();
+
+  const ensure = (tok: string) => {
+    if (!parent.has(tok)) parent.set(tok, tok);
+  };
 
   const find = (x: string): string => {
     let root = x;
@@ -267,6 +408,8 @@ function buildServerDonorKeyResolver(paidRows: Array<{ row: any; parsedDonor: an
   };
 
   const union = (a: string, b: string) => {
+    ensure(a);
+    ensure(b);
     const rootA = find(a);
     const rootB = find(b);
     if (rootA === rootB) return;
@@ -281,10 +424,30 @@ function buildServerDonorKeyResolver(paidRows: Array<{ row: any; parsedDonor: an
     }
   };
 
+  if (directoryById) {
+    for (const [id, entry] of directoryById.entries()) {
+      if (id <= 0) continue;
+      const idTok = `id:${id}`;
+      ensure(idTok);
+      const em = normalizeServerDonorEmail(entry.email);
+      if (em) union(idTok, `email:${em}`);
+    }
+  }
+
+  if (directoryByEmail) {
+    for (const [em, entry] of directoryByEmail.entries()) {
+      const validEm = normalizeServerDonorEmail(em);
+      if (!validEm) continue;
+      const emTok = `email:${validEm}`;
+      ensure(emTok);
+      if (entry.id > 0) union(`id:${entry.id}`, emTok);
+    }
+  }
+
   for (const entry of paidRows) {
     const tokens = extractServerDonorTokens(entry.row, entry.parsedDonor);
     for (let i = 0; i < tokens.length; i += 1) {
-      if (!parent.has(tokens[i])) parent.set(tokens[i], tokens[i]);
+      ensure(tokens[i]);
       if (i > 0) union(tokens[0], tokens[i]);
     }
   }
@@ -297,23 +460,6 @@ function buildServerDonorKeyResolver(paidRows: Array<{ row: any; parsedDonor: an
     }
     return `anon-donation:${row?.id ?? row?.uid ?? fallbackIdx}`;
   };
-}
-
-// Set to `true` only if your D1 sync script stores raw integer cents in `donations.amount`
-const D1_AMOUNT_IS_CENTS = false;
-
-interface ServerIntervalBucket {
-  label: string;
-  startKey: string;
-  endKey: string;
-}
-
-interface ServerPaidItem {
-  ymd: string;
-  donorKey: string;
-  amountMicro5: number;
-  gatewayFeeMicro5: number;
-  platformFeeMicro5: number;
 }
 
 function decimalToScaledInt(value: unknown, decimals: number): number {
@@ -353,6 +499,36 @@ function toFeeMicro5(rawFee: unknown): number {
   return decimalToScaledInt(rawFee, 3);
 }
 
+function resolveRowFeesMicro5(row: any): {
+  gatewayFeeMicro5: number;
+  platformFeeMicro5: number;
+} {
+  const hasFeeCols =
+    (row?.gateway_fee !== undefined && row?.gateway_fee !== null) ||
+    (row?.platform_fee !== undefined && row?.platform_fee !== null);
+
+  if (hasFeeCols) {
+    return {
+      gatewayFeeMicro5: toFeeMicro5(row?.gateway_fee),
+      platformFeeMicro5: toFeeMicro5(row?.platform_fee),
+    };
+  }
+
+  const notes = typeof row?.notes === "string" ? row.notes : "";
+  if (notes && notes.includes("[GFCM fees]")) {
+    const gwMatch = notes.match(
+      /Total Gateway Fee:\s*\$([0-9]+(?:\.[0-9]+)?)/i
+    );
+    const pfMatch = notes.match(/Platform Fee:\s*\$([0-9]+(?:\.[0-9]+)?)/i);
+    return {
+      gatewayFeeMicro5: gwMatch ? decimalToScaledInt(gwMatch[1], 5) : 0,
+      platformFeeMicro5: pfMatch ? decimalToScaledInt(pfMatch[1], 5) : 0,
+    };
+  }
+
+  return { gatewayFeeMicro5: 0, platformFeeMicro5: 0 };
+}
+
 function micro5ToFixed5String(micro5: number): string {
   const safe = Math.max(0, Math.trunc(micro5));
   const whole = Math.floor(safe / 100_000);
@@ -367,8 +543,13 @@ function micro5ToExactNumber(micro5: number): number {
 function buildServerIntervalBuckets(
   startYmd: string,
   endYmd: string,
-  padShortRanges: boolean
+  padShortRanges: boolean,
+  useWpQuarterRangeLabel = false
 ): ServerIntervalBucket[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(endYmd)) {
+    return [];
+  }
+
   const [sy, sm, sd] = startYmd.split("-").map(Number);
   const [ey, em, ed] = endYmd.split("-").map(Number);
   const start = new Date(Date.UTC(sy, sm - 1, sd));
@@ -414,6 +595,13 @@ function buildServerIntervalBuckets(
       timeZone: "UTC",
     });
 
+  const fmtMonthYear = (dt: Date) =>
+    dt.toLocaleDateString("en-US", {
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    });
+
   if (adjustedDiff <= 12) {
     for (
       let d = new Date(actualStart);
@@ -427,9 +615,19 @@ function buildServerIntervalBuckets(
           ? { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }
           : sameYear
             ? { month: "short", day: "numeric", timeZone: "UTC" }
-            : { month: "short", day: "numeric", year: "2-digit", timeZone: "UTC" }
+            : {
+                month: "short",
+                day: "numeric",
+                year: "2-digit",
+                timeZone: "UTC",
+              }
       );
-      buckets.push({ label, startKey: key, endKey: key });
+      buckets.push({
+        label,
+        donorOverTimeLabel: label,
+        startKey: key,
+        endKey: key,
+      });
     }
   } else if (adjustedDiff <= 95) {
     const chunkSize = Math.ceil(adjustedDiff / 12);
@@ -458,6 +656,7 @@ function buildServerIntervalBuckets(
 
       buckets.push({
         label: lbl,
+        donorOverTimeLabel: l2,
         startKey: d.toISOString().slice(0, 10),
         endKey: chunkEnd.toISOString().slice(0, 10),
       });
@@ -467,11 +666,7 @@ function buildServerIntervalBuckets(
       Date.UTC(actualStart.getUTCFullYear(), actualStart.getUTCMonth(), 1)
     );
     while (current <= actualEnd) {
-      const lbl = current.toLocaleDateString("en-US", {
-        month: "short",
-        year: "numeric",
-        timeZone: "UTC",
-      });
+      const lbl = fmtMonthYear(current);
       const monthEnd = new Date(
         Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 0)
       );
@@ -479,6 +674,7 @@ function buildServerIntervalBuckets(
       const eKey = monthEnd.toISOString().slice(0, 10);
       buckets.push({
         label: lbl,
+        donorOverTimeLabel: lbl,
         startKey: sKey < floorYmd ? floorYmd : sKey,
         endKey: eKey > ceilYmd ? ceilYmd : eKey,
       });
@@ -493,12 +689,18 @@ function buildServerIntervalBuckets(
     const endQ = Math.floor(actualEnd.getUTCMonth() / 3) + 1;
 
     while (y < endY || (y === endY && q <= endQ)) {
-      const qStart = new Date(Date.UTC(y, (q - 1) * 3, 1))
-        .toISOString()
-        .slice(0, 10);
-      const qEnd = new Date(Date.UTC(y, q * 3, 0)).toISOString().slice(0, 10);
+      const qStartDate = new Date(Date.UTC(y, (q - 1) * 3, 1));
+      const qEndDate = new Date(Date.UTC(y, q * 3, 0));
+      const qStart = qStartDate.toISOString().slice(0, 10);
+      const qEnd = qEndDate.toISOString().slice(0, 10);
+      const startMonthLbl = fmtMonthYear(qStartDate);
+      const endMonthLbl = fmtMonthYear(qEndDate);
+
       buckets.push({
-        label: `Q${q} ${y}`,
+        label: useWpQuarterRangeLabel
+          ? `${startMonthLbl} - ${endMonthLbl}`
+          : `Q${q} ${y}`,
+        donorOverTimeLabel: endMonthLbl,
         startKey: qStart < floorYmd ? floorYmd : qStart,
         endKey: qEnd > ceilYmd ? ceilYmd : qEnd,
       });
@@ -518,7 +720,7 @@ function buildRevenueChartSeries(
   startYmd: string,
   endYmd: string
 ): { date: string; revenue: number }[] {
-  const buckets = buildServerIntervalBuckets(startYmd, endYmd, true);
+  const buckets = buildServerIntervalBuckets(startYmd, endYmd, true, false);
   if (buckets.length === 0) return [];
 
   const totalsMicro5 = new Array<number>(buckets.length).fill(0);
@@ -542,7 +744,7 @@ function buildRevenueBreakdownRows(
   startYmd: string,
   endYmd: string
 ) {
-  const buckets = buildServerIntervalBuckets(startYmd, endYmd, false);
+  const buckets = buildServerIntervalBuckets(startYmd, endYmd, false, false);
   if (buckets.length === 0) return [];
 
   const groups = buckets.map((b) => ({
@@ -584,6 +786,690 @@ function buildRevenueBreakdownRows(
       net_donation_exact: micro5ToFixed5String(netDonationMicro5),
     };
   });
+}
+
+function computePreviousPeriodBounds(
+  startYmd: string,
+  endYmd: string
+): { prevStartYmd: string; prevEndYmd: string } | null {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(startYmd) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(endYmd) ||
+    startYmd > endYmd
+  ) {
+    return null;
+  }
+  const [sy, sm, sd] = startYmd.split("-").map(Number);
+  const [ey, em, ed] = endYmd.split("-").map(Number);
+  const start = new Date(Date.UTC(sy, sm - 1, sd));
+  const end = new Date(Date.UTC(ey, em - 1, ed));
+  const spanDays =
+    Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1;
+
+  const prevEnd = new Date(start);
+  prevEnd.setUTCDate(prevEnd.getUTCDate() - 1);
+  const prevStart = new Date(prevEnd);
+  prevStart.setUTCDate(prevStart.getUTCDate() - (spanDays - 1));
+
+  return {
+    prevStartYmd: prevStart.toISOString().slice(0, 10),
+    prevEndYmd: prevEnd.toISOString().slice(0, 10),
+  };
+}
+
+function calcGrowthPercent(current: number, previous: number): number {
+  if (previous <= 0) return current > 0 ? 100 : 0;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function buildAdminWpAnalyticsSections(params: {
+  requestedType: string;
+  allDates: boolean;
+  startDate: string;
+  endDate: string;
+  campaignsList: any[];
+  campaignsMap: Map<number, any>;
+  preparedDonations: AdminPreparedDonation[];
+  directoryById: Map<number, AdminDonorDirectoryEntry>;
+  directoryByEmail: Map<string, AdminDonorDirectoryEntry>;
+}) {
+  const {
+    requestedType,
+    allDates,
+    startDate,
+    endDate,
+    campaignsList,
+    campaignsMap,
+    preparedDonations,
+    directoryById,
+    directoryByEmail,
+  } = params;
+
+  const filterStart =
+    !allDates && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : "";
+  const filterEnd =
+    !allDates && /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : "";
+  const hasDateBounds = Boolean(filterStart || filterEnd);
+
+  const inRangeDonations = preparedDonations.filter((d) => {
+    if (!hasDateBounds) return true;
+    if (!d.ymd) return false;
+    if (filterStart && d.ymd < filterStart) return false;
+    if (filterEnd && d.ymd > filterEnd) return false;
+    return true;
+  });
+
+  const todayYmd = new Date().toISOString().slice(0, 10);
+  let earliestYmd: string | null = null;
+  let latestYmd: string | null = null;
+  for (const d of preparedDonations) {
+    if (!d.ymd) continue;
+    if (!earliestYmd || d.ymd < earliestYmd) earliestYmd = d.ymd;
+    if (!latestYmd || d.ymd > latestYmd) latestYmd = d.ymd;
+  }
+
+  const defaultYearStart = `${new Date().getUTCFullYear()}-01-01`;
+  const rawEffectiveStart = filterStart || earliestYmd || defaultYearStart;
+  const effectiveEndYmd =
+    filterEnd || (latestYmd && latestYmd > todayYmd ? latestYmd : todayYmd);
+  const safeStartYmd =
+    rawEffectiveStart <= effectiveEndYmd ? rawEffectiveStart : defaultYearStart;
+
+  const buildMetrics = () => {
+    let grossMicro5 = 0;
+    let netMicro5 = 0;
+    const donorsSet = new Set<string>();
+
+    for (const d of inRangeDonations) {
+      grossMicro5 += d.amountMicro5;
+      netMicro5 += d.netMicro5;
+      donorsSet.add(d.canonicalDonorKey);
+    }
+
+    const count = inRangeDonations.length;
+    const grossDollars = micro5ToExactNumber(grossMicro5);
+    const netDollars = micro5ToExactNumber(netMicro5);
+    const avgGrossMicro5 = count > 0 ? Math.trunc(grossMicro5 / count) : 0;
+    const avgNetMicro5 = count > 0 ? Math.trunc(netMicro5 / count) : 0;
+    const avgGrossDollars = count > 0 ? micro5ToExactNumber(avgGrossMicro5) : 0;
+    const avgNetDollars = count > 0 ? micro5ToExactNumber(avgNetMicro5) : 0;
+    const donorCount = donorsSet.size;
+
+    let grossGrowth = donorCount > 0 ? 100 : 0;
+    let netGrowth = donorCount > 0 ? 100 : 0;
+    let avgGrowth = donorCount > 0 ? 100 : 0;
+    let donorGrowth = donorCount > 0 ? 100 : 0;
+
+    if (filterStart && filterEnd) {
+      const prev = computePreviousPeriodBounds(filterStart, filterEnd);
+      if (prev) {
+        let prevGrossMicro5 = 0;
+        let prevNetMicro5 = 0;
+        let prevCount = 0;
+        const prevDonors = new Set<string>();
+
+        for (const d of preparedDonations) {
+          if (
+            d.ymd &&
+            d.ymd >= prev.prevStartYmd &&
+            d.ymd <= prev.prevEndYmd
+          ) {
+            prevGrossMicro5 += d.amountMicro5;
+            prevNetMicro5 += d.netMicro5;
+            prevCount += 1;
+            prevDonors.add(d.canonicalDonorKey);
+          }
+        }
+
+        const prevGross = micro5ToExactNumber(prevGrossMicro5);
+        const prevNet = micro5ToExactNumber(prevNetMicro5);
+        const prevAvg =
+          prevCount > 0
+            ? micro5ToExactNumber(Math.trunc(prevGrossMicro5 / prevCount))
+            : 0;
+
+        grossGrowth = calcGrowthPercent(grossDollars, prevGross);
+        netGrowth = calcGrowthPercent(netDollars, prevNet);
+        avgGrowth = calcGrowthPercent(avgGrossDollars, prevAvg);
+        donorGrowth = calcGrowthPercent(donorCount, prevDonors.size);
+      }
+    }
+
+    return {
+      total_donation: {
+        amount: grossDollars,
+        exact: micro5ToFixed5String(grossMicro5),
+        growth: grossGrowth,
+      },
+      net_donation: {
+        amount: netDollars,
+        exact: micro5ToFixed5String(netMicro5),
+        growth: netGrowth,
+      },
+      average_donation: {
+        amount: avgGrossDollars,
+        exact: micro5ToFixed5String(avgGrossMicro5),
+        net_amount: avgNetDollars,
+        net_exact: micro5ToFixed5String(avgNetMicro5),
+        growth: avgGrowth,
+      },
+      total_donors: {
+        amount: donorCount,
+        growth: donorGrowth,
+      },
+      total_donations: {
+        amount: count,
+        growth: 0,
+      },
+    };
+  };
+
+  const buildRevenueChart = () => {
+    const buckets = buildServerIntervalBuckets(
+      safeStartYmd,
+      effectiveEndYmd,
+      true,
+      true
+    );
+    if (buckets.length === 0) return [];
+
+    const grossByIdx = new Array<number>(buckets.length).fill(0);
+    const netByIdx = new Array<number>(buckets.length).fill(0);
+    const sourceList = buckets.length > 1 ? preparedDonations : inRangeDonations;
+
+    for (const d of sourceList) {
+      if (!d.ymd) continue;
+      const idx = buckets.findIndex(
+        (b) => d.ymd! >= b.startKey && d.ymd! <= b.endKey
+      );
+      if (idx !== -1) {
+        grossByIdx[idx] += d.amountMicro5;
+        netByIdx[idx] += d.netMicro5;
+      }
+    }
+
+    return buckets.map((b, idx) => ({
+      date: b.label,
+      revenue: micro5ToExactNumber(grossByIdx[idx]),
+      revenue_exact: micro5ToFixed5String(grossByIdx[idx]),
+      net_revenue: micro5ToExactNumber(netByIdx[idx]),
+      net_revenue_exact: micro5ToFixed5String(netByIdx[idx]),
+    }));
+  };
+
+  const buildRevenueBreakdown = () => {
+    const buckets = buildServerIntervalBuckets(
+      safeStartYmd,
+      effectiveEndYmd,
+      false,
+      true
+    );
+    if (buckets.length === 0) return [];
+
+    const groups = buckets.map((b) => ({
+      date: b.label,
+      donors: new Set<string>(),
+      grossMicro5: 0,
+      netMicro5: 0,
+    }));
+
+    for (const d of inRangeDonations) {
+      if (!d.ymd) continue;
+      const idx = buckets.findIndex(
+        (b) => d.ymd! >= b.startKey && d.ymd! <= b.endKey
+      );
+      if (idx === -1) continue;
+
+      groups[idx].donors.add(d.canonicalDonorKey);
+      groups[idx].grossMicro5 += d.amountMicro5;
+      groups[idx].netMicro5 += d.netMicro5;
+    }
+
+    return groups.map((g) => ({
+      date: g.date,
+      number_of_contributors: g.donors.size,
+      total_contributions: micro5ToExactNumber(g.grossMicro5),
+      total_contributions_exact: micro5ToFixed5String(g.grossMicro5),
+      pledged_amount: null,
+      net_payout: micro5ToExactNumber(g.netMicro5),
+      net_payout_exact: micro5ToFixed5String(g.netMicro5),
+    }));
+  };
+
+  const buildDonorOverTime = () => {
+    const buckets = buildServerIntervalBuckets(
+      safeStartYmd,
+      effectiveEndYmd,
+      true,
+      true
+    );
+    if (buckets.length === 0) return [];
+
+    const chronological = [...preparedDonations]
+      .filter((d) => Boolean(d.ymd))
+      .sort((a, b) => a.sortTs - b.sortTs || a.id - b.id);
+
+    const cumulativeCountByDonor = new Map<string, number>();
+    let cursor = 0;
+
+    return buckets.map((b) => {
+      while (
+        cursor < chronological.length &&
+        chronological[cursor].ymd! < b.startKey
+      ) {
+        const dk = chronological[cursor].canonicalDonorKey;
+        cumulativeCountByDonor.set(
+          dk,
+          (cumulativeCountByDonor.get(dk) || 0) + 1
+        );
+        cursor += 1;
+      }
+
+      const activeInBucket = new Set<string>();
+      while (
+        cursor < chronological.length &&
+        chronological[cursor].ymd! <= b.endKey
+      ) {
+        const dk = chronological[cursor].canonicalDonorKey;
+        cumulativeCountByDonor.set(
+          dk,
+          (cumulativeCountByDonor.get(dk) || 0) + 1
+        );
+        activeInBucket.add(dk);
+        cursor += 1;
+      }
+
+      let firstTimeTotal = 0;
+      let recurringTotal = 0;
+      for (const dk of activeInBucket) {
+        if ((cumulativeCountByDonor.get(dk) || 0) <= 1) {
+          firstTimeTotal += 1;
+        } else {
+          recurringTotal += 1;
+        }
+      }
+
+      return {
+        date: b.donorOverTimeLabel,
+        first_time_total: firstTimeTotal,
+        recurring_total: recurringTotal,
+        total: firstTimeTotal + recurringTotal,
+      };
+    });
+  };
+
+  const buildTopCampaigns = () => {
+    const byCamp = new Map<
+      number,
+      {
+        grossMicro5: number;
+        netMicro5: number;
+        count: number;
+        donors: Set<string>;
+      }
+    >();
+
+    for (const d of inRangeDonations) {
+      let entry = byCamp.get(d.campaignId);
+      if (!entry) {
+        entry = {
+          grossMicro5: 0,
+          netMicro5: 0,
+          count: 0,
+          donors: new Set<string>(),
+        };
+        byCamp.set(d.campaignId, entry);
+      }
+      entry.grossMicro5 += d.amountMicro5;
+      entry.netMicro5 += d.netMicro5;
+      entry.count += 1;
+      entry.donors.add(d.canonicalDonorKey);
+    }
+
+    return Array.from(byCamp.entries())
+      .filter(([, stats]) => stats.count > 0)
+      .sort(
+        (a, b) =>
+          b[1].grossMicro5 - a[1].grossMicro5 ||
+          b[1].count - a[1].count ||
+          b[1].donors.size - a[1].donors.size
+      )
+      .slice(0, 5)
+      .map(([cid, stats]) => {
+        const camp = campaignsMap.get(cid) ?? {};
+        const parsedImages = safeParse(camp?.images);
+        const goalAmount = Number(camp?.goal_amount ?? camp?.goal ?? 0);
+        const hasGoal =
+          camp?.has_goal === undefined || camp?.has_goal === null
+            ? goalAmount > 0
+            : isTruthyFlag(camp.has_goal);
+
+        return {
+          id: String(cid),
+          title: String(camp?.title || `Campaign #${cid}`),
+          status: String(camp?.status || "published"),
+          has_goal: hasGoal,
+          goal_type: String(camp?.goal_type || "raised-amount"),
+          goal_amount: goalAmount,
+          number_of_contributors: String(stats.donors.size),
+          number_of_contributions: stats.count,
+          fund_raised: micro5ToExactNumber(stats.grossMicro5),
+          fund_raised_exact: micro5ToFixed5String(stats.grossMicro5),
+          net_raised: micro5ToExactNumber(stats.netMicro5),
+          net_raised_exact: micro5ToFixed5String(stats.netMicro5),
+          images: Array.isArray(parsedImages) ? parsedImages : [],
+        };
+      });
+  };
+
+  const buildTopDonors = () => {
+    const groups = new Map<
+      string,
+      {
+        id: string;
+        firstName: string;
+        lastName: string;
+        email: string;
+        username: string | null;
+        phone: string | null;
+        latestDate: string | null;
+        latestTs: number;
+        grossMicro5: number;
+        netMicro5: number;
+        count: number;
+      }
+    >();
+
+    for (const d of inRangeDonations) {
+      const donorObj =
+        d.parsedDonor &&
+        typeof d.parsedDonor === "object" &&
+        !Array.isArray(d.parsedDonor)
+          ? d.parsedDonor
+          : {};
+
+      const resolvedId =
+        (d.canonicalDonorKey.startsWith("id:")
+          ? parseServerDonorId(d.canonicalDonorKey.slice(3))
+          : null) ??
+        parseServerDonorId(d.row?.donor_id) ??
+        parseServerDonorId(donorObj?.id ?? donorObj?.ID ?? donorObj?.user_id);
+
+      const rawEmail =
+        normalizeServerDonorEmail(donorObj?.email ?? donorObj?.user_email) ||
+        normalizeServerDonorEmail(d.row?.joined_donor_email) ||
+        normalizeServerDonorEmail(d.row?.joined_user_email) ||
+        (d.canonicalDonorKey.startsWith("email:")
+          ? d.canonicalDonorKey.slice(6)
+          : null);
+
+      const dirProfile =
+        (resolvedId ? directoryById.get(resolvedId) : undefined) ??
+        (rawEmail ? directoryByEmail.get(rawEmail) : undefined);
+
+      const finalId = resolvedId ?? (dirProfile?.id || 0);
+      const donorIdStr = finalId > 0 ? String(finalId) : "";
+      const email = dirProfile?.email || rawEmail || "";
+
+      const candFirst = cleanText(
+        dirProfile?.first_name ||
+          donorObj?.first_name ||
+          d.row?.joined_donor_first_name
+      );
+      const candLast = cleanText(
+        dirProfile?.last_name ||
+          donorObj?.last_name ||
+          d.row?.joined_donor_last_name
+      );
+
+      let firstName = SERVER_PLACEHOLDER_NAMES.has(candFirst.toLowerCase())
+        ? ""
+        : candFirst;
+      let lastName = SERVER_PLACEHOLDER_NAMES.has(candLast.toLowerCase())
+        ? ""
+        : candLast;
+
+      if (!firstName && !lastName) {
+        const full = cleanText(
+          donorObj?.display_name ||
+            donorObj?.name ||
+            d.row?.joined_user_name
+        );
+        if (full && !SERVER_PLACEHOLDER_NAMES.has(full.toLowerCase())) {
+          const parts = full.split(/\s+/).filter(Boolean);
+          firstName = parts[0] || "";
+          lastName = parts.slice(1).join(" ");
+        } else {
+          firstName = d.isAnonymous ? "Anonymous" : "Guest";
+        }
+      }
+
+      const username =
+        dirProfile?.username ||
+        cleanText(
+          donorObj?.username ||
+            d.row?.joined_donor_username ||
+            d.row?.joined_user_username
+        ) ||
+        null;
+      const phone =
+        dirProfile?.phone ||
+        cleanText(donorObj?.phone || d.row?.joined_donor_phone) ||
+        null;
+
+      const existing = groups.get(d.canonicalDonorKey);
+      if (!existing) {
+        groups.set(d.canonicalDonorKey, {
+          id: donorIdStr,
+          firstName,
+          lastName,
+          email,
+          username,
+          phone,
+          latestDate: d.createdAt || null,
+          latestTs: d.sortTs,
+          grossMicro5: d.amountMicro5,
+          netMicro5: d.netMicro5,
+          count: 1,
+        });
+      } else {
+        existing.grossMicro5 += d.amountMicro5;
+        existing.netMicro5 += d.netMicro5;
+        existing.count += 1;
+        if (!existing.id && donorIdStr) existing.id = donorIdStr;
+        if (!existing.email && email) existing.email = email;
+        if (
+          (!existing.firstName ||
+            SERVER_PLACEHOLDER_NAMES.has(existing.firstName.toLowerCase())) &&
+          firstName &&
+          !SERVER_PLACEHOLDER_NAMES.has(firstName.toLowerCase())
+        ) {
+          existing.firstName = firstName;
+          existing.lastName = lastName;
+        }
+        if (d.sortTs > existing.latestTs) {
+          existing.latestTs = d.sortTs;
+          existing.latestDate = d.createdAt || existing.latestDate;
+        }
+      }
+    }
+
+    return Array.from(groups.values())
+      .sort(
+        (a, b) => b.grossMicro5 - a.grossMicro5 || b.count - a.count
+      )
+      .slice(0, 5)
+      .map((item) => ({
+        id: item.id,
+        first_name: item.firstName,
+        last_name: item.lastName,
+        email: item.email,
+        username: item.username,
+        phone: item.phone,
+        image: null,
+        billing_address: null,
+        joined_at: null,
+        is_verified: null,
+        is_fundraiser: null,
+        latest_donation_date: item.latestDate,
+        total_contributions: micro5ToExactNumber(item.grossMicro5),
+        total_contributions_exact: micro5ToFixed5String(item.grossMicro5),
+        net_contributions: micro5ToExactNumber(item.netMicro5),
+        net_contributions_exact: micro5ToFixed5String(item.netMicro5),
+        number_of_contributions: item.count,
+        created_by: null,
+      }));
+  };
+
+  const buildRecentContributions = () => {
+    return [...inRangeDonations]
+      .sort((a, b) => b.sortTs - a.sortTs || b.id - a.id)
+      .slice(0, 6)
+      .map((d) => {
+        const camp = campaignsMap.get(d.campaignId) ?? {};
+        const parsedRowCamp = safeParse(d.row?.campaign);
+        const campImages = safeParse(camp?.images);
+
+        const campaignObj =
+          parsedRowCamp &&
+          typeof parsedRowCamp === "object" &&
+          !Array.isArray(parsedRowCamp)
+            ? parsedRowCamp
+            : {
+                id: String(d.campaignId),
+                slug: String(camp?.slug || ""),
+                title: String(camp?.title || `Campaign #${d.campaignId}`),
+                status: String(camp?.status || "published"),
+                fund_raised: Number(camp?.fund_raised || 0),
+                goal_type: String(camp?.goal_type || "raised-amount"),
+                goal_amount: Number(camp?.goal_amount || 0),
+                images: Array.isArray(campImages) ? campImages : [],
+                start_date: camp?.start_date || null,
+                author: safeParse(camp?.author),
+                fundraiser: safeParse(camp?.fundraiser),
+                is_launched: isTruthyFlag(camp?.is_launched),
+              };
+
+        const joinedEmail =
+          normalizeServerDonorEmail(d.row?.joined_donor_email) ||
+          normalizeServerDonorEmail(d.row?.joined_user_email);
+
+        const donorObj =
+          d.parsedDonor &&
+          typeof d.parsedDonor === "object" &&
+          !Array.isArray(d.parsedDonor)
+            ? {
+                ...d.parsedDonor,
+                email: d.parsedDonor.email || joinedEmail || null,
+              }
+            : {
+                id: d.row?.donor_id ? String(d.row.donor_id) : "0",
+                first_name:
+                  cleanText(d.row?.joined_donor_first_name) || "Guest",
+                last_name: cleanText(d.row?.joined_donor_last_name),
+                email: joinedEmail || null,
+              };
+
+        return {
+          ...d.row,
+          id: String(d.id > 0 ? d.id : d.uid),
+          uid: d.uid,
+          donor_key: d.canonicalDonorKey,
+          campaign_id: d.campaignId,
+          campaign: campaignObj,
+          fund: safeParse(d.row?.fund),
+          donor: donorObj,
+          amount: micro5ToExactNumber(d.amountMicro5),
+          gateway_fee: d.row?.gateway_fee ?? 0,
+          platform_fee: d.row?.platform_fee ?? 0,
+          net_amount: micro5ToExactNumber(d.netMicro5),
+          net_amount_exact: micro5ToFixed5String(d.netMicro5),
+          status: "completed",
+          payment_method: safeParse(d.row?.payment_method),
+          is_anonymous: d.isAnonymous,
+          is_manual: d.isManual,
+          created_at: d.createdAt,
+          updated_at: d.updatedAt,
+        };
+      });
+  };
+
+  switch (requestedType) {
+    case "metrics":
+      return buildMetrics();
+    case "revenue-chart":
+      return buildRevenueChart();
+    case "revenue-breakdown":
+      return buildRevenueBreakdown();
+    case "donor-over-time":
+      return buildDonorOverTime();
+    case "top-campaigns":
+      return buildTopCampaigns();
+    case "top-donors":
+      return buildTopDonors();
+    case "recent-contributions":
+      return buildRecentContributions();
+    case "role-analytics":
+    default: {
+      // Include both the 7 WP-compatible sections AND hydrated `campaigns` + `donations`
+      const hydratedDonations = preparedDonations.map((d) => {
+        const camp = campaignsMap.get(d.campaignId) ?? {};
+        const joinedEmail =
+          normalizeServerDonorEmail(d.row?.joined_donor_email) ||
+          normalizeServerDonorEmail(d.row?.joined_user_email);
+        const donorObj =
+          d.parsedDonor &&
+          typeof d.parsedDonor === "object" &&
+          !Array.isArray(d.parsedDonor)
+            ? joinedEmail && !d.parsedDonor.email
+              ? { ...d.parsedDonor, email: joinedEmail }
+              : d.parsedDonor
+            : d.row?.donor_id && joinedEmail
+              ? { id: d.row.donor_id, email: joinedEmail }
+              : d.parsedDonor;
+
+        return {
+          id: d.id > 0 ? d.id : d.uid,
+          uid: d.uid,
+          donor_key: d.canonicalDonorKey,
+          campaign_id: d.campaignId,
+          campaign_title: camp?.title || null,
+          campaign_goal: Number(camp?.goal_amount || 0),
+          donor_id: d.row?.donor_id ?? 0,
+          donor: donorObj,
+          amount: micro5ToExactNumber(d.amountMicro5),
+          gateway_fee: d.row?.gateway_fee ?? 0,
+          platform_fee: d.row?.platform_fee ?? 0,
+          net_amount: micro5ToExactNumber(d.netMicro5),
+          net_amount_exact: micro5ToFixed5String(d.netMicro5),
+          status: "completed",
+          payment_status: d.row?.payment_status || "paid",
+          is_anonymous: d.isAnonymous,
+          created_at: d.createdAt,
+        };
+      });
+
+      return {
+        metrics: buildMetrics(),
+        revenue_chart: buildRevenueChart(),
+        revenue_breakdown: buildRevenueBreakdown(),
+        donor_over_time: buildDonorOverTime(),
+        top_campaigns: buildTopCampaigns(),
+        top_donors: buildTopDonors(),
+        recent_contributions: buildRecentContributions(),
+        campaigns: campaignsList,
+        donations: hydratedDonations,
+      };
+    }
+  }
 }
 
 async function getEdgeEnv(): Promise<{ db: any; kv: KVNamespace | null }> {
@@ -686,6 +1572,13 @@ async function proxy(
   }
 
   const { db, kv } = await getEdgeEnv();
+  const bypassD1 = req.nextUrl.searchParams.get("bypass_d1") === "1";
+
+  // Pre-read JSON text body once if POST /analytics so D1 and WP fallback can share it safely
+  const preReadAnalyticsBodyText =
+    method === "POST" && backendPath === "analytics"
+      ? await req.text().catch(() => "")
+      : null;
 
   // =========================================================
   // ⚡ D1 INTERCEPT 0: STALE RECORDS AUDIT & CLEANUP MANAGER
@@ -712,7 +1605,7 @@ async function proxy(
   // =========================================================
   const donationDetailMatch = backendPath.match(/^donations\/(\d+)$/);
 
-  if (method === "GET" && donationDetailMatch && db) {
+  if (method === "GET" && donationDetailMatch && db && !bypassD1) {
     try {
       const donationId = Number(donationDetailMatch[1]);
 
@@ -755,7 +1648,10 @@ async function proxy(
           `)
           .bind(donationId);
 
-        const [donationRes, activityRes] = await db.batch([donationStmt, activityStmt]);
+        const [donationRes, activityRes] = await db.batch([
+          donationStmt,
+          activityStmt,
+        ]);
         const row = donationRes?.results?.[0];
 
         if (row) {
@@ -765,7 +1661,9 @@ async function proxy(
           const joinedFundraiser = safeParse(row.joined_campaign_fundraiser);
 
           const baseCampaign =
-            parsedCampaign && typeof parsedCampaign === "object" ? parsedCampaign : {};
+            parsedCampaign && typeof parsedCampaign === "object"
+              ? parsedCampaign
+              : {};
 
           const campaign =
             row.campaign_id || Object.keys(baseCampaign).length > 0
@@ -777,22 +1675,34 @@ async function proxy(
                     row.joined_campaign_title ||
                     `Campaign #${row.campaign_id}`,
                   slug: baseCampaign.slug || row.joined_campaign_slug || "",
-                  status: baseCampaign.status || row.joined_campaign_status || "published",
+                  status:
+                    baseCampaign.status ||
+                    row.joined_campaign_status ||
+                    "published",
                   images:
-                    Array.isArray(baseCampaign.images) && baseCampaign.images.length > 0
+                    Array.isArray(baseCampaign.images) &&
+                    baseCampaign.images.length > 0
                       ? baseCampaign.images
                       : Array.isArray(joinedImages)
                         ? joinedImages
                         : [],
-                  start_date: baseCampaign.start_date ?? row.joined_campaign_start_date ?? null,
+                  start_date:
+                    baseCampaign.start_date ??
+                    row.joined_campaign_start_date ??
+                    null,
                   goal_amount: Number(
-                    row.joined_campaign_goal_amount ?? baseCampaign.goal_amount ?? 0
+                    row.joined_campaign_goal_amount ??
+                      baseCampaign.goal_amount ??
+                      0
                   ),
                   fund_raised: Number(
-                    row.joined_campaign_fund_raised ?? baseCampaign.fund_raised ?? 0
+                    row.joined_campaign_fund_raised ??
+                      baseCampaign.fund_raised ??
+                      0
                   ),
                   author: baseCampaign.author ?? joinedAuthor ?? null,
-                  fundraiser: baseCampaign.fundraiser ?? joinedFundraiser ?? null,
+                  fundraiser:
+                    baseCampaign.fundraiser ?? joinedFundraiser ?? null,
                 }
               : null;
 
@@ -815,12 +1725,13 @@ async function proxy(
                     parsedDonor.phone ??
                     (hasRegisteredJoin ? row.joined_donor_phone : null),
                   is_verified:
-                    parsedDonor.is_verified !== undefined && parsedDonor.is_verified !== null
-                      ? Boolean(parsedDonor.is_verified)
+                    parsedDonor.is_verified !== undefined &&
+                    parsedDonor.is_verified !== null
+                      ? isTruthyFlag(parsedDonor.is_verified)
                       : hasRegisteredJoin &&
                           row.joined_donor_is_verified !== null &&
                           row.joined_donor_is_verified !== undefined
-                        ? Boolean(row.joined_donor_is_verified)
+                        ? isTruthyFlag(row.joined_donor_is_verified)
                         : false,
                   billing_address:
                     parsedDonor.billing_address !== undefined &&
@@ -837,8 +1748,9 @@ async function proxy(
                     last_name: row.joined_donor_last_name ?? "",
                     email: row.joined_donor_email ?? null,
                     phone: row.joined_donor_phone ?? null,
-                    is_verified: Boolean(row.joined_donor_is_verified),
-                    billing_address: safeParse(row.joined_donor_billing_address) ?? null,
+                    is_verified: isTruthyFlag(row.joined_donor_is_verified),
+                    billing_address:
+                      safeParse(row.joined_donor_billing_address) ?? null,
                   }
                 : null;
 
@@ -855,8 +1767,8 @@ async function proxy(
             donor: donorObj,
             fund: safeParse(row.fund),
             payment_method: safeParse(row.payment_method),
-            is_anonymous: Boolean(row.is_anonymous),
-            is_manual: Boolean(row.is_manual),
+            is_anonymous: isTruthyFlag(row.is_anonymous),
+            is_manual: isTruthyFlag(row.is_manual),
             activities,
           };
 
@@ -883,7 +1795,7 @@ async function proxy(
   // =========================================================
   const campaignDetailMatch = backendPath.match(/^campaigns\/(\d+)$/);
 
-  if (method === "GET" && campaignDetailMatch && db) {
+  if (method === "GET" && campaignDetailMatch && db && !bypassD1) {
     try {
       const campaignId = Number(campaignDetailMatch[1]);
 
@@ -908,14 +1820,14 @@ async function proxy(
             default_fund: safeParse(row.default_fund),
             fund_choices: safeParse(row.fund_choices) ?? [],
             faqs: safeParse(row.faqs) ?? [],
-            is_featured: Boolean(row.is_featured),
-            has_goal: Boolean(row.has_goal),
-            is_paused: Boolean(row.is_paused),
-            is_hidden: Boolean(row.is_hidden),
-            is_launched: Boolean(row.is_launched),
-            is_ended: Boolean(row.is_ended),
-            allow_custom_donation: Boolean(row.allow_custom_donation),
-            has_tribute: Boolean(row.has_tribute),
+            is_featured: isTruthyFlag(row.is_featured),
+            has_goal: isTruthyFlag(row.has_goal),
+            is_paused: isTruthyFlag(row.is_paused),
+            is_hidden: isTruthyFlag(row.is_hidden),
+            is_launched: isTruthyFlag(row.is_launched),
+            is_ended: isTruthyFlag(row.is_ended),
+            allow_custom_donation: isTruthyFlag(row.allow_custom_donation),
+            has_tribute: isTruthyFlag(row.has_tribute),
           };
 
           return NextResponse.json(
@@ -938,9 +1850,11 @@ async function proxy(
   // ===================================================================
   // ⚡ D1 INTERCEPT 2B: ADMIN CAMPAIGN OVERVIEW (`campaigns/:id/overview`)
   // ===================================================================
-  const campaignOverviewMatch = backendPath.match(/^campaigns\/(\d+)\/overview$/);
+  const campaignOverviewMatch = backendPath.match(
+    /^campaigns\/(\d+)\/overview$/
+  );
 
-  if (method === "GET" && campaignOverviewMatch && db) {
+  if (method === "GET" && campaignOverviewMatch && db && !bypassD1) {
     try {
       const campaignId = Number(campaignOverviewMatch[1]);
 
@@ -1023,8 +1937,8 @@ async function proxy(
             ) => {
               const { row, parsedDonor, isCompleted } = entry;
               const amountMicro5 = toAmountMicro5(row.amount);
-              const gatewayFeeMicro5 = toFeeMicro5(row.gateway_fee);
-              const platformFeeMicro5 = toFeeMicro5(row.platform_fee);
+              const { gatewayFeeMicro5, platformFeeMicro5 } =
+                resolveRowFeesMicro5(row);
               const processingFeesMicro5 = gatewayFeeMicro5 + platformFeeMicro5;
               const rowNetMicro5 = Math.max(
                 0,
@@ -1061,7 +1975,6 @@ async function proxy(
                     rangePaidItems.push(paidItem);
                   }
                 } else if (!hasDateBounds) {
-                  // Count dateless completed rows in All-Dates totals & unique donors
                   amountsTotalMicro5 += amountMicro5;
                   gatewayFeeTotalMicro5 += gatewayFeeMicro5;
                   platformFeeTotalMicro5 += platformFeeMicro5;
@@ -1080,8 +1993,8 @@ async function proxy(
                 net_amount: micro5ToExactNumber(rowNetMicro5),
                 donor: parsedDonor,
                 payment_method: safeParse(row.payment_method),
-                is_anonymous: Boolean(row.is_anonymous),
-                is_manual: Boolean(row.is_manual),
+                is_anonymous: isTruthyFlag(row.is_anonymous),
+                is_manual: isTruthyFlag(row.is_manual),
               };
             }
           );
@@ -1091,12 +2004,12 @@ async function proxy(
             images: safeParse(campaignRow.images) ?? [],
             author: safeParse(campaignRow.author),
             fundraiser: safeParse(campaignRow.fundraiser),
-            is_featured: Boolean(campaignRow.is_featured),
-            has_goal: Boolean(campaignRow.has_goal),
-            is_paused: Boolean(campaignRow.is_paused),
-            is_hidden: Boolean(campaignRow.is_hidden),
-            is_launched: Boolean(campaignRow.is_launched),
-            is_ended: Boolean(campaignRow.is_ended),
+            is_featured: isTruthyFlag(campaignRow.is_featured),
+            has_goal: isTruthyFlag(campaignRow.has_goal),
+            is_paused: isTruthyFlag(campaignRow.is_paused),
+            is_hidden: isTruthyFlag(campaignRow.is_hidden),
+            is_launched: isTruthyFlag(campaignRow.is_launched),
+            is_ended: isTruthyFlag(campaignRow.is_ended),
             ...(!hasDateBounds
               ? {
                   number_of_contributors: uniqueDonors.size,
@@ -1189,18 +2102,24 @@ async function proxy(
         }
       }
     } catch (error) {
-      console.error("🔥 D1 CAMPAIGN OVERVIEW INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 CAMPAIGN OVERVIEW INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==========================================
   // ⚡ D1 INTERCEPT 3: ADMIN CAMPAIGNS LIST
   // ==========================================
-  if (method === "GET" && backendPath === "campaigns" && db) {
+  if (method === "GET" && backendPath === "campaigns" && db && !bypassD1) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 100)));
+      const perPage = Math.min(
+        1000,
+        Math.max(1, Number(sp.get("per_page") || 100))
+      );
       const offset = (page - 1) * perPage;
 
       const status = sp.get("status")?.trim().toLowerCase();
@@ -1214,19 +2133,29 @@ async function proxy(
 
       if (status && status !== "all") {
         if (status === "trash" || status === "trashed") {
-          conditions.push(`LOWER(COALESCE(c.status, '')) IN ('trash', 'trashed')`);
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) IN ('trash', 'trashed')`
+          );
         } else if (status === "pending") {
           conditions.push(
             `LOWER(COALESCE(c.status, '')) IN ('pending', 'review', 'submitted', 'awaiting_review', 'inactive')`
           );
         } else if (status === "declined") {
-          conditions.push(`LOWER(COALESCE(c.status, '')) IN ('declined', 'denied', 'rejected')`);
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) IN ('declined', 'denied', 'rejected')`
+          );
         } else if (status === "cancelled" || status === "canceled") {
-          conditions.push(`LOWER(COALESCE(c.status, '')) IN ('cancelled', 'canceled')`);
+          conditions.push(
+            `LOWER(COALESCE(c.status, '')) IN ('cancelled', 'canceled')`
+          );
         } else if (status === "completed") {
-          conditions.push(`(LOWER(COALESCE(c.status, '')) IN ('completed', 'complete') OR c.is_ended = 1)`);
+          conditions.push(
+            `(LOWER(COALESCE(c.status, '')) IN ('completed', 'complete') OR c.is_ended = 1)`
+          );
         } else if (status === "paused") {
-          conditions.push(`(LOWER(COALESCE(c.status, '')) = 'paused' OR c.is_paused = 1)`);
+          conditions.push(
+            `(LOWER(COALESCE(c.status, '')) = 'paused' OR c.is_paused = 1)`
+          );
         } else if (status === "funded") {
           conditions.push(
             `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed') AND (LOWER(COALESCE(c.status, '')) = 'funded' OR (COALESCE(c.goal_amount, 0) > 0 AND COALESCE(c.fund_raised, 0) >= c.goal_amount))`
@@ -1236,7 +2165,9 @@ async function proxy(
           bindings.push(status);
         }
       } else {
-        conditions.push(`LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed')`);
+        conditions.push(
+          `LOWER(COALESCE(c.status, '')) NOT IN ('trash', 'trashed')`
+        );
       }
 
       if (fundraiserId > 0) {
@@ -1257,7 +2188,8 @@ async function proxy(
 
       appendDateRange(conditions, bindings, "c.start_date", startDate, endDate);
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
       const countStmt = db
         .prepare(`SELECT COUNT(*) as total FROM campaigns c ${whereClause}`)
@@ -1299,13 +2231,7 @@ async function proxy(
               campaign_id,
               COUNT(*) AS paid_donations_count
             FROM donations
-            WHERE LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')
-              AND (
-                CASE
-                  WHEN COALESCE(TRIM(payment_status), '') != '' THEN LOWER(TRIM(payment_status)) IN ('paid', 'completed', 'complete', 'successful', 'success', 'approved')
-                  ELSE LOWER(TRIM(COALESCE(status, ''))) IN ('paid', 'completed', 'complete', 'successful', 'success', 'approved')
-                END
-              )
+            WHERE ${completedDonationSqlPredicate()}
             GROUP BY campaign_id
           ) dc ON dc.campaign_id = c.id
           ${whereClause}
@@ -1360,11 +2286,19 @@ async function proxy(
   // =========================================================
   // ⚡ D1 INTERCEPT 4: CAMPAIGN UPDATES (`campaign_updates`)
   // =========================================================
-  if (method === "GET" && backendPath === "campaign/updates/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "campaign/updates/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(200, Math.max(1, Number(sp.get("per_page") || 50)));
+      const perPage = Math.min(
+        200,
+        Math.max(1, Number(sp.get("per_page") || 50))
+      );
       const offset = (page - 1) * perPage;
       const campaignId = Number(sp.get("campaign_id") || 0);
 
@@ -1376,10 +2310,15 @@ async function proxy(
         bindings.push(campaignId);
       }
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
       const [countRes, rowsRes] = await db.batch([
-        db.prepare(`SELECT COUNT(*) as total FROM campaign_updates ${whereClause}`).bind(...bindings),
+        db
+          .prepare(
+            `SELECT COUNT(*) as total FROM campaign_updates ${whereClause}`
+          )
+          .bind(...bindings),
         db
           .prepare(
             `SELECT * FROM campaign_updates ${whereClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
@@ -1418,12 +2357,17 @@ async function proxy(
         }
       );
     } catch (error) {
-      console.error("🔥 D1 CAMPAIGN UPDATES INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 CAMPAIGN UPDATES INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
-  const campaignUpdateDetailMatch = backendPath.match(/^campaign\/update\/(\d+)\/detail$/);
-  if (method === "GET" && campaignUpdateDetailMatch && db) {
+  const campaignUpdateDetailMatch = backendPath.match(
+    /^campaign\/update\/(\d+)\/detail$/
+  );
+  if (method === "GET" && campaignUpdateDetailMatch && db && !bypassD1) {
     try {
       const updateId = Number(campaignUpdateDetailMatch[1]);
       if (Number.isSafeInteger(updateId) && updateId > 0) {
@@ -1451,18 +2395,29 @@ async function proxy(
         }
       }
     } catch (error) {
-      console.error("🔥 D1 CAMPAIGN UPDATE DETAIL FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 CAMPAIGN UPDATE DETAIL FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==========================================
   // ⚡ D1 INTERCEPT 5: ADMIN DONATIONS
   // ==========================================
-  if (method === "GET" && backendPath === "donations/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "donations/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 10)));
+      const perPage = Math.min(
+        1000,
+        Math.max(1, Number(sp.get("per_page") || 10))
+      );
       const offset = (page - 1) * perPage;
 
       const statusRaw = sp.get("status")?.trim().toLowerCase() || "";
@@ -1472,7 +2427,9 @@ async function proxy(
       const userId = Number(sp.get("user_id") || sp.get("donor_id") || 0);
       const donorEmailParam = sp.get("donor_email")?.trim().toLowerCase() || "";
       const rawSearch = sp.get("search")?.trim();
-      const search = rawSearch ? rawSearch.replace(/\bslsh\b/gi, "SOS") : undefined;
+      const search = rawSearch
+        ? rawSearch.replace(/\bslsh\b/gi, "SOS")
+        : undefined;
       const startDate = sp.get("start_date")?.trim();
       const endDate = sp.get("end_date")?.trim();
       const includeSummary =
@@ -1490,9 +2447,12 @@ async function proxy(
 
         if (
           requestedStatuses.length === 1 &&
-          (requestedStatuses[0] === "trash" || requestedStatuses[0] === "trashed")
+          (requestedStatuses[0] === "trash" ||
+            requestedStatuses[0] === "trashed")
         ) {
-          statusConditions.push(`LOWER(COALESCE(d.status, '')) IN ('trash', 'trashed')`);
+          statusConditions.push(
+            `LOWER(COALESCE(d.status, '')) IN ('trash', 'trashed')`
+          );
         } else {
           const statusList = requestedStatuses.filter(
             (st) => st !== "trash" && st !== "trashed"
@@ -1506,11 +2466,15 @@ async function proxy(
             `);
             statusBindings.push(...statusList);
           } else {
-            statusConditions.push(`LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`);
+            statusConditions.push(
+              `LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`
+            );
           }
         }
       } else {
-        statusConditions.push(`LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`);
+        statusConditions.push(
+          `LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')`
+        );
       }
 
       const baseConditions: string[] = [];
@@ -1522,7 +2486,9 @@ async function proxy(
           .map((v) => Number(v.trim()))
           .filter((n) => Number.isFinite(n) && n > 0);
         if (ids.length > 0) {
-          baseConditions.push(`d.campaign_id IN (${ids.map(() => "?").join(",")})`);
+          baseConditions.push(
+            `d.campaign_id IN (${ids.map(() => "?").join(",")})`
+          );
           baseBindings.push(...ids);
         } else {
           baseConditions.push(`1 = 0`);
@@ -1597,18 +2563,34 @@ async function proxy(
         baseBindings.push(like, like, like, like, like, like, like, like);
       }
 
-      appendDateRange(baseConditions, baseBindings, "d.created_at", startDate, endDate);
+      appendDateRange(
+        baseConditions,
+        baseBindings,
+        "d.created_at",
+        startDate,
+        endDate
+      );
 
       const allConditions = [...statusConditions, ...baseConditions];
       const allBindings = [...statusBindings, ...baseBindings];
 
-      const whereClause = allConditions.length > 0 ? `WHERE ${allConditions.join(" AND ")}` : "";
-      const baseWhereClause = baseConditions.length > 0 ? `WHERE ${baseConditions.join(" AND ")}` : "";
-      const countJoin = search ? `LEFT JOIN campaigns c ON d.campaign_id = c.id` : "";
+      const whereClause =
+        allConditions.length > 0
+          ? `WHERE ${allConditions.join(" AND ")}`
+          : "";
+      const baseWhereClause =
+        baseConditions.length > 0
+          ? `WHERE ${baseConditions.join(" AND ")}`
+          : "";
+      const countJoin = search
+        ? `LEFT JOIN campaigns c ON d.campaign_id = c.id`
+        : "";
 
       const statements: any[] = [
         db
-          .prepare(`SELECT COUNT(*) as total FROM donations d ${countJoin} ${whereClause}`)
+          .prepare(
+            `SELECT COUNT(*) as total FROM donations d ${countJoin} ${whereClause}`
+          )
           .bind(...allBindings),
         db
           .prepare(`
@@ -1657,7 +2639,8 @@ async function proxy(
             : row.campaign_id
               ? {
                   id: row.campaign_id,
-                  title: row.joined_campaign_title || `Campaign #${row.campaign_id}`,
+                  title:
+                    row.joined_campaign_title || `Campaign #${row.campaign_id}`,
                   images: Array.isArray(joinedImages) ? joinedImages : [],
                 }
               : null;
@@ -1704,26 +2687,39 @@ async function proxy(
         }
       );
     } catch (error) {
-      console.error("🔥 D1 DONATIONS INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 DONATIONS INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==========================================
   // ⚡ D1 INTERCEPT 6: ADMIN WITHDRAWALS
   // ==========================================
-  if (method === "GET" && backendPath === "fundraiser/withdrawal/requests/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "fundraiser/withdrawal/requests/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(500, Math.max(1, Number(sp.get("per_page") || 100)));
+      const perPage = Math.min(
+        500,
+        Math.max(1, Number(sp.get("per_page") || 100))
+      );
       const offset = (page - 1) * perPage;
 
       const status = sp.get("status")?.trim().toLowerCase();
       const search = sp.get("search")?.trim();
       const startDate = sp.get("start_date")?.trim();
       const endDate = sp.get("end_date")?.trim();
-      const order = sp.get("order")?.trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
-      const orderbyRaw = sp.get("orderby")?.trim().toLowerCase() || "created_at";
+      const order =
+        sp.get("order")?.trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
+      const orderbyRaw =
+        sp.get("orderby")?.trim().toLowerCase() || "created_at";
       const orderMap: Record<string, string> = {
         id: "w.id",
         created_at: "w.created_at",
@@ -1756,12 +2752,17 @@ async function proxy(
 
       appendDateRange(conditions, bindings, "w.created_at", startDate, endDate);
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-      const countJoin = search ? `LEFT JOIN fundraisers f ON w.fundraiser_id = f.id` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const countJoin = search
+        ? `LEFT JOIN fundraisers f ON w.fundraiser_id = f.id`
+        : "";
 
       const [countRes, rowsRes, summaryRes] = await db.batch([
         db
-          .prepare(`SELECT COUNT(*) as total FROM withdrawal_requests w ${countJoin} ${whereClause}`)
+          .prepare(
+            `SELECT COUNT(*) as total FROM withdrawal_requests w ${countJoin} ${whereClause}`
+          )
           .bind(...bindings),
         db
           .prepare(`
@@ -1841,7 +2842,9 @@ async function proxy(
           summary: {
             total_pending: Number(summaryRow.total_pending ?? 0),
             total_approved: Number(summaryRow.total_approved ?? 0),
-            total_pending_fundraisers: Number(summaryRow.total_pending_fundraisers ?? 0),
+            total_pending_fundraisers: Number(
+              summaryRow.total_pending_fundraisers ?? 0
+            ),
           },
           pagination: pageMeta,
           paginated: pageMeta,
@@ -1852,18 +2855,29 @@ async function proxy(
         }
       );
     } catch (error) {
-      console.error("🔥 D1 WITHDRAWALS INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 WITHDRAWALS INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==========================================
   // ⚡ D1 INTERCEPT 7: ADMIN DONORS
   // ==========================================
-  if (method === "GET" && backendPath === "donors/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "donors/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 100)));
+      const perPage = Math.min(
+        1000,
+        Math.max(1, Number(sp.get("per_page") || 100))
+      );
       const offset = (page - 1) * perPage;
 
       const status = sp.get("status")?.trim().toLowerCase();
@@ -1876,13 +2890,17 @@ async function proxy(
 
       if (status && status !== "all") {
         if (status === "trash" || status === "trashed") {
-          conditions.push("LOWER(COALESCE(dn.status, 'active')) IN ('trash', 'trashed')");
+          conditions.push(
+            "LOWER(COALESCE(dn.status, 'active')) IN ('trash', 'trashed')"
+          );
         } else {
           conditions.push("LOWER(COALESCE(dn.status, 'active')) = ?");
           bindings.push(status);
         }
       } else {
-        conditions.push("LOWER(COALESCE(dn.status, 'active')) NOT IN ('trash', 'trashed')");
+        conditions.push(
+          "LOWER(COALESCE(dn.status, 'active')) NOT IN ('trash', 'trashed')"
+        );
       }
 
       if (search) {
@@ -1917,24 +2935,30 @@ async function proxy(
         "d.id, " +
         "d.donor_id, " +
         "CASE WHEN json_valid(d.donor) THEN COALESCE(" +
-        "NULLIF(json_extract(d.donor, " + pathId + "), ''), " +
-        "NULLIF(json_extract(d.donor, " + pathUpperId + "), ''), " +
-        "NULLIF(json_extract(d.donor, " + pathUserId + "), '')" +
+        "NULLIF(json_extract(d.donor, " +
+        pathId +
+        "), ''), " +
+        "NULLIF(json_extract(d.donor, " +
+        pathUpperId +
+        "), ''), " +
+        "NULLIF(json_extract(d.donor, " +
+        pathUserId +
+        "), '')" +
         ") ELSE NULL END AS json_donor_id, " +
         "CASE WHEN json_valid(d.donor) THEN LOWER(TRIM(COALESCE(" +
-        "NULLIF(json_extract(d.donor, " + pathEmail + "), ''), " +
-        "NULLIF(json_extract(d.donor, " + pathUserEmail + "), '')" +
+        "NULLIF(json_extract(d.donor, " +
+        pathEmail +
+        "), ''), " +
+        "NULLIF(json_extract(d.donor, " +
+        pathUserEmail +
+        "), '')" +
         "))) ELSE NULL END AS json_donor_email, " +
         "d.amount, " +
         "d.created_at " +
         "FROM donations d " +
-        "WHERE LOWER(TRIM(COALESCE(d.status, ''))) NOT IN ('trash', 'trashed', 'pending', 'unpaid', 'failed', 'cancelled', 'canceled', 'declined', 'rejected', 'refunded') " +
-        "AND COALESCE(LOWER(NULLIF(TRIM(d.payment_status), '')), 'completed') NOT IN ('trash', 'trashed', 'pending', 'unpaid', 'failed', 'cancelled', 'canceled', 'declined', 'rejected', 'refunded') " +
-        "AND (" +
-        "LOWER(TRIM(COALESCE(d.status, ''))) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful') " +
-        "OR LOWER(TRIM(COALESCE(d.payment_status, ''))) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')" +
-        ") " +
-        "ORDER BY d.created_at DESC, d.id DESC";
+        "WHERE " +
+        completedDonationSqlPredicate("d") +
+        " ORDER BY d.created_at DESC, d.id DESC";
 
       const [countRes, rowsRes, completedDonRes] = await db.batch([
         db
@@ -2002,14 +3026,14 @@ async function proxy(
           ts: Number.isNaN(parsedTs) ? 0 : parsedTs,
         };
 
-        const colId = Number(d?.donor_id ?? 0);
-        const jsonId = Number(d?.json_donor_id ?? 0);
+        const colId = parseServerDonorId(d?.donor_id) ?? 0;
+        const jsonId = parseServerDonorId(d?.json_donor_id) ?? 0;
         pushToIdMap(colId, item);
         if (jsonId > 0 && jsonId !== colId) {
           pushToIdMap(jsonId, item);
         }
 
-        const jsonEmail = String(d?.json_donor_email ?? "").trim().toLowerCase();
+        const jsonEmail = normalizeServerDonorEmail(d?.json_donor_email);
         if (jsonEmail) {
           pushToEmailMap(jsonEmail, item);
         }
@@ -2017,10 +3041,9 @@ async function proxy(
 
       const hydrated = (rowsRes?.results || []).map((row: any) => {
         const donorIdNum = Number(row?.id ?? 0);
-        const primaryEmail = String(row?.email ?? "").trim().toLowerCase();
-        const fallbackUserEmail = String(row?.joined_user_email ?? "")
-          .trim()
-          .toLowerCase();
+        const primaryEmail = normalizeServerDonorEmail(row?.email) || "";
+        const fallbackUserEmail =
+          normalizeServerDonorEmail(row?.joined_user_email) || "";
 
         const candidateLists: (LeanCompletedItem[] | undefined)[] = [];
         if (donorIdNum > 0) {
@@ -2106,18 +3129,29 @@ async function proxy(
         }
       );
     } catch (error) {
-      console.error("🔥 D1 DONORS INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 DONORS INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==========================================
   // ⚡ D1 INTERCEPT 8: ADMIN FUNDRAISERS
   // ==========================================
-  if (method === "GET" && backendPath === "fundraisers/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "fundraisers/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 100)));
+      const perPage = Math.min(
+        1000,
+        Math.max(1, Number(sp.get("per_page") || 100))
+      );
       const offset = (page - 1) * perPage;
 
       const status = sp.get("status")?.trim().toLowerCase();
@@ -2138,7 +3172,9 @@ async function proxy(
             )
           )`);
         } else if (status === "approved") {
-          conditions.push(`LOWER(COALESCE(f.status, '')) IN ('approved', 'active')`);
+          conditions.push(
+            `LOWER(COALESCE(f.status, '')) IN ('approved', 'active')`
+          );
         } else if (status === "declined") {
           conditions.push(`(
             LOWER(COALESCE(f.status, '')) IN ('declined', 'rejected', 'denied')
@@ -2149,13 +3185,17 @@ async function proxy(
             )
           )`);
         } else if (status === "trash" || status === "trashed") {
-          conditions.push(`LOWER(COALESCE(f.status, '')) IN ('trash', 'trashed')`);
+          conditions.push(
+            `LOWER(COALESCE(f.status, '')) IN ('trash', 'trashed')`
+          );
         } else {
           conditions.push(`LOWER(COALESCE(f.status, 'pending')) = ?`);
           bindings.push(status);
         }
       } else {
-        conditions.push(`LOWER(COALESCE(f.status, 'pending')) NOT IN ('trash', 'trashed')`);
+        conditions.push(
+          `LOWER(COALESCE(f.status, 'pending')) NOT IN ('trash', 'trashed')`
+        );
       }
 
       if (search) {
@@ -2173,11 +3213,14 @@ async function proxy(
 
       appendDateRange(conditions, bindings, "f.joined_at", startDate, endDate);
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
       const [countRes, rowsRes] = await db.batch([
         db
-          .prepare(`SELECT COUNT(*) as total FROM fundraisers f ${whereClause}`)
+          .prepare(
+            `SELECT COUNT(*) as total FROM fundraisers f ${whereClause}`
+          )
           .bind(...bindings),
         db
           .prepare(`
@@ -2237,28 +3280,38 @@ async function proxy(
         }
       );
     } catch (error) {
-      console.error("🔥 D1 FUNDRAISERS INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 FUNDRAISERS INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==============================================================
   // ⚡ D1 INTERCEPT 9: PERSON OVERVIEW (FUNDRAISER & DONOR)
   // ==============================================================
-  const overviewMatch = backendPath.match(/^(fundraiser|donor)\/(\d+)\/overview$/);
-  if (method === "GET" && overviewMatch && db) {
+  const overviewMatch = backendPath.match(
+    /^(fundraiser|donor)\/(\d+)\/overview$/
+  );
+  if (method === "GET" && overviewMatch && db && !bypassD1) {
     try {
       const kind = overviewMatch[1] as "fundraiser" | "donor";
       const personId = Number(overviewMatch[2]);
 
       if (Number.isSafeInteger(personId) && personId > 0) {
         const tableName = kind === "fundraiser" ? "fundraisers" : "donors";
-        const metaTable = kind === "fundraiser" ? "fundraiser_meta" : "donor_meta";
+        const metaTable =
+          kind === "fundraiser" ? "fundraiser_meta" : "donor_meta";
         const idCol = kind === "fundraiser" ? "fundraiser_id" : "donor_id";
 
         const [personRes, userRes, metaRes] = await db.batch([
-          db.prepare(`SELECT * FROM ${tableName} WHERE id = ? LIMIT 1`).bind(personId),
+          db
+            .prepare(`SELECT * FROM ${tableName} WHERE id = ? LIMIT 1`)
+            .bind(personId),
           db.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`).bind(personId),
-          db.prepare(`SELECT key, value FROM ${metaTable} WHERE ${idCol} = ?`).bind(personId),
+          db
+            .prepare(`SELECT key, value FROM ${metaTable} WHERE ${idCol} = ?`)
+            .bind(personId),
         ]);
 
         let personRow: any = personRes?.results?.[0] ?? null;
@@ -2266,7 +3319,9 @@ async function proxy(
         if (!personRow) {
           const userRow: any = userRes?.results?.[0] ?? null;
           if (userRow) {
-            const parts = String(userRow.name || "").trim().split(/\s+/);
+            const parts = String(userRow.name || "")
+              .trim()
+              .split(/\s+/);
             personRow = {
               id: userRow.id,
               username: userRow.username,
@@ -2298,7 +3353,9 @@ async function proxy(
                   total_raised: Number(metaMap.total_raised ?? 0),
                   average_donation: Number(metaMap.average_donation ?? 0),
                   total_campaigns: Number(
-                    metaMap.total_campaigns ?? personRow.total_campaign_created ?? 0
+                    metaMap.total_campaigns ??
+                      personRow.total_campaign_created ??
+                      0
                   ),
                   donations_received: Number(metaMap.donations_received ?? 0),
                 }
@@ -2312,7 +3369,9 @@ async function proxy(
                   average_donation: Number(metaMap.average_donation ?? 0),
                   donated_campaigns: Number(metaMap.donated_campaigns ?? 0),
                   total_donations: Number(
-                    metaMap.total_donations ?? personRow.number_of_contributions ?? 0
+                    metaMap.total_donations ??
+                      personRow.number_of_contributions ??
+                      0
                   ),
                 };
 
@@ -2334,17 +3393,23 @@ async function proxy(
         }
       }
     } catch (error) {
-      console.error("🔥 D1 OVERVIEW INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 OVERVIEW INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==============================================================
   // ⚡ D1 INTERCEPT 10: ADMIN ACTIVITIES (FUNDRAISER, DONOR, DONATION)
   // ==============================================================
-  const personActivitiesMatch = backendPath.match(/^(fundraiser|donor)\/(\d+)\/activities$/);
+  const personActivitiesMatch = backendPath.match(
+    /^(fundraiser|donor)\/(\d+)\/activities$/
+  );
   if (
     method === "GET" &&
     db &&
+    !bypassD1 &&
     (backendPath === "activities/paginated" ||
       Boolean(personActivitiesMatch) ||
       (backendPath === "donation/activities" &&
@@ -2354,7 +3419,10 @@ async function proxy(
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(200, Math.max(1, Number(sp.get("per_page") || 20)));
+      const perPage = Math.min(
+        200,
+        Math.max(1, Number(sp.get("per_page") || 20))
+      );
       const offset = (page - 1) * perPage;
 
       const conditions: string[] = [];
@@ -2391,7 +3459,9 @@ async function proxy(
           .filter((n) => Number.isFinite(n) && n > 0);
 
         if (ids.length > 0) {
-          conditions.push(`a.campaign_id IN (${ids.map(() => "?").join(",")})`);
+          conditions.push(
+            `a.campaign_id IN (${ids.map(() => "?").join(",")})`
+          );
           bindings.push(...ids);
         } else {
           conditions.push(`1 = 0`);
@@ -2463,14 +3533,17 @@ async function proxy(
         bindings.push(typeFilter.toLowerCase());
       }
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
       const countJoin = needsDonationJoinForCount
         ? `LEFT JOIN donations d ON a.donation_id = d.id`
         : "";
 
       const [countRes, rowsRes] = await db.batch([
         db
-          .prepare(`SELECT COUNT(*) as total FROM activities a ${countJoin} ${whereClause}`)
+          .prepare(
+            `SELECT COUNT(*) as total FROM activities a ${countJoin} ${whereClause}`
+          )
           .bind(...bindings),
         db
           .prepare(`
@@ -2522,18 +3595,29 @@ async function proxy(
         }
       );
     } catch (error) {
-      console.error("🔥 D1 ACTIVITIES INTERCEPT FAILED, FALLING BACK TO WP:", error);
+      console.error(
+        "🔥 D1 ACTIVITIES INTERCEPT FAILED, FALLING BACK TO WP:",
+        error
+      );
     }
   }
 
   // ==========================================
   // ⚡ D1 INTERCEPT 11: ADMIN USERS
   // ==========================================
-  if (method === "GET" && backendPath === "users/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "users/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 10)));
+      const perPage = Math.min(
+        1000,
+        Math.max(1, Number(sp.get("per_page") || 10))
+      );
       const offset = (page - 1) * perPage;
 
       const roleParam = sp.getAll("roles[]")[0] || sp.get("role") || "";
@@ -2541,8 +3625,10 @@ async function proxy(
       const startDate = sp.get("start_date")?.trim();
       const endDate = sp.get("end_date")?.trim();
 
-      const orderbyRaw = sp.get("orderby")?.trim().toLowerCase() || "user_registered";
-      const order = sp.get("order")?.trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
+      const orderbyRaw =
+        sp.get("orderby")?.trim().toLowerCase() || "user_registered";
+      const order =
+        sp.get("order")?.trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
 
       const orderMap: Record<string, string> = {
         id: "id",
@@ -2557,28 +3643,40 @@ async function proxy(
       const bindings: any[] = [];
 
       if (roleParam && roleParam !== "all") {
-        conditions.push(`LOWER(COALESCE(role, '')) = ?`);
-        bindings.push(roleParam.toLowerCase());
+        if (roleParam === "__none__") {
+          conditions.push(`TRIM(COALESCE(role, '')) = ''`);
+        } else {
+          conditions.push(`LOWER(TRIM(COALESCE(role, ''))) = ?`);
+          bindings.push(roleParam.toLowerCase());
+        }
       }
 
       if (search) {
-        const like = `%${search}%`;
+        const like = `%${search.replace(/^#(?=\d+$)/, "")}%`;
         conditions.push(`(
           CAST(id AS TEXT) LIKE ? OR
           COALESCE(name, '') LIKE ? OR
           COALESCE(username, '') LIKE ? OR
-          COALESCE(email, '') LIKE ? OR
-          COALESCE(role, '') LIKE ?
+          COALESCE(email, '') LIKE ?
         )`);
-        bindings.push(like, like, like, like, like);
+        bindings.push(like, like, like, like);
       }
 
-      appendDateRange(conditions, bindings, "registered_date", startDate, endDate);
+      appendDateRange(
+        conditions,
+        bindings,
+        "registered_date",
+        startDate,
+        endDate
+      );
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
       const [countRes, overallRes, rowsRes] = await db.batch([
-        db.prepare(`SELECT COUNT(*) as total FROM users ${whereClause}`).bind(...bindings),
+        db
+          .prepare(`SELECT COUNT(*) as total FROM users ${whereClause}`)
+          .bind(...bindings),
         db.prepare(`SELECT COUNT(*) as overall FROM users`),
         db
           .prepare(
@@ -2624,11 +3722,19 @@ async function proxy(
   // ==========================================
   // ⚡ D1 INTERCEPT 12: ADMIN KYC
   // ==========================================
-  if (method === "GET" && backendPath === "fundraiser/kyc/paginated" && db) {
+  if (
+    method === "GET" &&
+    backendPath === "fundraiser/kyc/paginated" &&
+    db &&
+    !bypassD1
+  ) {
     try {
       const sp = req.nextUrl.searchParams;
       const page = Math.max(1, Number(sp.get("page") || 1));
-      const perPage = Math.min(1000, Math.max(1, Number(sp.get("per_page") || 100)));
+      const perPage = Math.min(
+        1000,
+        Math.max(1, Number(sp.get("per_page") || 100))
+      );
       const offset = (page - 1) * perPage;
 
       const kycStatus = sp.get("kyc_status")?.trim().toLowerCase();
@@ -2638,7 +3744,8 @@ async function proxy(
       const endDate = sp.get("end_date")?.trim();
 
       const orderbyRaw = sp.get("orderby")?.trim().toLowerCase() || "user_id";
-      const order = sp.get("order")?.trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
+      const order =
+        sp.get("order")?.trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
       const kycOrderMap: Record<string, string> = {
         user_id: "user_id",
         user_registered: "submitted_date",
@@ -2675,12 +3782,23 @@ async function proxy(
         bindings.push(like, like, like, like, like, like);
       }
 
-      appendDateRange(conditions, bindings, "submitted_date", startDate, endDate);
+      appendDateRange(
+        conditions,
+        bindings,
+        "submitted_date",
+        startDate,
+        endDate
+      );
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const whereClause =
+        conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
       const [countRes, rowsRes, summaryRes] = await db.batch([
-        db.prepare(`SELECT COUNT(*) as total FROM fundraiser_kyc ${whereClause}`).bind(...bindings),
+        db
+          .prepare(
+            `SELECT COUNT(*) as total FROM fundraiser_kyc ${whereClause}`
+          )
+          .bind(...bindings),
         db
           .prepare(
             `SELECT * FROM fundraiser_kyc ${whereClause} ORDER BY ${orderCol} ${order}, user_id DESC LIMIT ? OFFSET ?`
@@ -2735,366 +3853,568 @@ async function proxy(
     }
   }
 
-  // ==========================================
-  // ⚡ D1 INTERCEPT 13: ADMIN ANALYTICS
-  // ==========================================
-  if (method === "GET" && backendPath === "analytics" && db) {
-    try {
-      const sp = req.nextUrl.searchParams;
-      const type = sp.get("type")?.trim();
-      const startDate = sp.get("start_date")?.trim() || "2020-01-01";
-      const endDate = sp.get("end_date")?.trim() || "2099-12-31";
-
-      const dateConds: string[] = [];
-      const dateBindings: any[] = [];
-      appendDateRange(dateConds, dateBindings, "d.created_at", startDate, endDate);
-      const dateSql = dateConds.length > 0 ? `AND ${dateConds.join(" AND ")}` : "";
-
-      const topCampaignsSql = `
-        SELECT
-          c.id,
-          c.title,
-          c.status,
-          c.has_goal,
-          c.goal_type,
-          c.goal_amount,
-          c.images,
-          COUNT(d.id) AS total_no_of_donations,
-          COUNT(DISTINCT COALESCE(
-            NULLIF(d.donor_id, 0),
-            NULLIF(CAST(json_extract(d.donor, '$.id') AS INTEGER), 0),
-            NULLIF(json_extract(d.donor, '$.email'), ''),
-            'anon-' || CAST(d.id AS TEXT)
-          )) AS total_no_of_donors,
-          ROUND(COALESCE(SUM(d.amount), 0), 2) AS total_donation_amount
-        FROM donations d
-        INNER JOIN campaigns c ON d.campaign_id = c.id
-        WHERE LOWER(COALESCE(c.status, '')) IN ('published', 'funded', 'completed')
-          AND LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
-          AND LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-          ${dateSql}
-        GROUP BY c.id
-        ORDER BY total_no_of_donations DESC, total_no_of_donors DESC
-        LIMIT 5
-      `;
-
-      const recentContributionsSql = `
-        SELECT
-          d.*,
-          c.title AS joined_campaign_title,
-          c.slug AS joined_campaign_slug,
-          c.status AS joined_campaign_status,
-          c.fund_raised AS joined_campaign_fund_raised,
-          c.goal_type AS joined_campaign_goal_type,
-          c.goal_amount AS joined_campaign_goal_amount,
-          c.images AS joined_campaign_images,
-          c.start_date AS joined_campaign_start_date,
-          c.author AS joined_campaign_author,
-          c.fundraiser AS joined_campaign_fundraiser,
-          c.is_launched AS joined_campaign_is_launched
-        FROM donations d
-        LEFT JOIN campaigns c ON d.campaign_id = c.id
-        WHERE LOWER(COALESCE(d.status, '')) NOT IN ('trash', 'trashed')
-          AND LOWER(COALESCE(d.status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')
-          ${dateSql}
-        ORDER BY d.created_at DESC, d.id DESC
-        LIMIT 6
-      `;
-
-      const formatTopCampaigns = (rows: any[]) =>
-        rows.map((row: any) => {
-          const images = safeParse(row.images);
-          return {
-            id: String(row.id),
-            title: String(row.title || ""),
-            status: String(row.status || ""),
-            has_goal: Boolean(row.has_goal),
-            goal_type: String(row.goal_type || "raised-amount"),
-            goal_amount: Number(row.goal_amount || 0),
-            number_of_contributors: String(row.total_no_of_donors || 0),
-            number_of_contributions: Number(row.total_no_of_donations || 0),
-            fund_raised: Number(row.total_donation_amount || 0),
-            images: Array.isArray(images) ? images : [],
-          };
-        });
-
-      const formatRecentContributions = (rows: any[]) =>
-        rows.map((row: any) => {
-          const parsedCampaign = safeParse(row.campaign);
-          const campaignObj =
-            parsedCampaign && typeof parsedCampaign === "object"
-              ? parsedCampaign
-              : row.campaign_id
-                ? {
-                    id: String(row.campaign_id),
-                    slug: row.joined_campaign_slug || "",
-                    title: row.joined_campaign_title || `Campaign #${row.campaign_id}`,
-                    status: row.joined_campaign_status || "published",
-                    fund_raised: Number(row.joined_campaign_fund_raised || 0),
-                    goal_type: row.joined_campaign_goal_type || "raised-amount",
-                    goal_amount: Number(row.joined_campaign_goal_amount || 0),
-                    images: Array.isArray(safeParse(row.joined_campaign_images))
-                      ? safeParse(row.joined_campaign_images)
-                      : [],
-                    start_date: row.joined_campaign_start_date || null,
-                    author: safeParse(row.joined_campaign_author),
-                    fundraiser: safeParse(row.joined_campaign_fundraiser),
-                    is_launched: Boolean(row.joined_campaign_is_launched),
-                  }
-                : null;
-
-          return {
-            ...row,
-            id: String(row.id),
-            campaign: campaignObj,
-            fund: safeParse(row.fund),
-            donor: safeParse(row.donor),
-            payment_method: safeParse(row.payment_method),
-            is_anonymous: Boolean(row.is_anonymous),
-            is_manual: Boolean(row.is_manual),
-          };
-        });
-
-      if (type === "top-campaigns") {
-        const { results } = await db
-          .prepare(topCampaignsSql)
-          .bind(...dateBindings)
-          .all();
-
-        return NextResponse.json(
-          {
-            success: true,
-            data: formatTopCampaigns(results || []),
-            message: "Analytics Fetched Successfuly.",
-          },
-          {
-            status: 200,
-            headers: D1_EDGE_HEADERS,
-          }
-        );
+  // ==============================================================
+  // ⚡ D1 INTERCEPT 13: ADMIN ANALYTICS (GET & POST WP-COMPATIBLE)
+  // ==============================================================
+  if ((method === "GET" || method === "POST") && backendPath === "analytics") {
+    const sp = req.nextUrl.searchParams;
+    let bodyParams: Record<string, unknown> = {};
+    if (preReadAnalyticsBodyText) {
+      try {
+        const parsed = JSON.parse(preReadAnalyticsBodyText);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          bodyParams = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore invalid JSON
       }
+    }
 
-      if (type === "recent-contributions") {
-        const { results } = await db
-          .prepare(recentContributionsSql)
-          .bind(...dateBindings)
-          .all();
-
-        return NextResponse.json(
-          {
-            success: true,
-            data: formatRecentContributions(results || []),
-            message: "Analytics Fetched Successfuly.",
-          },
-          {
-            status: 200,
-            headers: D1_EDGE_HEADERS,
-          }
-        );
+    const pickParam = (key: string): string => {
+      const fromQuery = sp.get(key);
+      if (fromQuery !== null && fromQuery.trim() !== "") {
+        return fromQuery.trim();
       }
+      const fromBody = bodyParams[key];
+      return fromBody !== undefined && fromBody !== null
+        ? String(fromBody).trim()
+        : "";
+    };
 
-      if (type === "dashboard-overview") {
-        const fetchStart = sp.get("fetch_start")?.trim() || startDate;
-        const fetchEnd = sp.get("fetch_end")?.trim() || endDate;
+    const type = pickParam("type");
+    const allDates = pickParam("all_dates") === "1";
+    const rawStartDate = pickParam("start_date");
+    const rawEndDate = pickParam("end_date");
+    const requestedCampaignId = Number(pickParam("campaign_id") || 0);
 
-        const cConds = [`LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')`];
-        const cBinds: any[] = [];
-        appendDateRange(cConds, cBinds, "start_date", fetchStart, fetchEnd);
+    if (db && !bypassD1) {
+      try {
+        // 13A. Admin Dashboard Overview (`type=dashboard-overview`)
+        if (type === "dashboard-overview") {
+          const startDate = rawStartDate || "2020-01-01";
+          const endDate = rawEndDate || "2099-12-31";
+          const fetchStart = pickParam("fetch_start") || startDate;
+          const fetchEnd = pickParam("fetch_end") || endDate;
 
-        const dConds = [
-          `LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')`,
-          `LOWER(COALESCE(payment_status, status, '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')`,
-        ];
-        const dBinds: any[] = [];
-        appendDateRange(dConds, dBinds, "created_at", fetchStart, fetchEnd);
+          const cConds = [
+            `LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')`,
+          ];
+          const cBinds: any[] = [];
+          appendDateRange(cConds, cBinds, "start_date", fetchStart, fetchEnd);
 
-        const dnConds = [`LOWER(COALESCE(status, 'active')) NOT IN ('trash', 'trashed')`];
-        const dnBinds: any[] = [];
-        appendDateRange(dnConds, dnBinds, "joined_at", fetchStart, fetchEnd);
-
-        const fConds = [`LOWER(COALESCE(status, 'pending')) NOT IN ('trash', 'trashed')`];
-        const fBinds: any[] = [];
-        appendDateRange(fConds, fBinds, "joined_at", fetchStart, fetchEnd);
-
-        const [campRes, donRes, donorRes, fundRes, topRes, recentRes] = await db.batch([
-          db
-            .prepare(`SELECT id, start_date FROM campaigns WHERE ${cConds.join(" AND ")}`)
-            .bind(...cBinds),
-          db
-            .prepare(`
-              SELECT
-                id, amount, gateway_fee, processing_fee, platform_fee,
-                tip_amount, payment_method, status, payment_status, created_at
-              FROM donations
-              WHERE ${dConds.join(" AND ")}
-            `)
-            .bind(...dBinds),
-          db
-            .prepare(`SELECT id, joined_at FROM donors WHERE ${dnConds.join(" AND ")}`)
-            .bind(...dnBinds),
-          db
-            .prepare(`SELECT id, joined_at FROM fundraisers WHERE ${fConds.join(" AND ")}`)
-            .bind(...fBinds),
-          db.prepare(topCampaignsSql).bind(...dateBindings),
-          db.prepare(recentContributionsSql).bind(...dateBindings),
-        ]);
-
-        const leanDonations = (donRes?.results || []).map((r: any) => ({
-          ...r,
-          payment_method: safeParse(r.payment_method),
-        }));
-
-        return NextResponse.json(
-          {
-            success: true,
-            data: {
-              campaigns: campRes?.results || [],
-              donations: leanDonations,
-              donors: donorRes?.results || [],
-              fundraisers: fundRes?.results || [],
-              top_campaigns: formatTopCampaigns(topRes?.results || []),
-              recent_contributions: formatRecentContributions(recentRes?.results || []),
-            },
-          },
-          {
-            status: 200,
-            headers: D1_EDGE_HEADERS,
-          }
-        );
-      }
-
-      if (type === "role-analytics") {
-        const allDates = sp.get("all_dates") === "1";
-        const fetchStart = sp.get("fetch_start")?.trim() || startDate;
-        const fetchEnd = sp.get("fetch_end")?.trim() || endDate;
-
-        const dConds = [
-          "LOWER(TRIM(COALESCE(d.status, ''))) NOT IN ('trash', 'trashed')",
-          "LOWER(COALESCE(NULLIF(TRIM(d.payment_status), ''), NULLIF(TRIM(d.status), ''), '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')",
-        ];
-        const dBinds: any[] = [];
-        if (!allDates) {
+          const dConds = [completedDonationSqlPredicate("d")];
+          const dBinds: any[] = [];
           appendDateRange(dConds, dBinds, "d.created_at", fetchStart, fetchEnd);
+
+          const dnConds = [
+            `LOWER(COALESCE(status, 'active')) NOT IN ('trash', 'trashed')`,
+          ];
+          const dnBinds: any[] = [];
+          appendDateRange(dnConds, dnBinds, "joined_at", fetchStart, fetchEnd);
+
+          const fConds = [
+            `LOWER(COALESCE(status, 'pending')) NOT IN ('trash', 'trashed')`,
+          ];
+          const fBinds: any[] = [];
+          appendDateRange(fConds, fBinds, "joined_at", fetchStart, fetchEnd);
+
+          const rangeConds = [completedDonationSqlPredicate("d")];
+          const rangeBinds: any[] = [];
+          appendDateRange(
+            rangeConds,
+            rangeBinds,
+            "d.created_at",
+            startDate,
+            endDate
+          );
+
+          const [allCampsRes, campRes, donRes, donorRes, fundRes, rangeDonRes] =
+            await db.batch([
+              db.prepare(
+                `SELECT id, title, slug, status, has_goal, goal_type, goal_amount, fund_raised, images, start_date, author, fundraiser, is_launched
+                 FROM campaigns
+                 WHERE LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')`
+              ),
+              db
+                .prepare(
+                  `SELECT id, title, goal_amount, status, start_date FROM campaigns WHERE ${cConds.join(" AND ")}`
+                )
+                .bind(...cBinds),
+              db
+                .prepare(`
+                  SELECT
+                    d.id, d.uid, d.campaign_id, d.donor_id, d.donor, d.is_anonymous,
+                    d.amount, d.gateway_fee, d.processing_fee, d.platform_fee,
+                    d.tip_amount, d.payment_method, d.status, d.payment_status, d.created_at,
+                    dn.email AS joined_donor_email,
+                    u.email AS joined_user_email
+                  FROM donations d
+                  LEFT JOIN donors dn ON d.donor_id > 0 AND d.donor_id = dn.id
+                  LEFT JOIN users u ON d.donor_id > 0 AND d.donor_id = u.id
+                  WHERE ${dConds.join(" AND ")}
+                `)
+                .bind(...dBinds),
+              db
+                .prepare(
+                  `SELECT id, joined_at FROM donors WHERE ${dnConds.join(" AND ")}`
+                )
+                .bind(...dnBinds),
+              db
+                .prepare(
+                  `SELECT id, joined_at FROM fundraisers WHERE ${fConds.join(" AND ")}`
+                )
+                .bind(...fBinds),
+              db
+                .prepare(`
+                  SELECT
+                    d.*,
+                    dn.first_name AS joined_donor_first_name,
+                    dn.last_name AS joined_donor_last_name,
+                    dn.email AS joined_donor_email,
+                    u.email AS joined_user_email
+                  FROM donations d
+                  LEFT JOIN donors dn ON d.donor_id > 0 AND d.donor_id = dn.id
+                  LEFT JOIN users u ON d.donor_id > 0 AND d.donor_id = u.id
+                  WHERE ${rangeConds.join(" AND ")}
+                  ORDER BY d.created_at DESC, d.id DESC
+                `)
+                .bind(...rangeBinds),
+            ]);
+
+          const allCampsList = allCampsRes?.results || [];
+          const allCampsMap = new Map<number, any>();
+          for (const c of allCampsList) {
+            const cid = Number(c?.id ?? 0);
+            if (cid > 0) allCampsMap.set(cid, c);
+          }
+
+          const rawRangeDons = (rangeDonRes?.results || []).filter(
+            (r: any) =>
+              isPaidDonationRow(r) && allCampsMap.has(Number(r?.campaign_id || 0))
+          );
+          const parsedRangeEntries = rawRangeDons.map((r: any) => ({
+            row: r,
+            parsedDonor: safeParse(r.donor),
+          }));
+          const rangeResolver = buildServerDonorKeyResolver(parsedRangeEntries);
+
+          const preparedRange: AdminPreparedDonation[] = parsedRangeEntries.map(
+            (entry: { row: any; parsedDonor: any }, idx: number) => {
+              const r = entry.row;
+              const amtMicro5 = toAmountMicro5(r.amount);
+              const { gatewayFeeMicro5, platformFeeMicro5 } =
+                resolveRowFeesMicro5(r);
+              const netMicro5 = Math.max(
+                0,
+                amtMicro5 - (gatewayFeeMicro5 + platformFeeMicro5)
+              );
+              const createdAt = String(r.created_at || "");
+              return {
+                row: r,
+                parsedDonor: entry.parsedDonor,
+                id: Number(r.id || 0),
+                uid: String(r.uid || ""),
+                dedupeKey: `id:${r.id ?? idx}`,
+                campaignId: Number(r.campaign_id || 0),
+                ymd: extractYmd(createdAt),
+                createdAt,
+                updatedAt: String(r.updated_at || createdAt),
+                sortTs: parseTimestamp(createdAt),
+                amountMicro5: amtMicro5,
+                gatewayFeeMicro5,
+                platformFeeMicro5,
+                netMicro5,
+                isAnonymous: isTruthyFlag(r.is_anonymous),
+                isManual: isTruthyFlag(r.is_manual),
+                canonicalDonorKey: rangeResolver(r, entry.parsedDonor, idx),
+              };
+            }
+          );
+
+          const topCampaigns = buildAdminWpAnalyticsSections({
+            requestedType: "top-campaigns",
+            allDates: false,
+            startDate,
+            endDate,
+            campaignsList: allCampsList,
+            campaignsMap: allCampsMap,
+            preparedDonations: preparedRange,
+            directoryById: new Map(),
+            directoryByEmail: new Map(),
+          });
+
+          const recentContributions = buildAdminWpAnalyticsSections({
+            requestedType: "recent-contributions",
+            allDates: false,
+            startDate,
+            endDate,
+            campaignsList: allCampsList,
+            campaignsMap: allCampsMap,
+            preparedDonations: preparedRange,
+            directoryById: new Map(),
+            directoryByEmail: new Map(),
+          });
+
+          const leanDonations = (donRes?.results || [])
+            .filter(isPaidDonationRow)
+            .map((r: any) => {
+              const parsedDonor = safeParse(r.donor);
+              const joinedEmail =
+                normalizeServerDonorEmail(r.joined_donor_email) ||
+                normalizeServerDonorEmail(r.joined_user_email);
+              const donorObj =
+                parsedDonor &&
+                typeof parsedDonor === "object" &&
+                !Array.isArray(parsedDonor)
+                  ? joinedEmail && !parsedDonor.email
+                    ? { ...parsedDonor, email: joinedEmail }
+                    : parsedDonor
+                  : r.donor_id && joinedEmail
+                    ? { id: r.donor_id, email: joinedEmail }
+                    : parsedDonor;
+
+              return {
+                ...r,
+                donor: donorObj,
+                payment_method: safeParse(r.payment_method),
+                is_anonymous: isTruthyFlag(r.is_anonymous),
+              };
+            });
+
+          return NextResponse.json(
+            {
+              success: true,
+              data: {
+                campaigns: campRes?.results || [],
+                donations: leanDonations,
+                donors: donorRes?.results || [],
+                fundraisers: fundRes?.results || [],
+                top_campaigns: topCampaigns,
+                recent_contributions: recentContributions,
+              },
+            },
+            {
+              status: 200,
+              headers: D1_EDGE_HEADERS,
+            }
+          );
         }
 
-        const [campRes, donRes] = await db.batch([
-          db.prepare(
-            "SELECT id, title, slug, status, has_goal, goal_type, goal_amount, fund_raised, start_date, is_ended, is_paused, is_hidden " +
-              "FROM campaigns " +
-              "WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('trash', 'trashed') " +
-              "ORDER BY id DESC"
-          ),
-          db
-            .prepare(
-              "SELECT " +
-                "d.id, d.uid, d.campaign_id, d.donor_id, d.donor, " +
-                "d.amount, d.gateway_fee, d.processing_fee, d.platform_fee, d.tip_amount, " +
-                "d.status, d.payment_status, d.is_anonymous, d.created_at, " +
-                "c.title AS campaign_title, c.goal_amount AS campaign_goal " +
-                "FROM donations d " +
-                "LEFT JOIN campaigns c ON d.campaign_id = c.id " +
-                "WHERE " +
-                dConds.join(" AND ") +
-                " ORDER BY d.created_at DESC, d.id DESC"
-            )
-            .bind(...dBinds),
-        ]);
+        // 13B. All 7 Native WP Analytics Types + `role-analytics`
+        if (type === "role-analytics" || NATIVE_WP_ANALYTICS_TYPES.has(type)) {
+          const campSql =
+            requestedCampaignId > 0
+              ? `SELECT * FROM campaigns WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('trash', 'trashed')`
+              : `SELECT * FROM campaigns WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('trash', 'trashed') ORDER BY id DESC`;
+          const campBinds =
+            requestedCampaignId > 0 ? [requestedCampaignId] : [];
 
-        const hydratedDonations = (donRes?.results || []).map((r: any) => ({
-          ...r,
-          donor: safeParse(r.donor),
-          is_anonymous: Boolean(r.is_anonymous),
-        }));
+          const donSql =
+            `SELECT
+               d.*,
+               dn.first_name AS joined_donor_first_name,
+               dn.last_name AS joined_donor_last_name,
+               dn.email AS joined_donor_email,
+               dn.phone AS joined_donor_phone,
+               dn.username AS joined_donor_username,
+               u.name AS joined_user_name,
+               u.email AS joined_user_email,
+               u.username AS joined_user_username
+             FROM donations d
+             INNER JOIN campaigns c ON d.campaign_id = c.id
+             LEFT JOIN donors dn ON d.donor_id > 0 AND d.donor_id = dn.id
+             LEFT JOIN users u ON d.donor_id > 0 AND d.donor_id = u.id
+             WHERE LOWER(TRIM(COALESCE(c.status, ''))) NOT IN ('trash', 'trashed')
+               AND ${completedDonationSqlPredicate("d")}` +
+            (requestedCampaignId > 0 ? ` AND d.campaign_id = ?` : "") +
+            ` ORDER BY d.created_at DESC, d.id DESC`;
+          const donBinds =
+            requestedCampaignId > 0 ? [requestedCampaignId] : [];
 
-        return NextResponse.json(
-          {
-            success: true,
-            data: {
-              campaigns: campRes?.results || [],
-              donations: hydratedDonations,
-            },
-          },
-          {
-            status: 200,
-            headers: D1_EDGE_HEADERS,
+          const [campRes, donRes] = await db.batch([
+            db.prepare(campSql).bind(...campBinds),
+            db.prepare(donSql).bind(...donBinds),
+          ]);
+
+          const campaignsList = (campRes?.results || []).map((c: any) => ({
+            ...c,
+            id: Number(c.id),
+            images: safeParse(c.images) ?? [],
+            author: safeParse(c.author),
+            fundraiser: safeParse(c.fundraiser),
+            has_goal:
+              c.has_goal === undefined || c.has_goal === null
+                ? Number(c.goal_amount || 0) > 0
+                : isTruthyFlag(c.has_goal),
+            is_ended: isTruthyFlag(c.is_ended),
+            is_paused: isTruthyFlag(c.is_paused),
+            is_hidden: isTruthyFlag(c.is_hidden),
+            is_launched: isTruthyFlag(c.is_launched),
+          }));
+
+          const campaignsMap = new Map<number, any>();
+          for (const c of campaignsList) {
+            if (c.id > 0) campaignsMap.set(c.id, c);
           }
+
+          const rawPaidRows = (donRes?.results || []).filter(
+            (r: any) =>
+              isPaidDonationRow(r) &&
+              campaignsMap.has(Number(r?.campaign_id || 0))
+          );
+
+          // Batch lookup guest emails in `users` & `donors` so guest + registered donations link 100%
+          const parsedEntries = rawPaidRows.map((r: any) => ({
+            row: r,
+            parsedDonor: safeParse(r.donor),
+          }));
+
+          const candidateEmails = new Set<string>();
+          for (const entry of parsedEntries) {
+            for (const tok of extractServerDonorTokens(
+              entry.row,
+              entry.parsedDonor
+            )) {
+              if (tok.startsWith("email:")) {
+                candidateEmails.add(tok.slice(6));
+              }
+            }
+          }
+
+          const directoryById = new Map<number, AdminDonorDirectoryEntry>();
+          const directoryByEmail = new Map<string, AdminDonorDirectoryEntry>();
+
+          if (candidateEmails.size > 0) {
+            const lookupStmts: Array<{ kind: "users" | "donors"; stmt: any }> =
+              [];
+            for (const emailChunk of chunkArray(
+              Array.from(candidateEmails),
+              40
+            )) {
+              const ph = emailChunk.map(() => "?").join(",");
+              lookupStmts.push({
+                kind: "users",
+                stmt: db
+                  .prepare(
+                    `SELECT id, username, name, email FROM users WHERE LOWER(TRIM(email)) IN (${ph})`
+                  )
+                  .bind(...emailChunk),
+              });
+              lookupStmts.push({
+                kind: "donors",
+                stmt: db
+                  .prepare(
+                    `SELECT id, first_name, last_name, email, username, phone FROM donors WHERE LOWER(COALESCE(status, 'active')) NOT IN ('trash', 'trashed') AND LOWER(TRIM(email)) IN (${ph})`
+                  )
+                  .bind(...emailChunk),
+              });
+            }
+
+            const lookupRes = await db.batch(lookupStmts.map((s) => s.stmt));
+            for (let i = 0; i < lookupStmts.length; i += 1) {
+              if (lookupStmts[i].kind !== "users") continue;
+              for (const u of lookupRes[i]?.results || []) {
+                const uid = parseServerDonorId(u?.id) ?? 0;
+                if (!uid) continue;
+                const full = cleanText(u?.name);
+                const parts = full ? full.split(/\s+/).filter(Boolean) : [];
+                const em = normalizeServerDonorEmail(u?.email) || "";
+                const entry: AdminDonorDirectoryEntry = {
+                  id: uid,
+                  first_name: parts[0] || "",
+                  last_name: parts.slice(1).join(" "),
+                  email: em,
+                  username: cleanText(u?.username) || null,
+                  phone: null,
+                };
+                directoryById.set(uid, entry);
+                if (em) directoryByEmail.set(em, entry);
+              }
+            }
+
+            for (let i = 0; i < lookupStmts.length; i += 1) {
+              if (lookupStmts[i].kind !== "donors") continue;
+              for (const dn of lookupRes[i]?.results || []) {
+                const did = parseServerDonorId(dn?.id) ?? 0;
+                if (!did) continue;
+                const prior = directoryById.get(did);
+                const em =
+                  normalizeServerDonorEmail(dn?.email) || prior?.email || "";
+                const entry: AdminDonorDirectoryEntry = {
+                  id: did,
+                  first_name:
+                    cleanText(dn?.first_name) || prior?.first_name || "",
+                  last_name:
+                    cleanText(dn?.last_name) || prior?.last_name || "",
+                  email: em,
+                  username:
+                    cleanText(dn?.username) || prior?.username || null,
+                  phone: cleanText(dn?.phone) || prior?.phone || null,
+                };
+                directoryById.set(did, entry);
+                if (em) directoryByEmail.set(em, entry);
+              }
+            }
+          }
+
+          const resolveKey = buildServerDonorKeyResolver(
+            parsedEntries,
+            directoryById,
+            directoryByEmail
+          );
+
+          const seenDonationKeys = new Set<string>();
+          const preparedDonations: AdminPreparedDonation[] = [];
+
+          for (let i = 0; i < parsedEntries.length; i += 1) {
+            const { row, parsedDonor } = parsedEntries[i];
+            const idNum = parseServerDonorId(row?.id) ?? 0;
+            const uidStr = cleanText(row?.uid);
+            const dedupeKey =
+              idNum > 0
+                ? `id:${idNum}`
+                : uidStr
+                  ? `uid:${uidStr}`
+                  : `idx:${i}`;
+            if (seenDonationKeys.has(dedupeKey)) continue;
+            seenDonationKeys.add(dedupeKey);
+
+            const amountMicro5 = toAmountMicro5(row?.amount);
+            const { gatewayFeeMicro5, platformFeeMicro5 } =
+              resolveRowFeesMicro5(row);
+            const netMicro5 = Math.max(
+              0,
+              amountMicro5 - (gatewayFeeMicro5 + platformFeeMicro5)
+            );
+            const createdAt = cleanText(row?.created_at);
+
+            preparedDonations.push({
+              row,
+              parsedDonor,
+              id: idNum,
+              uid: uidStr,
+              dedupeKey,
+              campaignId: Number(row?.campaign_id || 0),
+              ymd: extractYmd(createdAt),
+              createdAt,
+              updatedAt: cleanText(row?.updated_at) || createdAt,
+              sortTs: parseTimestamp(createdAt),
+              amountMicro5,
+              gatewayFeeMicro5,
+              platformFeeMicro5,
+              netMicro5,
+              isAnonymous: isTruthyFlag(row?.is_anonymous),
+              isManual: isTruthyFlag(row?.is_manual),
+              canonicalDonorKey: resolveKey(row, parsedDonor, i),
+            });
+          }
+
+          const sectionData = buildAdminWpAnalyticsSections({
+            requestedType: type,
+            allDates,
+            startDate: rawStartDate,
+            endDate: rawEndDate,
+            campaignsList,
+            campaignsMap,
+            preparedDonations,
+            directoryById,
+            directoryByEmail,
+          });
+
+          return NextResponse.json(
+            {
+              success: true,
+              data: sectionData,
+              message: "Analytics Fetched Successfuly.",
+            },
+            {
+              status: 200,
+              headers: D1_EDGE_HEADERS,
+            }
+          );
+        }
+      } catch (error) {
+        console.error(
+          "🔥 D1 ANALYTICS INTERCEPT FAILED, FALLING BACK TO WP:",
+          error
         );
       }
+    }
 
-      if (type === "dashboard-overview") {
-        const fetchStart = sp.get("fetch_start")?.trim() || startDate;
-        const fetchEnd = sp.get("fetch_end")?.trim() || endDate;
+    // Safe WP Fallback when `type === "role-analytics"` (never forwards `type=role-analytics` to WP!)
+    if (type === "role-analytics") {
+      const apiKey =
+        process.env.GROWFUND_CLIENT_API_KEY ||
+        process.env.NEXT_PUBLIC_GROWFUND_CLIENT_API_KEY ||
+        "";
+      const wpHeaders: Record<string, string> = {
+        Accept: "application/json",
+        Authorization: auth.authorization,
+        ...(apiKey ? { "X-API-Key": apiKey } : {}),
+      };
 
-        const cConds = ["LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')"];
-        const cBinds: any[] = [];
-        appendDateRange(cConds, cBinds, "start_date", fetchStart, fetchEnd);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const fbStart = !allDates && rawStartDate ? rawStartDate : "2020-01-01";
+      const fbEnd = !allDates && rawEndDate ? rawEndDate : todayIso;
 
-        const dConds = [
-          "LOWER(COALESCE(status, '')) NOT IN ('trash', 'trashed')",
-          "LOWER(COALESCE(NULLIF(TRIM(payment_status), ''), NULLIF(TRIM(status), ''), '')) IN ('completed', 'complete', 'paid', 'approved', 'success', 'successful')",
-        ];
-        const dBinds: any[] = [];
-        appendDateRange(dConds, dBinds, "created_at", fetchStart, fetchEnd);
+      const wpTypes = [
+        "metrics",
+        "revenue-chart",
+        "revenue-breakdown",
+        "donor-over-time",
+        "top-campaigns",
+        "top-donors",
+        "recent-contributions",
+      ] as const;
 
-        const dnConds = ["LOWER(COALESCE(status, 'active')) NOT IN ('trash', 'trashed')"];
-        const dnBinds: any[] = [];
-        appendDateRange(dnConds, dnBinds, "joined_at", fetchStart, fetchEnd);
-
-        const fConds = ["LOWER(COALESCE(status, 'pending')) NOT IN ('trash', 'trashed')"];
-        const fBinds: any[] = [];
-        appendDateRange(fConds, fBinds, "joined_at", fetchStart, fetchEnd);
-
-        const [campRes, donRes, donorRes, fundRes, topRes, recentRes] = await db.batch([
-          db
-            .prepare("SELECT id, title, goal_amount, status, start_date FROM campaigns WHERE " + cConds.join(" AND "))
-            .bind(...cBinds),
-          db
-            .prepare(
-              "SELECT " +
-                "id, campaign_id, donor_id, donor, is_anonymous, " +
-                "amount, gateway_fee, processing_fee, platform_fee, " +
-                "tip_amount, payment_method, status, payment_status, created_at " +
-                "FROM donations WHERE " +
-                dConds.join(" AND ")
-            )
-            .bind(...dBinds),
-          db
-            .prepare("SELECT id, joined_at FROM donors WHERE " + dnConds.join(" AND "))
-            .bind(...dnBinds),
-          db
-            .prepare("SELECT id, joined_at FROM fundraisers WHERE " + fConds.join(" AND "))
-            .bind(...fBinds),
-          db.prepare(topCampaignsSql).bind(...dateBindings),
-          db.prepare(recentContributionsSql).bind(...dateBindings),
-        ]);
-
-        const leanDonations = (donRes?.results || []).map((r: any) => ({
-          ...r,
-          donor: safeParse(r.donor),
-          payment_method: safeParse(r.payment_method),
-          is_anonymous: Boolean(r.is_anonymous),
-        }));
-
-        return NextResponse.json(
-          {
-            success: true,
-            data: {
-              campaigns: campRes?.results || [],
-              donations: leanDonations,
-              donors: donorRes?.results || [],
-              fundraisers: fundRes?.results || [],
-              top_campaigns: formatTopCampaigns(topRes?.results || []),
-              recent_contributions: formatRecentContributions(recentRes?.results || []),
-            },
-          },
-          {
-            status: 200,
-            headers: D1_EDGE_HEADERS,
+      const settled = await Promise.all(
+        wpTypes.map((t) => {
+          const qs = new URLSearchParams({
+            type: t,
+            start_date: fbStart,
+            end_date: fbEnd,
+          });
+          if (requestedCampaignId > 0) {
+            qs.set("campaign_id", String(requestedCampaignId));
           }
-        );
-      }
-    } catch (error) {
-      console.error("🔥 D1 ANALYTICS INTERCEPT FAILED, FALLING BACK TO WP:", error);
+          return growfundJson(
+            `${apiBase}/analytics?${qs.toString()}`,
+            { method: "GET", headers: wpHeaders },
+            10_000
+          );
+        })
+      );
+
+      const pickData = (idx: number, fallbackVal: any) => {
+        const item = settled[idx];
+        const rec =
+          item.response.ok && item.data && typeof item.data === "object"
+            ? (item.data as Record<string, any>)
+            : null;
+        return rec && rec.data !== undefined ? rec.data : fallbackVal;
+      };
+
+      const rawRecent = pickData(6, []);
+      const completedRecent = Array.isArray(rawRecent)
+        ? rawRecent.filter(isPaidDonationRow)
+        : [];
+
+      return NextResponse.json(
+        {
+          success: true,
+          data: {
+            metrics: pickData(0, null),
+            revenue_chart: pickData(1, []),
+            revenue_breakdown: pickData(2, []),
+            donor_over_time: pickData(3, []),
+            top_campaigns: pickData(4, []),
+            top_donors: pickData(5, []),
+            recent_contributions: completedRecent,
+          },
+          message: "Analytics Fetched Successfuly.",
+        },
+        { status: 200, headers: WP_FALLBACK_HEADERS }
+      );
     }
   }
 
@@ -3110,8 +4430,10 @@ async function proxy(
       key === "all_dates" ||
       key === "fetch_start" ||
       key === "fetch_end" ||
+      key === "bypass_d1" ||
       (key === "fundraiser_id" &&
-        (backendPath === "donations/paginated" || backendPath === "activities/paginated"))
+        (backendPath === "donations/paginated" ||
+          backendPath === "activities/paginated"))
     ) {
       return;
     }
@@ -3150,7 +4472,9 @@ async function proxy(
     }
 
     try {
-      const sysToken = await getSystemToken(req.nextUrl.origin, { kvOverride: kv });
+      const sysToken = await getSystemToken(req.nextUrl.origin, {
+        kvOverride: kv,
+      });
       headers.Authorization = `Bearer ${sysToken}`;
       headers["X-API-Key"] = apiKey;
     } catch (error) {
@@ -3212,7 +4536,10 @@ async function proxy(
         }
       }
     } else {
-      const textBody = await req.text();
+      const textBody =
+        preReadAnalyticsBodyText !== null
+          ? preReadAnalyticsBodyText
+          : await req.text();
       if (textBody) {
         let convertedToMultipart = false;
 
@@ -3376,18 +4703,46 @@ async function proxy(
       }
     }
 
+    const record =
+      data && typeof data === "object" && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : null;
+
     if (
       !response.ok &&
-      /api key/i.test(String(data?.message || data?.data?.message || "")) &&
+      /api key/i.test(
+        String(
+          record?.message ||
+            (record?.data as Record<string, unknown> | undefined)?.message ||
+            ""
+        )
+      ) &&
       !apiKey
     ) {
       return NextResponse.json(
         {
-          ...data,
+          ...(record ?? {}),
           message:
             "GrowFund API key is not configured on the frontend server. Set GROWFUND_CLIENT_API_KEY in the deployment environment.",
         },
         { status: response.status }
+      );
+    }
+
+    // Filter out non-completed rows if WP fallback served `recent-contributions`
+    if (
+      response.ok &&
+      backendPath === "analytics" &&
+      req.nextUrl.searchParams.get("type") === "recent-contributions" &&
+      record &&
+      Array.isArray(record.data)
+    ) {
+      return NextResponse.json(
+        {
+          ...record,
+          data: record.data.filter(isPaidDonationRow),
+        },
+        { status: response.status, headers: WP_FALLBACK_HEADERS }
       );
     }
 
@@ -3405,7 +4760,10 @@ async function proxy(
   }
 }
 
-export async function GET(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> }
+) {
   try {
     return await proxy(req, context, "GET");
   } catch (error) {
@@ -3414,7 +4772,10 @@ export async function GET(req: NextRequest, context: { params: Promise<{ path: s
   }
 }
 
-export async function POST(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> }
+) {
   try {
     return await proxy(req, context, "POST");
   } catch (error) {
@@ -3423,7 +4784,10 @@ export async function POST(req: NextRequest, context: { params: Promise<{ path: 
   }
 }
 
-export async function DELETE(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> }
+) {
   try {
     return await proxy(req, context, "DELETE");
   } catch (error) {
