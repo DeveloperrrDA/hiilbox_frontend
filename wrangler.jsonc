@@ -47,5 +47,11 @@
 			"database_id": "2dadd84e-4a2c-4552-acd7-733d6ea538aa",
 			"remote": true
 		}
-	]
+	],
+	"services": [
+    {
+      "binding": "SYNC_WORKER",
+      "service": "sync-worker"
+    }
+  ]
 }

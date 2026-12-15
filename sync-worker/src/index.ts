@@ -1,6 +1,10 @@
 import { Env } from "./utils";
 import { syncCampaigns } from "./syncCampaigns";
-import { syncDonations } from "./syncDonations";
+import {
+  syncDonations,
+  syncSingleDonation,
+  WpAuthError,
+} from "./syncDonations";
 import { syncDonors } from "./syncDonors";
 import { syncDonorMeta } from "./syncDonorMeta";
 import { syncFundraisers } from "./syncFundraisers";
@@ -21,23 +25,115 @@ import {
 } from "./pruneStaleRows";
 
 const WP_URL = "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1";
+const DEFAULT_TOKEN_TTL_MS = 10 * 60 * 1000;
+const TOKEN_EXPIRY_BUFFER_MS = 60 * 1000;
 
-async function buildWpHeaders(env: Env): Promise<Record<string, string>> {
-  const tokenRes = await fetch(`${WP_URL}/auth/system-token`, {
-    method: "POST",
-    headers: { "X-API-Key": env.GROWFUND_CLIENT_API_KEY },
-  });
-  const tokenData = (await tokenRes.json()) as any;
-  const system_access_token = tokenData?.system_access_token;
+let cachedSystemToken: { token: string; expiresAt: number } | null = null;
+let inflightTokenPromise: Promise<string> | null = null;
 
-  if (!system_access_token) {
-    throw new Error("Failed to get system token");
+function parseJwtExpMs(token: string): number | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = JSON.parse(atob(padded));
+    const exp = Number(decoded?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getCachedSystemToken(
+  env: Env,
+  forceRefresh = false
+): Promise<string> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedSystemToken &&
+    now < cachedSystemToken.expiresAt - TOKEN_EXPIRY_BUFFER_MS
+  ) {
+    return cachedSystemToken.token;
   }
 
+  if (forceRefresh) {
+    cachedSystemToken = null;
+  }
+
+  if (!inflightTokenPromise) {
+    inflightTokenPromise = (async () => {
+      try {
+        const tokenRes = await fetch(`${WP_URL}/auth/system-token`, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "X-API-Key": env.GROWFUND_CLIENT_API_KEY,
+          },
+        });
+        const tokenData = (await tokenRes.json()) as any;
+        const token = String(
+          tokenData?.system_access_token ??
+            tokenData?.data?.system_access_token ??
+            ""
+        ).trim();
+
+        if (!tokenRes.ok || !token) {
+          throw new Error(tokenData?.message || "Failed to get system token");
+        }
+
+        const fetchedAt = Date.now();
+        const expiresInSec = Number(
+          tokenData?.expires_in ?? tokenData?.data?.expires_in ?? 0
+        );
+        const jwtExpMs = parseJwtExpMs(token);
+        const expiresAt =
+          Number.isFinite(expiresInSec) && expiresInSec > 0
+            ? fetchedAt + expiresInSec * 1000
+            : jwtExpMs ?? fetchedAt + DEFAULT_TOKEN_TTL_MS;
+
+        cachedSystemToken = { token, expiresAt };
+        return token;
+      } finally {
+        inflightTokenPromise = null;
+      }
+    })();
+  }
+
+  return inflightTokenPromise;
+}
+
+async function buildWpHeaders(
+  env: Env,
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const systemAccessToken = await getCachedSystemToken(env, forceRefresh);
   return {
-    Authorization: `Bearer ${system_access_token}`,
+    Authorization: `Bearer ${systemAccessToken}`,
     "X-API-Key": env.GROWFUND_CLIENT_API_KEY,
   };
+}
+
+async function parseDonationIdFromRequest(request: Request): Promise<number> {
+  const url = new URL(request.url);
+  const queryId = Number(url.searchParams.get("donation_id") || 0);
+  if (Number.isSafeInteger(queryId) && queryId > 0) {
+    return queryId;
+  }
+
+  if (request.method === "POST") {
+    const body = (await request
+      .clone()
+      .json()
+      .catch(() => null)) as Record<string, unknown> | null;
+    const bodyId = Number(body?.donation_id || 0);
+    if (Number.isSafeInteger(bodyId) && bodyId > 0) {
+      return bodyId;
+    }
+  }
+
+  return 0;
 }
 
 export default {
@@ -47,6 +143,91 @@ export default {
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
+
+    // 1. Instant Single-Donation Sync (`?donation_id=227` or POST `{"donation_id": 227}`)
+    const singleDonationId = await parseDonationIdFromRequest(request);
+    if (singleDonationId > 0) {
+      const providedKey = request.headers.get("X-API-Key") || "";
+      if (
+        !env.GROWFUND_CLIENT_API_KEY ||
+        providedKey !== env.GROWFUND_CLIENT_API_KEY
+      ) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            message: "Unauthorized: missing or invalid X-API-Key header.",
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      try {
+        let headers = await buildWpHeaders(env, false);
+        let synced;
+
+        try {
+          synced = await syncSingleDonation(
+            env,
+            WP_URL,
+            headers,
+            singleDonationId
+          );
+        } catch (err) {
+          if (err instanceof WpAuthError) {
+            headers = await buildWpHeaders(env, true);
+            synced = await syncSingleDonation(
+              env,
+              WP_URL,
+              headers,
+              singleDonationId
+            );
+          } else {
+            throw err;
+          }
+        }
+
+        if (synced.isCompleted && synced.fundraiserId > 0) {
+          const fundraiserId = synced.fundraiserId;
+          ctx.waitUntil(
+            syncSingleFundraiserWallet(env, WP_URL, headers, fundraiserId).catch(
+              (walletErr) =>
+                console.error(
+                  `Background wallet sync failed for fundraiser #${fundraiserId}:`,
+                  walletErr
+                )
+            )
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            donation_id: synced.id,
+            status: synced.status,
+            payment_status: synced.paymentStatus,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      } catch (err) {
+        console.error(
+          `Single donation sync failed for #${singleDonationId}:`,
+          err
+        );
+        return new Response(
+          JSON.stringify({
+            success: false,
+            donation_id: singleDonationId,
+            message:
+              err instanceof Error
+                ? err.message
+                : "Single donation sync failed.",
+          }),
+          { status: 502, headers: { "Content-Type": "application/json" } }
+        );
+      }
+    }
+
+    // 2. Single-Fundraiser Wallet & Withdrawals Sync (`?fundraiser_id=...`)
     const singleFundraiserId = Number(
       url.searchParams.get("fundraiser_id") || 0
     );
@@ -74,6 +255,7 @@ export default {
       );
     }
 
+    // 3. Full Sequential Sync + Stale-Record Audit
     ctx.waitUntil(
       runSequentialSync(env).catch((e) =>
         console.error("Background sync failed:", e)
