@@ -26,7 +26,28 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ message: "Valid campaign, amount and payment method are required." }, { status: 400 });
     }
 
-    const currencies = await loadCheckoutCurrencies();
+   const configurationStarted = Date.now();
+
+const token = await systemToken();
+
+const offline = ["bacs", "cod"].includes(paymentMethod);
+
+const [currencies, ratesResponse] = await Promise.all([
+  loadCheckoutCurrencies(token),
+
+  offline
+    ? Promise.resolve(null)
+    : fetch(gfcmUrl("/platform-rates"), {
+        headers: gfcmHeaders(token),
+        cache: "no-store",
+      }),
+]);
+
+console.log(
+  `[Checkout] Configuration loaded in ${
+    Date.now() - configurationStarted
+  }ms`
+);
     const selectedCurrency = currencies.find((currency) => currency.code === originalCurrency);
     if (!selectedCurrency || !Number.isFinite(selectedCurrency.rate) || selectedCurrency.rate <= 0) {
       return NextResponse.json({ message: `Currency ${originalCurrency} is not configured for checkout.` }, { status: 400 });
@@ -46,17 +67,26 @@ export async function POST(request: NextRequest) {
     }
 
     // Retrieve fee rates on the server; never trust fee rates sent by the browser.
-    const token = await systemToken();
-    const ratesResponse = await fetch(gfcmUrl("/platform-rates"), {
-      headers: gfcmHeaders(token),
-      cache: "no-store",
-    });
-    if (!ratesResponse.ok && !["bacs", "cod"].includes(paymentMethod)) {
-      return NextResponse.json({ message: "Could not verify current processing fees. Please try again." }, { status: 503 });
-    }
-    const ratesPayload = ratesResponse.ok ? (await ratesResponse.json()) as RateResponse : null;
-    const offline = ["bacs", "cod"].includes(paymentMethod);
-    const rate = offline ? { gateway: 0, platform: 0 } : ratesPayload?.data?.[paymentMethod];
+    // Fee rates were retrieved alongside the currency configuration.
+// Never trust fee rates supplied by the browser.
+
+if (!offline && !ratesResponse?.ok) {
+  return NextResponse.json(
+    {
+      message:
+        "Could not verify current processing fees. Please try again.",
+    },
+    { status: 503 }
+  );
+}
+
+const ratesPayload = ratesResponse?.ok
+  ? (await ratesResponse.json()) as RateResponse
+  : null;
+
+const rate = offline
+  ? { gateway: 0, platform: 0 }
+  : ratesPayload?.data?.[paymentMethod];
     if ((!offline && ratesPayload?.success !== true) || !rate) {
       return NextResponse.json({ message: "Processing fees are not configured for this payment method." }, { status: 400 });
     }
@@ -200,7 +230,7 @@ if (orderPlatformFeeCents > 0) {
         { key: "_growfund_donation_service", value: "growfund" },
       ],
     };
-
+const wooOrderStarted = Date.now();
     const response = await fetch(wcUrl("/orders"), {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: wcAuthHeader() },
@@ -208,6 +238,11 @@ if (orderPlatformFeeCents > 0) {
       cache: "no-store",
     });
     const data: any = await response.json().catch(() => null);
+    console.log(
+  `[Checkout] WooCommerce order creation took ${
+    Date.now() - wooOrderStarted
+  }ms`
+);
     if (!response.ok) {
       return NextResponse.json(
         { message: data?.message ?? "WooCommerce could not create the order.", details: data },

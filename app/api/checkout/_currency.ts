@@ -84,8 +84,10 @@ function normalizeCurrencyRows(raw: unknown): CheckoutCurrency[] {
   return ALLOWED.flatMap((code) => (found.has(code) ? [found.get(code)!] : []));
 }
 
-export async function loadCheckoutCurrencies(): Promise<CheckoutCurrency[]> {
-  const token = await systemToken();
+export async function loadCheckoutCurrencies(
+  existingToken?: string
+): Promise<CheckoutCurrency[]> {
+  const token = existingToken || await systemToken();
   const response = await fetch(gfcmUrl("/currencies"), {
     headers: gfcmHeaders(token),
     cache: "no-store",
