@@ -11,10 +11,10 @@
 		"enabled": true
 	},
 	"triggers": {
-		"crons": [
-			"*/5 * * * *"
-		]
-	},
+    "crons": [
+        "* * * * *"
+    ]
+},
 	"upload_source_maps": true,
 	/**
 	 * Smart Placement
