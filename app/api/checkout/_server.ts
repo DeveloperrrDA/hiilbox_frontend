@@ -12,17 +12,100 @@ export function wcAuthHeader(): string {
   return `Basic ${Buffer.from(`${key}:${secret}`).toString("base64")}`;
 }
 
+let cachedSystemToken: {
+  token: string;
+  expiresAt: number;
+} | null = null;
+
+function getTokenExpiry(token: string): number {
+  try {
+    const parts = token.split(".");
+
+    if (parts.length !== 3) {
+      return 0;
+    }
+
+    const payload = JSON.parse(
+      Buffer.from(parts[1], "base64url").toString("utf8")
+    );
+
+    const expiry = Number(payload.exp);
+
+    return Number.isFinite(expiry) && expiry > 0
+      ? expiry * 1000
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function systemToken(): Promise<string> {
+  const now = Date.now();
+
+  if (
+    cachedSystemToken &&
+    cachedSystemToken.expiresAt > now
+  ) {
+    return cachedSystemToken.token;
+  }
+
   const apiKey = process.env.GROWFUND_CLIENT_API_KEY;
-  if (!apiKey) throw new Error("GROWFUND_CLIENT_API_KEY is not configured.");
-  const response = await fetch(gfcmUrl("/auth/system-token"), {
-    method: "POST",
-    headers: { Accept: "application/json", "X-API-Key": apiKey },
-    cache: "no-store",
-  });
+
+  if (!apiKey) {
+    throw new Error(
+      "GROWFUND_CLIENT_API_KEY is not configured."
+    );
+  }
+
+  const started = Date.now();
+
+  const response = await fetch(
+    gfcmUrl("/auth/system-token"),
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "X-API-Key": apiKey,
+      },
+      cache: "no-store",
+    }
+  );
+
   const data: any = await response.json().catch(() => null);
-  if (!response.ok || !data?.system_access_token) throw new Error(data?.message ?? "Unable to obtain Growfund system token.");
-  return data.system_access_token;
+
+  if (
+    !response.ok ||
+    typeof data?.system_access_token !== "string" ||
+    !data.system_access_token
+  ) {
+    throw new Error(
+      data?.message ??
+        "Unable to obtain Growfund system token."
+    );
+  }
+
+  const token = data.system_access_token;
+  const expiry = getTokenExpiry(token);
+
+  const safeExpiry = Math.min(
+    expiry - 30_000,
+    Date.now() + 60_000
+  );
+
+  if (safeExpiry > Date.now()) {
+    cachedSystemToken = {
+      token,
+      expiresAt: safeExpiry,
+    };
+  }
+
+  console.log(
+    `[Checkout] System token fetched in ${
+      Date.now() - started
+    }ms`
+  );
+
+  return token;
 }
 
 export function gfcmHeaders(token: string): HeadersInit {

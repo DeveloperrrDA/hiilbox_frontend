@@ -10,14 +10,34 @@ const paymentUrl = gfcmUrl(`/orders/${orderId}/pay`);
 console.log("[CHECKOUT] Payment URL:", paymentUrl);
 console.log("[CHECKOUT] WooCommerce order ID:", orderId);
 
+const tokenStarted = Date.now();
+
 const token = await systemToken();
 
-console.log("[CHECKOUT] System token obtained");
+console.log(
+  `[Checkout] Payment authentication took ${
+    Date.now() - tokenStarted
+  }ms`
+);
+
+const paymentStarted = Date.now();
 
 const response = await fetch(paymentUrl, {
-      method: "POST", headers: gfcmHeaders(token), body: JSON.stringify({ account: String(body.account || "") }), cache: "no-store",
-    });
-    const data: any = await response.json().catch(() => null);
+  method: "POST",
+  headers: gfcmHeaders(token),
+  body: JSON.stringify({
+    account: String(body.account || ""),
+  }),
+  cache: "no-store",
+});
+
+const data: any = await response.json().catch(() => null);
+
+console.log(
+  `[Checkout] Payment request completed in ${
+    Date.now() - paymentStarted
+  }ms`
+);
 
 console.log("[CHECKOUT] HTTP status:", response.status);
 console.log("[CHECKOUT] Response:", {

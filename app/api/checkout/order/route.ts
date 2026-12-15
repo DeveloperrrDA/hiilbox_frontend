@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { wcAuthHeader, wcUrl, gfcmHeaders, gfcmUrl, systemToken } from "../_server";
+import { wcAuthHeader, wcUrl } from "../_server";
 import { loadCheckoutCurrencies } from "../_currency";
-
-type Rate = { gateway: string | number; platform: string | number };
-type RateResponse = { success?: boolean; data?: Record<string, Rate> };
+import { loadCheckoutRates } from "../_rates";
 
 const cents = (value: number) => Math.round((value + Number.EPSILON) * 100);
 const money = (valueInCents: number) => (valueInCents / 100).toFixed(2);
@@ -28,23 +26,18 @@ export async function POST(request: NextRequest) {
 
    const configurationStarted = Date.now();
 
-const token = await systemToken();
-
 const offline = ["bacs", "cod"].includes(paymentMethod);
 
-const [currencies, ratesResponse] = await Promise.all([
-  loadCheckoutCurrencies(token),
+const [currencies, ratesPayload] = await Promise.all([
+  loadCheckoutCurrencies(),
 
   offline
     ? Promise.resolve(null)
-    : fetch(gfcmUrl("/platform-rates"), {
-        headers: gfcmHeaders(token),
-        cache: "no-store",
-      }),
+    : loadCheckoutRates().catch(() => null),
 ]);
 
 console.log(
-  `[Checkout] Configuration loaded in ${
+  `[Checkout] Configuration ready in ${
     Date.now() - configurationStarted
   }ms`
 );
@@ -70,19 +63,14 @@ console.log(
     // Fee rates were retrieved alongside the currency configuration.
 // Never trust fee rates supplied by the browser.
 
-if (!offline && !ratesResponse?.ok) {
+if (!offline && ratesPayload?.success !== true) {
   return NextResponse.json(
     {
-      message:
-        "Could not verify current processing fees. Please try again.",
+      message: "Could not verify current processing fees. Please try again.",
     },
     { status: 503 }
   );
 }
-
-const ratesPayload = ratesResponse?.ok
-  ? (await ratesResponse.json()) as RateResponse
-  : null;
 
 const rate = offline
   ? { gateway: 0, platform: 0 }

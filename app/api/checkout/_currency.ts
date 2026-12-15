@@ -1,4 +1,5 @@
 import { gfcmHeaders, gfcmUrl, systemToken } from "./_server";
+import { createTimedCache } from "./_cache";
 
 export interface CheckoutCurrency {
   code: string;
@@ -84,15 +85,38 @@ function normalizeCurrencyRows(raw: unknown): CheckoutCurrency[] {
   return ALLOWED.flatMap((code) => (found.has(code) ? [found.get(code)!] : []));
 }
 
+const getCachedCurrencies =
+  createTimedCache<CheckoutCurrency[]>();
+
 export async function loadCheckoutCurrencies(
   existingToken?: string
 ): Promise<CheckoutCurrency[]> {
-  const token = existingToken || await systemToken();
-  const response = await fetch(gfcmUrl("/currencies"), {
-    headers: gfcmHeaders(token),
-    cache: "no-store",
-  });
-  const data: any = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.message ?? "Unable to load currencies.");
-  return normalizeCurrencyRows(data);
+  return getCachedCurrencies(async () => {
+    const started = Date.now();
+
+    const token = existingToken || await systemToken();
+
+    const response = await fetch(gfcmUrl("/currencies"), {
+      headers: gfcmHeaders(token),
+      cache: "no-store",
+    });
+
+    const data: any = await response.json().catch(() => null);
+
+    if (!response.ok || !data || data.success === false) {
+      throw new Error(
+        data?.message ?? "Unable to load currencies."
+      );
+    }
+
+    const currencies = normalizeCurrencyRows(data);
+
+    console.log(
+      `[Checkout] Currencies fetched in ${
+        Date.now() - started
+      }ms`
+    );
+
+    return currencies;
+  }, 60_000);
 }

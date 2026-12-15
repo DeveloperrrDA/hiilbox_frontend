@@ -1,31 +1,15 @@
 import { NextResponse } from "next/server";
-
-import {
-  gfcmHeaders,
-  gfcmUrl,
-  systemToken,
-} from "../_server";
+import { loadCheckoutRates } from "../_rates";
 
 export async function GET() {
   try {
-    const token = await systemToken();
+    const data = await loadCheckoutRates();
 
-    const response = await fetch(
-      gfcmUrl("/platform-rates"),
-      {
-        headers: gfcmHeaders(token),
-        cache: "no-store",
-      }
-    );
-
-    const data = await response
-      .json()
-      .catch(() => null);
-
-    return NextResponse.json(
-      data ?? {},
-      { status: response.status }
-    );
+    return NextResponse.json(data, {
+      headers: {
+        "Cache-Control": "no-store",
+      },
+    });
   } catch (error) {
     return NextResponse.json(
       {
@@ -34,7 +18,7 @@ export async function GET() {
             ? error.message
             : "Unable to load platform rates.",
       },
-      { status: 500 }
+      { status: 503 }
     );
   }
 }
