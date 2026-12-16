@@ -48,8 +48,9 @@ export async function getSystemToken(): Promise<SystemTokenResponse> {
 
   return data as SystemTokenResponse;
 }
+
 export async function login(
-  credentials: LoginRequest
+  credentials: LoginRequest & { turnstile_token?: string }
 ): Promise<LoginResponse> {
   const response = await fetch("/api/auth/login", {
     method: "POST",
@@ -57,6 +58,7 @@ export async function login(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(credentials),
+    cache: "no-store",
   });
 
   let data: LoginResponse | { message?: string; code?: string };
@@ -86,7 +88,7 @@ export async function login(
 }
 
 export async function register(
-  data: RegisterRequest
+  data: RegisterRequest & { turnstile_token?: string }
 ): Promise<RegisterResponse> {
   const response = await fetch("/api/auth/register", {
     method: "POST",
@@ -111,8 +113,8 @@ export async function register(
   if (!response.ok || !result.success) {
     throw new Error(
       result.message ||
-      result.code ||
-      `Registration failed (${response.status}).`
+        result.code ||
+        `Registration failed (${response.status}).`
     );
   }
 

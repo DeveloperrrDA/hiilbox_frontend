@@ -1,4 +1,3 @@
-
 export interface AuthUser {
   id: number;
   username: string;
@@ -16,6 +15,7 @@ export interface SystemTokenResponse {
 export interface LoginRequest {
   username: string;
   password: string;
+  turnstile_token?: string;
 }
 
 export interface LoginResponse {
@@ -26,14 +26,17 @@ export interface LoginResponse {
   user: AuthUser;
 }
 
+export type SignupUserType = "donor" | "fundraiser";
+
 export interface RegisterRequest {
-  user_type: "donor" | "fundraiser";
+  user_type: SignupUserType;
   first_name: string;
   last_name: string;
   username: string;
   email: string;
   password: string;
   password_confirmation: string;
+  turnstile_token?: string;
 }
 
 export interface RegisterResponse {
@@ -77,31 +80,3 @@ export interface ApiError {
     status?: number;
   };
 }
-
-
-export type SignupUserType = "donor" | "fundraiser";
-
-export interface RegisterRequest {
-  user_type: SignupUserType;
-  first_name: string;
-  last_name: string;
-  username: string;
-  email: string;
-  password: string;
-  password_confirmation: string;
-}
-
-export interface RegisterResponse {
-  success: boolean;
-  message?: string;
-  access_token?: string;
-  refresh_token?: string;
-  user_id?: number;
-  username?: string;
-  email?: string;
-  expires_in?: number;
-  code?: string;
-  data?: unknown;
-  errors?: Record<string, string[]>;
-}
-
