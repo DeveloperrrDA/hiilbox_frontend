@@ -1,8 +1,8 @@
-
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { Icon } from "@iconify/react";
 import {
   dashboardRole,
   type DashboardRole,
@@ -145,8 +145,18 @@ export default function DashboardAccessGuard({
 
   if (!access || access.pathname !== pathname) {
     return (
-      <div className="py-12 text-center text-sm text-darklink">
-        Checking access…
+      <div className="flex min-h-[60vh] w-full flex-col items-center justify-center p-6">
+        <div className="inline-flex items-center gap-3 rounded-2xl border border-ld bg-white px-5 py-3.5  dark:bg-darkgray">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/20">
+            <Icon
+              icon="solar:refresh-line-duotone"
+              className="h-5 w-5 animate-spin"
+            />
+          </span>
+          <span className="text-sm font-medium text-dark dark:text-white">
+            Checking access…
+          </span>
+        </div>
       </div>
     );
   }
