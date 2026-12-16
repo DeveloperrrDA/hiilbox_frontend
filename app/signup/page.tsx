@@ -14,6 +14,79 @@ import FullLogo from "@/app/(DashboardLayout)/layout/shared/logo/FullLogo";
 import { Icon } from "@iconify/react";
 import SignupSidebarPart from "@/app/auth/auth1/SignupSidebarPart";
 
+const TURNSTILE_SITE_KEY = (
+  process.env.NEXT_PUBLIC_KYC_TURNSTILE_SITE_KEY || ""
+).trim();
+
+interface TurnstileRenderOptions {
+  sitekey: string;
+  action?: string;
+  theme?: "light" | "dark" | "auto";
+  size?: "normal" | "compact" | "flexible";
+  callback?: (token: string) => void;
+  "expired-callback"?: () => void;
+  "error-callback"?: () => void;
+}
+
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: TurnstileRenderOptions
+  ) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId: string) => void;
+}
+
+function getTurnstile(): TurnstileApi | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { turnstile?: TurnstileApi }).turnstile;
+}
+
+let turnstileScriptPromise: Promise<void> | null = null;
+
+function loadTurnstileScript(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (getTurnstile()) return Promise.resolve();
+  if (turnstileScriptPromise) return turnstileScriptPromise;
+
+  turnstileScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
+    );
+
+    if (existing) {
+      if (getTurnstile()) {
+        resolve();
+        return;
+      }
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener(
+        "error",
+        () => {
+          turnstileScriptPromise = null;
+          reject(new Error("Failed to load Cloudflare Turnstile."));
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src =
+      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      turnstileScriptPromise = null;
+      reject(new Error("Failed to load Cloudflare Turnstile."));
+    };
+    document.head.appendChild(script);
+  });
+
+  return turnstileScriptPromise;
+}
+
 export default function SignupPage() {
   const router = useRouter();
   const [userType, setUserType] = useState<"donor" | "fundraiser">("donor");
@@ -32,10 +105,14 @@ export default function SignupPage() {
     password_confirmation: "",
   });
 
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [showPassword] = useState(false);
+
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
 
   // Custom vertical card scrollbar state & refs
   const [scrollMetrics, setScrollMetrics] = useState({
@@ -54,6 +131,18 @@ export default function SignupPage() {
     null
   );
   const isTouchingCardRef = useRef(false);
+
+  const resetTurnstile = useCallback(() => {
+    setTurnstileToken("");
+    const api = getTurnstile();
+    if (api && widgetIdRef.current) {
+      try {
+        api.reset(widgetIdRef.current);
+      } catch {
+        // Ignore reset errors if widget was unmounted
+      }
+    }
+  }, []);
 
   const updateScrollMetrics = useCallback(() => {
     const el = cardScrollRef.current;
@@ -83,6 +172,95 @@ export default function SignupPage() {
       thumbTopPct,
     });
   }, []);
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || !turnstileContainerRef.current) return;
+
+    let cancelled = false;
+
+    const mountWidget = () => {
+      const api = getTurnstile();
+      const container = turnstileContainerRef.current;
+      if (cancelled || !api || !container) return;
+
+      if (widgetIdRef.current) {
+        try {
+          api.remove(widgetIdRef.current);
+        } catch {
+          // Ignore cleanup errors
+        }
+        widgetIdRef.current = null;
+      }
+      container.innerHTML = "";
+
+      const isDark = document.documentElement.classList.contains("dark");
+
+      widgetIdRef.current = api.render(container, {
+        sitekey: TURNSTILE_SITE_KEY,
+        action: "signup",
+        theme: isDark ? "dark" : "light",
+        size: "flexible",
+        callback: (token: string) => {
+          if (!cancelled) {
+            setTurnstileToken(token);
+            setError("");
+            updateScrollMetrics();
+          }
+        },
+        "expired-callback": () => {
+          if (!cancelled) {
+            setTurnstileToken("");
+          }
+        },
+        "error-callback": () => {
+          if (!cancelled) {
+            setTurnstileToken("");
+            setError(
+              "Security check could not be completed. Please refresh and try again."
+            );
+          }
+        },
+      });
+
+      updateScrollMetrics();
+    };
+
+    loadTurnstileScript()
+      .then(mountWidget)
+      .catch(() => {
+        if (!cancelled) {
+          setError("Unable to load security verification. Please refresh.");
+        }
+      });
+
+    let lastDark = document.documentElement.classList.contains("dark");
+    const observer = new MutationObserver(() => {
+      const nextDark = document.documentElement.classList.contains("dark");
+      if (nextDark !== lastDark) {
+        lastDark = nextDark;
+        setTurnstileToken("");
+        mountWidget();
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      const api = getTurnstile();
+      if (api && widgetIdRef.current) {
+        try {
+          api.remove(widgetIdRef.current);
+        } catch {
+          // Ignore cleanup errors
+        }
+        widgetIdRef.current = null;
+      }
+    };
+  }, [updateScrollMetrics]);
 
   const scheduleScrollbarHide = useCallback((delayMs = 1100) => {
     if (hideScrollbarTimerRef.current) {
@@ -219,12 +397,25 @@ export default function SignupPage() {
       return;
     }
 
+    if (!TURNSTILE_SITE_KEY) {
+      setError("Security verification key is missing.");
+      return;
+    }
+
+    if (!turnstileToken) {
+      setError(
+        "Please complete the security verification before creating your account."
+      );
+      return;
+    }
+
     setLoading(true);
 
     try {
       const result = await register({
         user_type: userType,
         ...form,
+        turnstile_token: turnstileToken,
       });
 
       if (!result.success) {
@@ -264,6 +455,7 @@ export default function SignupPage() {
       setSuccess("Your donor account has been created successfully.");
       router.push("/dashboard");
     } catch (err) {
+      resetTurnstile();
       setError(err instanceof Error ? err.message : "Registration failed.");
     } finally {
       setLoading(false);
@@ -559,9 +751,23 @@ export default function SignupPage() {
                     </div>
                   </div>
 
+                  {/* Cloudflare Turnstile Widget */}
+                  {TURNSTILE_SITE_KEY ? (
+                    <div className="w-full min-h-[65px] pt-1">
+                      <div ref={turnstileContainerRef} className="w-full" />
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-700 dark:border-amber-900/50 dark:bg-amber-900/10 dark:text-amber-400">
+                      Turnstile site key is not configured (`NEXT_PUBLIC_KYC_TURNSTILE_SITE_KEY`).
+                    </div>
+                  )}
+
                   <button
                     type="submit"
-                    disabled={loading}
+                    disabled={
+                      loading ||
+                      (Boolean(TURNSTILE_SITE_KEY) && !turnstileToken)
+                    }
                     className="mt-2 h-12 w-full rounded-lg bg-[#01A14B] text-[15px] font-bold text-white shadow-none transition-transform hover:-translate-y-0.5 hover:bg-[#018b41] disabled:opacity-70 disabled:hover:translate-y-0"
                   >
                     {loading

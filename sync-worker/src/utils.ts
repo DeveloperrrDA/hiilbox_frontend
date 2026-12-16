@@ -3,6 +3,90 @@ export interface Env {
   GROWFUND_CLIENT_API_KEY: string;
 }
 
+const FETCH_TIMEOUT_MS = 15_000;
+const OVERLOAD_COOLDOWN_MS = 30_000;
+const OVERLOAD_STATUS_CODES = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
+
+let bulkCircuitOpenUntil = 0;
+let bulkCircuitReason = "";
+
+export function resetBulkCircuitBreakerIfExpired(): void {
+  if (bulkCircuitOpenUntil > 0 && Date.now() >= bulkCircuitOpenUntil) {
+    bulkCircuitOpenUntil = 0;
+    bulkCircuitReason = "";
+  }
+}
+
+function tripBulkCircuitBreaker(reason: string): void {
+  bulkCircuitOpenUntil = Date.now() + OVERLOAD_COOLDOWN_MS;
+  bulkCircuitReason = reason;
+}
+
+export async function fetchWpJson(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<{ status: number; data: any }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const isAbort =
+      err instanceof Error &&
+      (err.name === "AbortError" || err.name === "TimeoutError");
+    const msg = isAbort
+      ? `WP request timed out after ${timeoutMs}ms for ${url}`
+      : `WP network error for ${url}: ${err instanceof Error ? err.message : String(err)}`;
+    tripBulkCircuitBreaker(msg);
+    throw new Error(msg);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await res.text();
+  let parsed: any = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const isDbDown =
+    res.status >= 500 &&
+    rawText.toLowerCase().includes("error establishing a database connection");
+
+  if (OVERLOAD_STATUS_CODES.has(res.status) || isDbDown) {
+    const snippet = rawText.replace(/\s+/g, " ").slice(0, 120);
+    const reason = `WP origin overloaded (HTTP ${res.status}) for ${url}: ${snippet}`;
+    tripBulkCircuitBreaker(reason);
+    throw new Error(reason);
+  }
+
+  if (!res.ok) {
+    const detail =
+      (parsed && typeof parsed?.message === "string" && parsed.message) ||
+      rawText.replace(/\s+/g, " ").slice(0, 140) ||
+      `HTTP ${res.status}`;
+    throw new Error(`WP fetch failed (${res.status}) for ${url}: ${detail}`);
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error(
+      `WP returned non-JSON response (${res.status}) for ${url}`
+    );
+  }
+
+  return { status: res.status, data: parsed };
+}
+
 function extractPageRows(payload: any): any[] {
   if (Array.isArray(payload)) return payload;
   if (Array.isArray(payload?.data?.results)) return payload.data.results;
@@ -33,19 +117,19 @@ export async function fetchAllPages(
   headers: Record<string, string>,
   limit: number
 ) {
+  resetBulkCircuitBreakerIfExpired();
+  if (Date.now() < bulkCircuitOpenUntil) {
+    throw new Error(
+      `[CIRCUIT OPEN] Skipping ${urlBase} while WP recovers (${bulkCircuitReason})`
+    );
+  }
+
   const glue = urlBase.includes("?") ? "&" : "?";
-  const firstRes = await fetch(
+  const { data: firstJson } = await fetchWpJson(
     `${urlBase}${glue}page=1&per_page=${limit}`,
     { headers }
   );
 
-  if (!firstRes.ok) {
-    throw new Error(
-      `WP fetch failed (${firstRes.status}) for ${urlBase} (page 1)`
-    );
-  }
-
-  const firstJson = (await firstRes.json()) as any;
   if (firstJson && typeof firstJson === "object" && firstJson.success === false) {
     throw new Error(
       firstJson.message || `WP API returned success=false for ${urlBase}`
@@ -57,23 +141,23 @@ export async function fetchAllPages(
   const totalPages = Math.ceil(total / limit);
 
   if (totalPages > 1) {
-    // Fetch remaining pages in batches of 4 to avoid overwhelming WP / Worker limits
-    const CONCURRENCY = 4;
+    // Keep concurrency at 2 to protect WordPress PHP workers & MySQL connections
+    const CONCURRENCY = 2;
     for (let startPage = 2; startPage <= totalPages; startPage += CONCURRENCY) {
+      if (Date.now() < bulkCircuitOpenUntil) {
+        throw new Error(
+          `[CIRCUIT OPEN] Aborting remaining pages for ${urlBase} (${bulkCircuitReason})`
+        );
+      }
+
       const endPage = Math.min(totalPages, startPage + CONCURRENCY - 1);
       const pagePromises: Promise<any[]>[] = [];
 
       for (let page = startPage; page <= endPage; page += 1) {
         pagePromises.push(
-          fetch(`${urlBase}${glue}page=${page}&per_page=${limit}`, {
+          fetchWpJson(`${urlBase}${glue}page=${page}&per_page=${limit}`, {
             headers,
-          }).then(async (r) => {
-            if (!r.ok) {
-              throw new Error(
-                `WP fetch failed (${r.status}) for ${urlBase} (page ${page})`
-              );
-            }
-            const j = (await r.json()) as any;
+          }).then(({ data: j }) => {
             if (j && typeof j === "object" && j.success === false) {
               throw new Error(
                 j.message ||

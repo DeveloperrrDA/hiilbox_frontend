@@ -1,4 +1,8 @@
-import { Env } from "./utils";
+import {
+  Env,
+  fetchWpJson,
+  resetBulkCircuitBreakerIfExpired,
+} from "./utils";
 import { syncCampaigns } from "./syncCampaigns";
 import {
   syncDonations,
@@ -27,9 +31,12 @@ import {
 const WP_URL = "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1";
 const DEFAULT_TOKEN_TTL_MS = 10 * 60 * 1000;
 const TOKEN_EXPIRY_BUFFER_MS = 60 * 1000;
+const SYNC_LOCK_NAME = "sequential_full_sync";
+const SYNC_LOCK_TTL_MS = 4.5 * 60 * 1000; // 4.5 min max lease
 
 let cachedSystemToken: { token: string; expiresAt: number } | null = null;
 let inflightTokenPromise: Promise<string> | null = null;
+let localSyncInProgress = false;
 
 function parseJwtExpMs(token: string): number | null {
   const parts = token.split(".");
@@ -65,21 +72,24 @@ async function getCachedSystemToken(
   if (!inflightTokenPromise) {
     inflightTokenPromise = (async () => {
       try {
-        const tokenRes = await fetch(`${WP_URL}/auth/system-token`, {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "X-API-Key": env.GROWFUND_CLIENT_API_KEY,
-          },
-        });
-        const tokenData = (await tokenRes.json()) as any;
+        const { data: tokenData } = await fetchWpJson(
+          `${WP_URL}/auth/system-token`,
+          {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "X-API-Key": env.GROWFUND_CLIENT_API_KEY,
+            },
+          }
+        );
+
         const token = String(
           tokenData?.system_access_token ??
             tokenData?.data?.system_access_token ??
             ""
         ).trim();
 
-        if (!tokenRes.ok || !token) {
+        if (!token) {
           throw new Error(tokenData?.message || "Failed to get system token");
         }
 
@@ -115,6 +125,57 @@ async function buildWpHeaders(
   };
 }
 
+function isAuthorizedRequest(request: Request, env: Env): boolean {
+  const providedKey = request.headers.get("X-API-Key") || "";
+  return Boolean(
+    env.GROWFUND_CLIENT_API_KEY && providedKey === env.GROWFUND_CLIENT_API_KEY
+  );
+}
+
+async function acquireD1SyncLock(
+  env: Env,
+  ownerId: string
+): Promise<boolean> {
+  await env.growfund_db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS worker_sync_locks (
+        lock_name TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        locked_until INTEGER NOT NULL,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    )
+    .run();
+
+  const now = Date.now();
+  const lockedUntil = now + SYNC_LOCK_TTL_MS;
+
+  const res = await env.growfund_db
+    .prepare(
+      `INSERT INTO worker_sync_locks (lock_name, owner_id, locked_until, updated_at)
+       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(lock_name) DO UPDATE SET
+         owner_id = excluded.owner_id,
+         locked_until = excluded.locked_until,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE worker_sync_locks.locked_until < ?`
+    )
+    .bind(SYNC_LOCK_NAME, ownerId, lockedUntil, now)
+    .run();
+
+  return Number(res.meta?.changes ?? 0) > 0;
+}
+
+async function releaseD1SyncLock(env: Env, ownerId: string): Promise<void> {
+  await env.growfund_db
+    .prepare(
+      `DELETE FROM worker_sync_locks WHERE lock_name = ? AND owner_id = ?`
+    )
+    .bind(SYNC_LOCK_NAME, ownerId)
+    .run()
+    .catch(() => {});
+}
+
 async function parseDonationIdFromRequest(request: Request): Promise<number> {
   const url = new URL(request.url);
   const queryId = Number(url.searchParams.get("donation_id") || 0);
@@ -138,7 +199,11 @@ async function parseDonationIdFromRequest(request: Request): Promise<number> {
 
 export default {
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(runSequentialSync(env));
+    ctx.waitUntil(
+      runSequentialSync(env).catch((err) =>
+        console.error("[Scheduled Sync] Aborted:", err)
+      )
+    );
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
@@ -147,11 +212,7 @@ export default {
     // 1. Instant Single-Donation Sync (`?donation_id=227` or POST `{"donation_id": 227}`)
     const singleDonationId = await parseDonationIdFromRequest(request);
     if (singleDonationId > 0) {
-      const providedKey = request.headers.get("X-API-Key") || "";
-      if (
-        !env.GROWFUND_CLIENT_API_KEY ||
-        providedKey !== env.GROWFUND_CLIENT_API_KEY
-      ) {
+      if (!isAuthorizedRequest(request, env)) {
         return new Response(
           JSON.stringify({
             success: false,
@@ -233,6 +294,16 @@ export default {
     );
 
     if (singleFundraiserId > 0) {
+      if (!isAuthorizedRequest(request, env)) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            message: "Unauthorized: missing or invalid X-API-Key header.",
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
       ctx.waitUntil(
         (async () => {
           const headers = await buildWpHeaders(env);
@@ -255,58 +326,105 @@ export default {
       );
     }
 
-    // 3. Full Sequential Sync + Stale-Record Audit
-    ctx.waitUntil(
-      runSequentialSync(env).catch((e) =>
-        console.error("Background sync failed:", e)
-      )
-    );
+    // 3. Explicit Manual Full Sync (`POST /?full_sync=1` with `X-API-Key`)
+    if (url.searchParams.get("full_sync") === "1") {
+      if (!isAuthorizedRequest(request, env)) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            message: "Unauthorized: missing or invalid X-API-Key header.",
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        );
+      }
 
+      ctx.waitUntil(
+        runSequentialSync(env).catch((e) =>
+          console.error("Background sync failed:", e)
+        )
+      );
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          message: "Sequential sync started in the background.",
+        }),
+        { status: 202, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    // Ignore unauthenticated root / favicon / bot hits instead of spawning full syncs
     return new Response(
-      "Sequential sync with stale-record audit started in the background!",
-      { status: 202 }
+      JSON.stringify({ ok: true, service: "sync-worker" }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
     );
   },
 };
 
 async function runSequentialSync(env: Env) {
-  const headers = await buildWpHeaders(env);
-  await ensureStaleRecordsTable(env);
+  if (localSyncInProgress) {
+    console.log("[Sync] Skipping scheduled run: isolate sync already active.");
+    return;
+  }
 
-  await syncAndAuditTable(env, "campaigns", WP_URL, headers, () =>
-    syncCampaigns(env, WP_URL, headers)
-  );
-  await syncAndAuditTable(env, "donations", WP_URL, headers, () =>
-    syncDonations(env, WP_URL, headers)
-  );
-  await syncAndAuditTable(env, "donors", WP_URL, headers, () =>
-    syncDonors(env, WP_URL, headers)
-  );
-  await syncDonorMeta(env);
+  const ownerId = crypto.randomUUID();
+  const acquired = await acquireD1SyncLock(env, ownerId).catch((err) => {
+    console.warn("[Sync] D1 lock check error:", err);
+    return false;
+  });
 
-  await syncAndAuditTable(env, "fundraisers", WP_URL, headers, () =>
-    syncFundraisers(env, WP_URL, headers)
-  );
-  await syncFundraiserMeta(env);
+  if (!acquired) {
+    console.log(
+      "[Sync] Skipping scheduled run: another sync instance holds the D1 lock."
+    );
+    return;
+  }
 
-  await syncAndAuditTable(env, "withdrawal_requests", WP_URL, headers, () =>
-    syncWithdrawalRequests(env, WP_URL, headers)
-  );
-  await syncAndAuditTable(env, "fundraiser_wallets", WP_URL, headers, () =>
-    syncFundraiserWallets(env, WP_URL, headers)
-  );
-  await syncMetadata(env, WP_URL, headers);
+  localSyncInProgress = true;
+  resetBulkCircuitBreakerIfExpired();
 
-  await syncAndAuditTable(env, "campaign_updates", WP_URL, headers, () =>
-    syncCampaignUpdates(env, WP_URL, headers)
-  );
-  await syncAndAuditTable(env, "users", WP_URL, headers, () =>
-    syncUsers(env, WP_URL, headers)
-  );
-  await syncAndAuditTable(env, "fundraiser_kyc", WP_URL, headers, () =>
-    syncFundraiserKyc(env, WP_URL, headers)
-  );
-  await syncAndAuditTable(env, "activities", WP_URL, headers, () =>
-    syncActivities(env, WP_URL, headers)
-  );
+  try {
+    const headers = await buildWpHeaders(env);
+    await ensureStaleRecordsTable(env);
+
+    await syncAndAuditTable(env, "campaigns", WP_URL, headers, () =>
+      syncCampaigns(env, WP_URL, headers)
+    );
+    await syncAndAuditTable(env, "donations", WP_URL, headers, () =>
+      syncDonations(env, WP_URL, headers)
+    );
+    await syncAndAuditTable(env, "donors", WP_URL, headers, () =>
+      syncDonors(env, WP_URL, headers)
+    );
+    await syncDonorMeta(env);
+
+    await syncAndAuditTable(env, "fundraisers", WP_URL, headers, () =>
+      syncFundraisers(env, WP_URL, headers)
+    );
+    await syncFundraiserMeta(env);
+
+    await syncAndAuditTable(env, "withdrawal_requests", WP_URL, headers, () =>
+      syncWithdrawalRequests(env, WP_URL, headers)
+    );
+    await syncAndAuditTable(env, "fundraiser_wallets", WP_URL, headers, () =>
+      syncFundraiserWallets(env, WP_URL, headers)
+    );
+    await syncMetadata(env, WP_URL, headers);
+
+    await syncAndAuditTable(env, "campaign_updates", WP_URL, headers, () =>
+      syncCampaignUpdates(env, WP_URL, headers)
+    );
+    await syncAndAuditTable(env, "users", WP_URL, headers, () =>
+      syncUsers(env, WP_URL, headers)
+    );
+    await syncAndAuditTable(env, "fundraiser_kyc", WP_URL, headers, () =>
+      syncFundraiserKyc(env, WP_URL, headers)
+    );
+    await syncAndAuditTable(env, "activities", WP_URL, headers, () =>
+      syncActivities(env, WP_URL, headers)
+    );
+  } finally {
+    localSyncInProgress = false;
+    await releaseD1SyncLock(env, ownerId);
+  }
 }
