@@ -1,10 +1,5 @@
-import {
-  gfcmHeaders,
-  gfcmUrl,
-  systemToken,
-} from "./_server";
 
-import { createTimedCache } from "./_cache";
+import { loadCheckoutConfig } from "./_config";
 
 export type Rate = {
   gateway: string | number;
@@ -12,51 +7,14 @@ export type Rate = {
 };
 
 export type RateResponse = {
-  success?: boolean;
-  data?: Record<string, Rate>;
+  success: boolean;
+  data: Record<string, Rate>;
 };
 
-const getCachedRates =
-  createTimedCache<RateResponse>();
-
 export async function loadCheckoutRates(
-  existingToken?: string
+  _existingToken?: string
 ): Promise<RateResponse> {
-  return getCachedRates(async () => {
-    const started = Date.now();
+  const config = await loadCheckoutConfig();
 
-    const token = existingToken || await systemToken();
-
-    const response = await fetch(
-      gfcmUrl("/platform-rates"),
-      {
-        headers: gfcmHeaders(token),
-        cache: "no-store",
-      }
-    );
-
-    const data = (await response
-      .json()
-      .catch(() => null)) as RateResponse | null;
-
-    if (
-      !response.ok ||
-      data?.success !== true ||
-      !data.data ||
-      typeof data.data !== "object" ||
-      Array.isArray(data.data)
-    ) {
-      throw new Error(
-        "Could not verify current processing fees."
-      );
-    }
-
-    console.log(
-      `[Checkout] Platform rates fetched in ${
-        Date.now() - started
-      }ms`
-    );
-
-    return data;
-  }, 60_000);
+  return config.rates;
 }

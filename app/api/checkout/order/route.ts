@@ -23,18 +23,15 @@ export async function POST(request: NextRequest) {
     ) {
       return NextResponse.json({ message: "Valid campaign, amount and payment method are required." }, { status: 400 });
     }
-
-   const configurationStarted = Date.now();
+const configurationStarted = Date.now();
 
 const offline = ["bacs", "cod"].includes(paymentMethod);
 
-const [currencies, ratesPayload] = await Promise.all([
-  loadCheckoutCurrencies(),
+const currencies = await loadCheckoutCurrencies();
 
-  offline
-    ? Promise.resolve(null)
-    : loadCheckoutRates().catch(() => null),
-]);
+const ratesPayload = offline
+  ? null
+  : await loadCheckoutRates().catch(() => null);
 
 console.log(
   `[Checkout] Configuration ready in ${
