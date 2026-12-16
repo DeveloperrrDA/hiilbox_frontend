@@ -145,10 +145,12 @@ export async function processCheckout(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      order_id: order.id,
-      account: input.wallet_number?.trim() || input.phone.trim(),
-    }),
+body: JSON.stringify({
+  order_id: order.id,
+  order_key: order.order_key,
+  payment_method: input.payment_method,
+  account: input.wallet_number?.trim() || input.phone.trim(),
+}),
   });
 
   const payment = await json<CheckoutResult>(paymentResponse);
