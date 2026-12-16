@@ -49,6 +49,7 @@ const ALLOWED = [
   /^donation\/[A-Za-z0-9_-]+\/receipt$/,
   /^donation\/\d+\/update-status$/,
   /^fundraiser\/wallet\/info$/,
+  /^fundraiser\/get-payout-method$/,
   /^fundraiser\/kyc$/,
   /^fundraiser\/withdrawal\/request\/create$/,
   /^fundraiser\/withdrawal\/requests\/paginated$/,
