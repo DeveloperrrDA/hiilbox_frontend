@@ -50,8 +50,8 @@ export async function loadCheckoutConfig():
           Accept: "application/json",
           "X-Hiilbox-Secret": secret,
         },
-        cache: "no-store",
-        redirect: "error",
+cache: "no-store",
+redirect: "manual",
       }
     );
 
