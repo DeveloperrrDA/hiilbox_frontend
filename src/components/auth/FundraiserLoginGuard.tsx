@@ -65,6 +65,11 @@ export default function FundraiserLoginGuard({
   const router = useRouter();
   const pathname = usePathname();
   const [notice, setNotice] = useState<BlockedNotice | null>(null);
+  const [showResendForm, setShowResendForm] = useState(false);
+  const [verifyEmail, setVerifyEmail] = useState("");
+  const [sending, setSending] = useState(false);
+  const [verifySuccess, setVerifySuccess] = useState("");
+  const [verifyError, setVerifyError] = useState("");
 
   useEffect(() => {
     const originalFetch = window.fetch.bind(window);
@@ -92,18 +97,57 @@ export default function FundraiserLoginGuard({
             message?: string;
             errors?: unknown[];
             drop_session?: boolean;
+            email?: string;
           };
 
+          const msg = String(payload?.message || "").toLowerCase();
+          const isEmailNotVerifiedMsg =
+            msg.includes("email verification required") ||
+            msg.includes("verify your email") ||
+            payload?.code === "EMAIL_NOT_VERIFIED";
+
           if (
-            payload?.drop_session &&
-            (payload.code === "EMAIL_NOT_VERIFIED" ||
-              payload.code === "KYC_INCOMPLETE" ||
-              payload.code === "KYC_PENDING_APPROVAL")
+            (payload?.drop_session &&
+              (payload.code === "EMAIL_NOT_VERIFIED" ||
+                payload.code === "KYC_INCOMPLETE" ||
+                payload.code === "KYC_PENDING_APPROVAL")) ||
+            isEmailNotVerifiedMsg
           ) {
             clearClientSession();
+            setShowResendForm(false);
+            setVerifySuccess("");
+            setVerifyError("");
+
+            let initialEmail =
+              typeof payload.email === "string" ? payload.email : "";
+            if (!initialEmail && typeof init?.body === "string") {
+              try {
+                const reqBody = JSON.parse(init.body) as {
+                  username?: string;
+                  email?: string;
+                };
+                const candidate = String(
+                  reqBody.email || reqBody.username || ""
+                ).trim();
+                if (candidate.includes("@")) {
+                  initialEmail = candidate;
+                }
+              } catch {
+                // Ignore non-JSON request bodies
+              }
+            }
+            setVerifyEmail(initialEmail);
+
+            const resolvedCode: LoginBlockCode = isEmailNotVerifiedMsg
+              ? "EMAIL_NOT_VERIFIED"
+              : (payload.code as LoginBlockCode);
+
             setNotice({
-              code: payload.code,
-              title: payload.title || "Account Verification Required",
+              code: resolvedCode,
+              title:
+                resolvedCode === "EMAIL_NOT_VERIFIED"
+                  ? "Verify Your Email Address"
+                  : payload.title || "Account Verification Required",
               message:
                 payload.message ||
                 "Your account requires verification before signing in.",
@@ -117,6 +161,9 @@ export default function FundraiserLoginGuard({
             hasNotApprovedMessage(payload)
           ) {
             clearClientSession();
+            setShowResendForm(false);
+            setVerifySuccess("");
+            setVerifyError("");
             setNotice({
               code: "KYC_PENDING_APPROVAL",
               title: "Account Awaiting Approval",
@@ -144,8 +191,52 @@ export default function FundraiserLoginGuard({
   const handleClose = () => {
     clearClientSession();
     setNotice(null);
+    setShowResendForm(false);
+    setVerifySuccess("");
+    setVerifyError("");
     if (pathname !== "/login") {
       router.replace("/login");
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerifyError("");
+    setVerifySuccess("");
+
+    const email = verifyEmail.trim();
+    if (!email || !email.includes("@")) {
+      setVerifyError("Please enter a valid email address.");
+      return;
+    }
+
+    setSending(true);
+    try {
+      const response = await fetch("/api/auth/send-verification-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        success?: boolean;
+        message?: string;
+      };
+
+      if (!response.ok || !data.success) {
+        setVerifyError(
+          data.message || "Failed to send verification email. Please try again."
+        );
+        return;
+      }
+
+      setVerifySuccess(
+        data.message ||
+          "Verification email has been scheduled. Please check your inbox."
+      );
+    } catch {
+      setVerifyError("Unable to send verification email. Please try again.");
+    } finally {
+      setSending(false);
     }
   };
 
@@ -175,11 +266,70 @@ export default function FundraiserLoginGuard({
               {notice?.title}
             </DialogTitle>
             <DialogDescription className="pt-1.5 text-sm leading-6 text-gray-600 dark:text-gray-300">
-              {notice?.message}
+              {notice?.code === "EMAIL_NOT_VERIFIED" ? (
+                <>
+                  Check your email. If there is no email,{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowResendForm(true);
+                      setVerifyError("");
+                      setVerifySuccess("");
+                    }}
+                    className="font-bold text-[#01A14B] underline underline-offset-4 transition-colors hover:text-[#018b41] dark:text-[#12C48B]"
+                  >
+                    click here
+                  </button>{" "}
+                  to request a new verification email.
+                </>
+              ) : (
+                notice?.message
+              )}
             </DialogDescription>
           </DialogHeader>
 
+          {notice?.code === "EMAIL_NOT_VERIFIED" && showResendForm && (
+            <div className="mt-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
+              <label className="block text-left text-xs font-semibold text-gray-700 dark:text-gray-300">
+                Fundraiser Email Address
+                <input
+                  type="email"
+                  autoFocus
+                  value={verifyEmail}
+                  onChange={(e) => setVerifyEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="mt-1.5 h-11 w-full rounded-xl border border-gray-300 bg-white px-3.5 text-sm text-gray-900 outline-none focus:border-[#01A14B] focus:ring-1 focus:ring-[#01A14B] dark:border-gray-700 dark:bg-dark dark:text-white"
+                />
+              </label>
+
+              {verifyError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                  {verifyError}
+                </div>
+              )}
+
+              {verifySuccess && (
+                <div className="rounded-xl border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs font-medium text-green-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300">
+                  {verifySuccess}
+                </div>
+              )}
+            </div>
+          )}
+
           <DialogFooter className="mt-5 flex-col gap-2.5 sm:flex-col sm:space-x-0">
+            {notice?.code === "EMAIL_NOT_VERIFIED" && showResendForm && (
+              <Button
+                type="button"
+                disabled={sending}
+                onClick={handleResendVerification}
+                className="h-11 w-full rounded-xl bg-[#01A14B] font-bold text-white hover:bg-[#018b41] disabled:opacity-70"
+              >
+                {sending
+                  ? "Sending verification email..."
+                  : "Request New Verification Email"}
+              </Button>
+            )}
+
             {notice?.code === "KYC_PENDING_APPROVAL" && (
               <Button
                 asChild
@@ -194,11 +344,15 @@ export default function FundraiserLoginGuard({
             <Button
               type="button"
               variant={
-                notice?.code === "KYC_PENDING_APPROVAL" ? "outline" : "default"
+                notice?.code === "KYC_PENDING_APPROVAL" ||
+                (notice?.code === "EMAIL_NOT_VERIFIED" && showResendForm)
+                  ? "outline"
+                  : "default"
               }
               onClick={handleClose}
               className={
-                notice?.code === "KYC_PENDING_APPROVAL"
+                notice?.code === "KYC_PENDING_APPROVAL" ||
+                (notice?.code === "EMAIL_NOT_VERIFIED" && showResendForm)
                   ? "h-11 w-full rounded-xl border-gray-300 font-bold dark:border-gray-700"
                   : "h-11 w-full rounded-xl bg-[#01A14B] font-bold text-white hover:bg-[#018b41]"
               }

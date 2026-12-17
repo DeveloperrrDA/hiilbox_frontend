@@ -124,6 +124,33 @@ async function verifyLoginTurnstile(
   return null;
 }
 
+function isEmailNotVerifiedPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const obj = payload as Record<string, unknown>;
+
+  const candidates: string[] = [];
+  if (typeof obj.message === "string") candidates.push(obj.message);
+  if (typeof obj.code === "string") candidates.push(obj.code);
+  if (Array.isArray(obj.errors)) {
+    for (const err of obj.errors) {
+      if (typeof err === "string") {
+        candidates.push(err);
+      } else if (err && typeof err === "object" && "message" in err) {
+        candidates.push(String((err as { message?: unknown }).message ?? ""));
+      }
+    }
+  }
+
+  return candidates.some((text) => {
+    const t = text.toLowerCase();
+    return (
+      t.includes("email verification required") ||
+      t.includes("email_not_verified") ||
+      t.includes("verify your email")
+    );
+  });
+}
+
 function extractLoginToken(payload: unknown): string | null {
   if (!payload || typeof payload !== "object") return null;
   const obj = payload as Record<string, unknown>;
@@ -183,7 +210,10 @@ function isAccountNotApprovedPayload(payload: unknown): boolean {
   );
 }
 
-function buildBlockedResponse(blocked: FundraiserBlockResult) {
+function buildBlockedResponse(
+  blocked: FundraiserBlockResult,
+  email?: string
+) {
   const blockedResponse = NextResponse.json(
     {
       success: false,
@@ -191,6 +221,7 @@ function buildBlockedResponse(blocked: FundraiserBlockResult) {
       title: blocked.title,
       message: blocked.message,
       drop_session: true,
+      ...(email ? { email } : {}),
     },
     {
       status: 403,
@@ -321,6 +352,25 @@ export async function POST(request: NextRequest) {
     }
 
     if (!response.ok) {
+      if (isEmailNotVerifiedPayload(data)) {
+        const emailFromCreds =
+          typeof credentials.email === "string"
+            ? credentials.email
+            : typeof credentials.username === "string" &&
+                credentials.username.includes("@")
+              ? credentials.username
+              : undefined;
+
+        return buildBlockedResponse(
+          {
+            code: "EMAIL_NOT_VERIFIED",
+            title: "Verify Your Email Address",
+            message: "Check your email and verify your email address.",
+          },
+          emailFromCreds
+        );
+      }
+
       if (isAccountNotApprovedPayload(data)) {
         return buildBlockedResponse({
           code: "KYC_PENDING_APPROVAL",
@@ -339,7 +389,10 @@ export async function POST(request: NextRequest) {
     const blocked = evaluateFundraiserAccess(user);
 
     if (blocked) {
-      return buildBlockedResponse(blocked);
+      return buildBlockedResponse(
+        blocked,
+        typeof user?.email === "string" ? user.email : undefined
+      );
     }
 
     const token = extractLoginToken(data);

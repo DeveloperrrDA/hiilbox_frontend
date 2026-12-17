@@ -50,6 +50,7 @@ const ALLOWED = [
   /^donation\/\d+\/update-status$/,
   /^fundraiser\/wallet\/info$/,
   /^fundraiser\/get-payout-method$/,
+  /^fundraiser\/update-payout-method$/,
   /^fundraiser\/kyc$/,
   /^fundraiser\/withdrawal\/request\/create$/,
   /^fundraiser\/withdrawal\/requests\/paginated$/,
@@ -1270,6 +1271,49 @@ async function proxy(
       } catch (wpErr) {
         console.error("🔥 WP fallback MyGivingDonations error:", wpErr);
       }
+    }
+  }
+
+  if (method === "POST" && backendPath === "fundraiser/update-payout-method") {
+    try {
+      const rawBody = (await req.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const wpOrigin = new URL(apiBase).origin;
+      const sysToken = await getSystemToken(req.nextUrl.origin);
+
+      const { response, data } = await growfundJson(
+        `${wpOrigin}/wp-json/growfund-currency-manager/v1/fundraiser/update-payout-method?fundraiser_id=${auth.userId}`,
+        {
+          method: "POST",
+          headers: {
+            ...combinedHeaders(sysToken),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            fundraiser_id: auth.userId,
+            type: String(rawBody.type || "others"),
+            information: String(rawBody.information || ""),
+          }),
+        },
+        WP_TIMEOUT_MS
+      );
+
+      return NextResponse.json(data, {
+        status: response.status === 401 ? 403 : response.status,
+      });
+    } catch (err) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to update payout method.",
+        },
+        { status: 500 }
+      );
     }
   }
 

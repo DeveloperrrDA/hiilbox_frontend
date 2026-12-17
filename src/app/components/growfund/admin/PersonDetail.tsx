@@ -1113,6 +1113,11 @@ export default function PersonDetail({
   const [editOpen, setEditOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionNotice, setActionNotice] = useState("");
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [verifyFeedback, setVerifyFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [profile, setProfile] = useState({
     first_name: "",
     last_name: "",
@@ -1136,6 +1141,8 @@ export default function PersonDetail({
   const [page, setPage] = useState(1);
 
   useEffect(() => {
+    setMetaStats(null);
+    setVerifyFeedback(null);
     let active = true;
 
     (async () => {
@@ -1616,6 +1623,71 @@ export default function PersonDetail({
   }
 
   const u = p?.user ?? p?.donor ?? p?.fundraiser ?? p?.profile ?? p;
+  const resolvedUserEmail = String(u?.email ?? u?.user_email ?? "").trim();
+
+  const rawVerifiedVal =
+    u?.is_verified ??
+    u?.verified ??
+    u?.email_verified ??
+    u?.is_email_verified ??
+    u?.growfund_email_verified ??
+    u?.verification_status;
+
+  const isPersonVerified = [true, 1, "1", "true", "verified", "yes"].includes(
+    typeof rawVerifiedVal === "string"
+      ? rawVerifiedVal.trim().toLowerCase()
+      : rawVerifiedVal
+  );
+
+  async function sendVerificationEmail() {
+    if (!resolvedUserEmail || !resolvedUserEmail.includes("@")) {
+      setVerifyFeedback({
+        type: "error",
+        text: "Fundraiser does not have a valid email address.",
+      });
+      return;
+    }
+
+    setSendingVerify(true);
+    setVerifyFeedback(null);
+
+    try {
+      const response = await fetch("/api/auth/send-verification-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: resolvedUserEmail }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        success?: boolean;
+        message?: string;
+      };
+
+      if (!response.ok || !data.success) {
+        setVerifyFeedback({
+          type: "error",
+          text:
+            data.message ||
+            "Unable to schedule verification email. Please try again.",
+        });
+        return;
+      }
+
+      setVerifyFeedback({
+        type: "success",
+        text:
+          data.message ||
+          "Verification email has been scheduled for this fundraiser.",
+      });
+    } catch {
+      setVerifyFeedback({
+        type: "error",
+        text: "Verification email service is temporarily unavailable.",
+      });
+    } finally {
+      setSendingVerify(false);
+    }
+  }
   const fallbackEntityLabel =
     (kind === "fundraiser" ? "Fundraiser" : "Donor") + " #" + String(id);
   const name =
@@ -1957,8 +2029,53 @@ export default function PersonDetail({
                   </p>
 
                   <p className="mt-1 break-all font-medium">
-                    {u?.email ?? u?.user_email ?? "—"}
+                    {resolvedUserEmail || "—"}
                   </p>
+
+                  {isAdminViewer &&
+                    kind === "fundraiser" &&
+                    !isPersonVerified &&
+                    Boolean(resolvedUserEmail) && (
+                      <div className="mt-2.5 space-y-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={sendingVerify}
+                          onClick={() => void sendVerificationEmail()}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold"
+                        >
+                          <Icon
+                            icon={
+                              sendingVerify
+                                ? "solar:spinner-broken"
+                                : "solar:letter-line-duotone"
+                            }
+                            className={
+                              sendingVerify
+                                ? "animate-spin text-base"
+                                : "text-base"
+                            }
+                          />
+                          {sendingVerify
+                            ? "Sending..."
+                            : "Send Verification Email"}
+                        </Button>
+
+                        {verifyFeedback && (
+                          <p
+                            className={
+                              "text-xs font-medium " +
+                              (verifyFeedback.type === "success"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400")
+                            }
+                          >
+                            {verifyFeedback.text}
+                          </p>
+                        )}
+                      </div>
+                    )}
                 </div>
 
                 <div>
@@ -1967,29 +2084,7 @@ export default function PersonDetail({
                   </p>
 
                   <div className="mt-2">
-                    {[true, 1, "1", "true", "verified", "yes"].includes(
-                      typeof (
-                        u?.is_verified ??
-                        u?.verified ??
-                        u?.email_verified ??
-                        u?.is_email_verified ??
-                        u?.verification_status
-                      ) === "string"
-                        ? (
-                            u?.is_verified ??
-                            u?.verified ??
-                            u?.email_verified ??
-                            u?.is_email_verified ??
-                            u?.verification_status
-                          ).toLowerCase()
-                        : (
-                            u?.is_verified ??
-                            u?.verified ??
-                            u?.email_verified ??
-                            u?.is_email_verified ??
-                            u?.verification_status
-                          )
-                    ) ? (
+                    {isPersonVerified ? (
                       <span className="inline-flex rounded-full bg-lightsuccess px-3 py-1 text-xs font-medium text-success">
                         Verified
                       </span>
