@@ -4,8 +4,28 @@ import "@/app/css/globals.css";
 import Providers from "./providers";
 
 export const metadata: Metadata = {
-  title: "Hiilbox | Trusted Somali Crowdfunding",
-  description: "Secure and transparent Somali crowdfunding for communities, emergencies, education, health, and charitable causes.",
+  metadataBase: new URL("https://hiilbox.com"),
+  applicationName: "Hiilbox",
+  title: {
+    default: "Hiilbox | Trusted Crowdfunding & Fundraising",
+    template: "%s | Hiilbox",
+  },
+  icons: {
+    icon: [
+      {
+        // Note: Next.js appends cache-busting query strings to app/icon.svg automatically,
+        // so referencing "/icon.svg" avoids hardcoding a build-specific hash.
+        url: "/icon.svg",
+        type: "image/svg+xml",
+      },
+    ],
+    shortcut: ["/icon.svg"],
+    apple: [
+      {
+        url: "https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp",
+      },
+    ],
+  },
 };
 
 export default function RootLayout({
