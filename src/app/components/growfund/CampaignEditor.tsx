@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import CardBox from "@/app/components/shared/CardBox";
@@ -136,6 +136,107 @@ function uploadFormDataWithProgress(
   });
 }
 
+const MAX_IMAGE_DIMENSION = 1080;
+const IMAGE_QUALITY = 0.85;
+
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Unable to decode image: ${file.name}`));
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+async function optimizeImageFile(file: File): Promise<File> {
+  // Skip non-images, SVGs (vector), and GIFs (preserve animation)
+  if (
+    !file.type.startsWith("image/") ||
+    file.type === "image/svg+xml" ||
+    file.type === "image/gif"
+  ) {
+    return file;
+  }
+
+  try {
+    const img = await loadImageElement(file);
+    const origWidth = img.naturalWidth || img.width;
+    const origHeight = img.naturalHeight || img.height;
+
+    if (!origWidth || !origHeight) {
+      return file;
+    }
+
+    let targetWidth = origWidth;
+    let targetHeight = origHeight;
+
+    // Landscape (or square) > 1080px wide -> 1080px width, auto height
+    if (origWidth >= origHeight && origWidth > MAX_IMAGE_DIMENSION) {
+      targetWidth = MAX_IMAGE_DIMENSION;
+      targetHeight = Math.round((origHeight * MAX_IMAGE_DIMENSION) / origWidth);
+    }
+    // Portrait > 1080px tall -> 1080px height, auto width
+    else if (origHeight > origWidth && origHeight > MAX_IMAGE_DIMENSION) {
+      targetHeight = MAX_IMAGE_DIMENSION;
+      targetWidth = Math.round((origWidth * MAX_IMAGE_DIMENSION) / origHeight);
+    } else {
+      // Already <= 1080px on both sides; keep original untouched
+      return file;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    // Keep WebP/JPEG as-is; encode PNG as WebP (preserves transparency at a fraction of PNG size)
+    const outputMime =
+      file.type === "image/jpeg" || file.type === "image/jpg"
+        ? "image/jpeg"
+        : "image/webp";
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, outputMime, IMAGE_QUALITY)
+    );
+
+    if (!blob) return file;
+
+    // Update extension to match output MIME so WordPress media validation accepts it cleanly
+    const ext = outputMime === "image/jpeg" ? ".jpg" : ".webp";
+    const baseName = file.name.replace(/\.[^/.]+$/, "") || "campaign-image";
+    const optimizedFile = new File([blob], `${baseName}${ext}`, {
+      type: outputMime,
+      lastModified: Date.now(),
+    });
+
+    // Safety check: if re-encoding somehow produced a larger file and dimensions didn't shrink much, keep the smaller one
+    return optimizedFile.size < file.size ||
+      origWidth > MAX_IMAGE_DIMENSION ||
+      origHeight > MAX_IMAGE_DIMENSION
+      ? optimizedFile
+      : file;
+  } catch {
+    // Fallback safely to original file if browser canvas decoding fails (e.g., unsupported HEIC)
+    return file;
+  }
+}
+
 export default function CampaignEditor({ id }: { id: string }) {
   const router = useRouter();
   const isAdmin = dashboardRole(savedDashboardUser()) === "admin";
@@ -162,6 +263,8 @@ export default function CampaignEditor({ id }: { id: string }) {
   const [imageUploadProgress, setImageUploadProgress] = useState<number | null>(
     null
   );
+
+  const [optimizingImages, setOptimizingImages] = useState(false);
 
   const [video, setVideo] = useState<any | null>(null);
   const [videoUrl, setVideoUrl] = useState("");
@@ -669,22 +772,33 @@ export default function CampaignEditor({ id }: { id: string }) {
     const accessToken = localStorage.getItem("access_token") || "";
     if (!accessToken) return;
 
+    setError("");
+
     if (kind === "images") {
       setUploadingImages(true);
+      setOptimizingImages(true);
       setImageUploadProgress(0);
     } else {
       setUploadingVideo(true);
       setVideoUploadProgress(0);
     }
 
-    setError("");
-
     try {
-      const body = new FormData();
-      const selectedFiles =
+      const rawFiles =
         kind === "video" ? [files[0]] : Array.from(files);
 
-      selectedFiles.forEach((file) => {
+      // Resize landscape >1080w or portrait >1080h images while maintaining aspect ratio
+      const preparedFiles =
+        kind === "images"
+          ? await Promise.all(rawFiles.map((file) => optimizeImageFile(file)))
+          : rawFiles;
+
+      if (kind === "images") {
+        setOptimizingImages(false);
+      }
+
+      const body = new FormData();
+      preparedFiles.forEach((file) => {
         body.append("images[]", file);
       });
 
@@ -736,6 +850,7 @@ export default function CampaignEditor({ id }: { id: string }) {
       );
     } finally {
       if (kind === "images") {
+        setOptimizingImages(false);
         setUploadingImages(false);
         setImageUploadProgress(null);
       } else {
@@ -845,6 +960,7 @@ export default function CampaignEditor({ id }: { id: string }) {
 
     return {
       valid: Object.keys(errors).length === 0,
+      errors,
       suggestedOptionsPayload: cleanedSuggested,
     };
   }
@@ -861,10 +977,10 @@ export default function CampaignEditor({ id }: { id: string }) {
 
     if (!result.valid) {
       if (
-        fieldErrors.goal_amount ||
-        fieldErrors.suggested ||
-        fieldErrors.min_donation_amount ||
-        fieldErrors.max_donation_amount
+        result.errors.goal_amount ||
+        result.errors.suggested ||
+        result.errors.min_donation_amount ||
+        result.errors.max_donation_amount
       ) {
         setSection("goal");
       }
@@ -875,18 +991,19 @@ export default function CampaignEditor({ id }: { id: string }) {
     setError("");
 
     try {
+      const nonEmptyFaqs = faqs.filter(
+        (faq) => faq.question.trim() || faq.answer.trim()
+      );
+      const parsedGoal = Number(form.goal_amount);
+
       const payload: Record<string, any> = {
         title: form.title.trim() || "Untitled",
         description: form.description.trim(),
         story: form.story.trim(),
-        category: form.category ? Number(form.category) : 0,
         location: form.location,
-        start_date: form.start_date ? `${form.start_date} 00:00:00` : "",
-        end_date: form.end_date ? `${form.end_date} 23:59:59` : "",
 
         has_goal: true,
         goal_type: "raised-amount",
-        goal_amount: Number(form.goal_amount) || 0,
         reaching_action: form.reaching_action,
 
         allow_custom_donation: form.allow_custom_donation === "true",
@@ -907,10 +1024,6 @@ export default function CampaignEditor({ id }: { id: string }) {
         confirmation_title: form.confirmation_title.trim(),
         confirmation_description: form.confirmation_description.trim(),
 
-        faqs: faqs.filter(
-          (faq) => faq.question.trim() || faq.answer.trim()
-        ),
-
         status:
           mode === "draft"
             ? "draft"
@@ -918,6 +1031,26 @@ export default function CampaignEditor({ id }: { id: string }) {
               ? "published"
               : "pending",
       };
+
+      if (form.category && Number(form.category) > 0) {
+        payload.category = Number(form.category);
+      }
+
+      if (Number.isFinite(parsedGoal) && parsedGoal >= 1) {
+        payload.goal_amount = parsedGoal;
+      }
+
+      if (form.start_date) {
+        payload.start_date = `${form.start_date} 00:00:00`;
+      }
+
+      if (form.end_date) {
+        payload.end_date = `${form.end_date} 23:59:59`;
+      }
+
+      if (nonEmptyFaqs.length > 0) {
+        payload.faqs = nonEmptyFaqs;
+      }
 
       if (form.sub_category) {
         payload.sub_category = Number(form.sub_category);
@@ -1309,7 +1442,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                   {uploadingImages && imageUploadProgress !== null && (
                     <UploadProgressBar
                       progress={imageUploadProgress}
-                      label="Uploading images"
+                      label={optimizingImages ? "Optimizing images" : "Uploading images"}
                     />
                   )}
 
@@ -1566,19 +1699,13 @@ export default function CampaignEditor({ id }: { id: string }) {
                 </div>
 
                 <div className="mt-4">
-                  <SelectField
+                  <LocationCombobox
                     label="Location"
                     value={form.location}
+                    options={locations}
                     onChange={(value: string) => set("location", value)}
                     error={fieldErrors.location}
-                  >
-                    <option value="">Select location</option>
-                    {locations.map((location) => (
-                      <option key={location.value} value={location.value}>
-                        {location.label}
-                      </option>
-                    ))}
-                  </SelectField>
+                  />
                 </div>
 
                 <div className="mt-5 border-t border-ld pt-5">
@@ -2264,5 +2391,365 @@ function SelectField({
       </select>
       {error && <span className="mt-1 block text-xs text-error">{error}</span>}
     </label>
+  );
+}
+
+function LocationCombobox({
+  label,
+  value,
+  options,
+  onChange,
+  error,
+  className = "",
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  options: LocationOption[];
+  onChange: (value: string) => void;
+  error?: string;
+  className?: string;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedOption = useMemo(
+    () => options.find((opt) => opt.value === value) ?? null,
+    [options, value]
+  );
+
+  // Split "Country — State" nicely for clean badge/subtitle rendering
+  const splitLocationLabel = (rawLabel: string) => {
+    const parts = rawLabel.split(" — ");
+    if (parts.length >= 2) {
+      return {
+        country: parts[0],
+        region: parts.slice(1).join(" — "),
+      };
+    }
+    return { country: rawLabel, region: "" };
+  };
+
+  const { filtered, totalMatches } = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) {
+      // Keep initial open instant even with 3,000+ country/state entries
+      const initialSlice = options.slice(0, 80);
+      if (
+        selectedOption &&
+        !initialSlice.some((item) => item.value === selectedOption.value)
+      ) {
+        return {
+          filtered: [selectedOption, ...initialSlice.slice(0, 79)],
+          totalMatches: options.length,
+        };
+      }
+      return { filtered: initialSlice, totalMatches: options.length };
+    }
+
+    const terms = trimmed.split(/\s+/).filter(Boolean);
+    const startsWithMatches: LocationOption[] = [];
+    const containsMatches: LocationOption[] = [];
+
+    for (const opt of options) {
+      const hayLabel = opt.label.toLowerCase();
+      const hayVal = opt.value.toLowerCase();
+      const matchesAllTerms = terms.every(
+        (term) => hayLabel.includes(term) || hayVal.includes(term)
+      );
+      if (!matchesAllTerms) continue;
+
+      if (hayLabel.startsWith(trimmed) || hayVal.startsWith(trimmed)) {
+        startsWithMatches.push(opt);
+      } else {
+        containsMatches.push(opt);
+      }
+    }
+
+    const combined = [...startsWithMatches, ...containsMatches];
+    return {
+      filtered: combined.slice(0, 80),
+      totalMatches: combined.length,
+    };
+  }, [options, query, selectedOption]);
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [query, open]);
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    if (!open) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
+        setOpen(false);
+        setQuery("");
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [open]);
+
+  // Focus the search box immediately when opened
+  useEffect(() => {
+    if (open) {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
+  }, [open]);
+
+  // Keep keyboard-highlighted option scrolled into view
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(
+      `[data-loc-idx="${highlightedIndex}"]`
+    );
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [highlightedIndex, open]);
+
+  const selectItem = (nextValue: string) => {
+    onChange(nextValue);
+    setOpen(false);
+    setQuery("");
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        return;
+      }
+      setHighlightedIndex((curr) =>
+        filtered.length ? (curr + 1) % filtered.length : 0
+      );
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        return;
+      }
+      setHighlightedIndex((curr) =>
+        filtered.length ? (curr - 1 + filtered.length) % filtered.length : 0
+      );
+    } else if (event.key === "Enter" && open) {
+      event.preventDefault();
+      const target = filtered[highlightedIndex];
+      if (target) {
+        selectItem(target.value);
+      }
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      setOpen(false);
+      setQuery("");
+    }
+  };
+
+  const selectedParts = selectedOption
+    ? splitLocationLabel(selectedOption.label)
+    : null;
+
+  return (
+    <div ref={containerRef} className={`relative ${className}`}>
+      <span className="mb-1.5 block text-sm font-medium text-dark dark:text-white">
+        {label}
+      </span>
+
+      {/* Trigger Button */}
+      <div
+        role="combobox"
+        aria-expanded={open}
+        tabIndex={disabled ? -1 : 0}
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
+        onKeyDown={handleKeyDown}
+        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-md border bg-transparent px-3 py-2 text-left text-sm transition-colors outline-none ${
+          disabled
+            ? "cursor-not-allowed opacity-60"
+            : "cursor-pointer focus:border-primary"
+        } ${
+          error
+            ? "border-error"
+            : open
+              ? "border-primary ring-1 ring-primary/20"
+              : "border-ld hover:border-primary/50"
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Icon
+            icon="solar:map-point-line-duotone"
+            className={`h-4 w-4 shrink-0 ${
+              selectedOption ? "text-primary" : "text-darklink"
+            }`}
+          />
+
+          {selectedParts ? (
+            <span className="truncate text-dark dark:text-white">
+              <span className="font-medium">{selectedParts.country}</span>
+              {selectedParts.region && (
+                <span className="text-darklink">
+                  {" "}
+                  — {selectedParts.region}
+                </span>
+              )}
+            </span>
+          ) : value ? (
+            <span className="truncate font-medium text-dark dark:text-white">
+              {value}
+            </span>
+          ) : (
+            <span className="truncate text-darklink">
+              Search country or region…
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {value && !disabled && (
+            <button
+              type="button"
+              aria-label="Clear location"
+              onClick={(event) => {
+                event.stopPropagation();
+                onChange("");
+                setQuery("");
+              }}
+              className="rounded p-0.5 text-darklink hover:bg-lightgray hover:text-dark dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <Icon icon="solar:close-circle-linear" className="h-4 w-4" />
+            </button>
+          )}
+          <Icon
+            icon="solar:alt-arrow-down-linear"
+            className={`h-4 w-4 text-darklink transition-transform duration-150 ${
+              open ? "rotate-180" : ""
+            }`}
+          />
+        </div>
+      </div>
+
+      {/* Popover Panel with Search Input & Virtual-Capped Results */}
+      {open && (
+        <div className="absolute left-0 right-0 z-30 mt-1.5 overflow-hidden rounded-xl border border-ld bg-white shadow-lg dark:bg-darkgray">
+          <div className="flex items-center gap-2 border-b border-ld px-3 py-2.5">
+            <Icon
+              icon="solar:magnifer-linear"
+              className="h-4 w-4 shrink-0 text-darklink"
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Type country, city, or region…"
+              className="w-full bg-transparent text-sm text-dark outline-none placeholder:text-darklink dark:text-white"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                className="text-xs font-medium text-darklink hover:text-dark dark:hover:text-white"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div
+            ref={listRef}
+            role="listbox"
+            className="max-h-60 overflow-y-auto overscroll-contain p-1.5"
+          >
+            {filtered.length === 0 ? (
+              <div className="px-3 py-6 text-center text-xs text-darklink">
+                No matching locations for &ldquo;{query.trim()}&rdquo;
+              </div>
+            ) : (
+              filtered.map((option, idx) => {
+                const isSelected = option.value === value;
+                const isHighlighted = idx === highlightedIndex;
+                const parts = splitLocationLabel(option.label);
+                const countryCode = option.value.split(":")[0] || "";
+
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    data-loc-idx={idx}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onClick={() => selectItem(option.value)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
+                      isSelected
+                        ? "bg-primary/10 font-medium text-primary dark:bg-primary/20"
+                        : isHighlighted
+                          ? "bg-lightgray/80 text-dark dark:bg-white/10 dark:text-white"
+                          : "text-dark hover:bg-lightgray/60 dark:text-white dark:hover:bg-white/5"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate">
+                        <span className="font-medium">{parts.country}</span>
+                        {parts.region && (
+                          <span
+                            className={
+                              isSelected ? "text-primary/80" : "text-darklink"
+                            }
+                          >
+                            {" "}
+                            — {parts.region}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {countryCode && (
+                        <span className="rounded bg-lightgray px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-darklink dark:bg-white/10">
+                          {countryCode}
+                        </span>
+                      )}
+                      {isSelected && (
+                        <Icon
+                          icon="solar:check-circle-bold"
+                          className="h-4 w-4 text-primary"
+                        />
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {totalMatches > filtered.length && (
+            <div className="border-t border-ld bg-lightgray/30 px-3 py-1.5 text-[11px] text-darklink dark:bg-dark/40">
+              Showing top {filtered.length} of {totalMatches.toLocaleString()}{" "}
+              locations — keep typing to narrow results
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && <span className="mt-1 block text-xs text-error">{error}</span>}
+    </div>
   );
 }
