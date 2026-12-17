@@ -88,6 +88,54 @@ function isTruthyFlag(value: any): boolean {
   );
 }
 
+function uploadFormDataWithProgress(
+  url: string,
+  accessToken: string,
+  formData: FormData,
+  onProgress: (percent: number) => void
+): Promise<{ ok: boolean; status: number; data: any }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url, true);
+    xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    xhr.setRequestHeader("Accept", "application/json");
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(
+          100,
+          Math.max(0, Math.round((event.loaded / event.total) * 100))
+        );
+        onProgress(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      let parsed: any = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        parsed = null;
+      }
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        data: parsed,
+      });
+    };
+
+    xhr.onerror = () => {
+      reject(new Error("Network error occurred while uploading media."));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error("Media upload was cancelled."));
+    };
+
+    xhr.send(formData);
+  });
+}
+
 export default function CampaignEditor({ id }: { id: string }) {
   const router = useRouter();
   const isAdmin = dashboardRole(savedDashboardUser()) === "admin";
@@ -111,10 +159,16 @@ export default function CampaignEditor({ id }: { id: string }) {
   );
   const [images, setImages] = useState<any[]>([]);
   const [uploadingImages, setUploadingImages] = useState(false);
+  const [imageUploadProgress, setImageUploadProgress] = useState<number | null>(
+    null
+  );
 
   const [video, setVideo] = useState<any | null>(null);
   const [videoUrl, setVideoUrl] = useState("");
   const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(
+    null
+  );
 
   const [fundraiser, setFundraiser] = useState<PersonOption | null>(null);
 
@@ -216,7 +270,11 @@ export default function CampaignEditor({ id }: { id: string }) {
     setSuggestedOptions((current) => {
       const removedWasDefault = current[index]?.is_default;
       const filtered = current.filter((_, idx) => idx !== index);
-      if (removedWasDefault && filtered.length > 0 && !filtered.some((x) => x.is_default)) {
+      if (
+        removedWasDefault &&
+        filtered.length > 0 &&
+        !filtered.some((x) => x.is_default)
+      ) {
         filtered[0] = { ...filtered[0], is_default: true };
       }
       return filtered;
@@ -510,8 +568,9 @@ export default function CampaignEditor({ id }: { id: string }) {
                   };
                 })
                 .filter(
-                  (item: SuggestedOptionDraft | null): item is SuggestedOptionDraft =>
-                    item !== null
+                  (
+                    item: SuggestedOptionDraft | null
+                  ): item is SuggestedOptionDraft => item !== null
                 )
             : [];
 
@@ -612,8 +671,10 @@ export default function CampaignEditor({ id }: { id: string }) {
 
     if (kind === "images") {
       setUploadingImages(true);
+      setImageUploadProgress(0);
     } else {
       setUploadingVideo(true);
+      setVideoUploadProgress(0);
     }
 
     setError("");
@@ -627,17 +688,20 @@ export default function CampaignEditor({ id }: { id: string }) {
         body.append("images[]", file);
       });
 
-      const response = await fetch("/api/campaigns/media", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
+      const { ok, data } = await uploadFormDataWithProgress(
+        "/api/campaigns/media",
+        accessToken,
         body,
-      });
+        (pct) => {
+          if (kind === "images") {
+            setImageUploadProgress(pct);
+          } else {
+            setVideoUploadProgress(pct);
+          }
+        }
+      );
 
-      const data: any = await response.json().catch(() => null);
-
-      if (!response.ok) {
+      if (!ok) {
         throw new Error(
           data?.message ||
             (kind === "video" ? "Video upload failed." : "Image upload failed.")
@@ -673,8 +737,10 @@ export default function CampaignEditor({ id }: { id: string }) {
     } finally {
       if (kind === "images") {
         setUploadingImages(false);
+        setImageUploadProgress(null);
       } else {
         setUploadingVideo(false);
+        setVideoUploadProgress(null);
       }
     }
   }
@@ -693,8 +759,7 @@ export default function CampaignEditor({ id }: { id: string }) {
     });
 
     if (hasInvalidSuggested) {
-      errors.suggested =
-        "Each suggested donation amount must be at least $1.";
+      errors.suggested = "Each suggested donation amount must be at least $1.";
       const badIdx = suggestedOptions.findIndex((opt) => {
         const n = Number(opt.amount.trim());
         return !opt.amount.trim() || !Number.isFinite(n) || n < 1;
@@ -707,10 +772,7 @@ export default function CampaignEditor({ id }: { id: string }) {
     const cleanedSuggested = nonEmptySuggested
       .map((opt) => ({
         amount: Number(opt.amount.trim()),
-        description:
-          form.suggested_option_type === "amount-description"
-            ? opt.description.trim()
-            : opt.description.trim(),
+        description: opt.description.trim(),
         is_default: opt.is_default,
       }))
       .filter((opt) => Number.isFinite(opt.amount) && opt.amount >= 1);
@@ -1164,21 +1226,30 @@ export default function CampaignEditor({ id }: { id: string }) {
                       Story
                     </span>
 
-                    <label className="cursor-pointer rounded-md border border-ld px-3 py-2 text-xs font-medium hover:bg-lightgray">
+                    <label
+                      className={`rounded-md border border-ld px-3 py-2 text-xs font-medium ${
+                        uploadingImages
+                          ? "cursor-not-allowed opacity-60"
+                          : "cursor-pointer hover:bg-lightgray"
+                      }`}
+                    >
                       <Icon
                         icon="solar:gallery-add-linear"
                         className="mr-1 inline"
                       />
-                      Add media
+                      {uploadingImages && imageUploadProgress !== null
+                        ? `Uploading (${imageUploadProgress}%)`
+                        : "Add media"}
                       <input
                         type="file"
                         accept="image/*"
                         multiple
                         className="hidden"
                         disabled={uploadingImages}
-                        onChange={(event) =>
-                          void uploadMedia(event.target.files, "images")
-                        }
+                        onChange={(event) => {
+                          void uploadMedia(event.target.files, "images");
+                          event.target.value = "";
+                        }}
                       />
                     </label>
                   </div>
@@ -1208,20 +1279,39 @@ export default function CampaignEditor({ id }: { id: string }) {
                       </div>
                     </div>
 
-                    <label className="cursor-pointer rounded-md border border-ld px-3 py-2 text-sm font-medium hover:bg-lightgray">
-                      {uploadingImages ? "Uploading…" : "Upload images"}
+                    <label
+                      className={`rounded-md border border-ld px-3 py-2 text-sm font-medium ${
+                        uploadingImages
+                          ? "cursor-not-allowed opacity-60"
+                          : "cursor-pointer hover:bg-lightgray"
+                      }`}
+                    >
+                      {uploadingImages
+                        ? imageUploadProgress !== null &&
+                          imageUploadProgress < 100
+                          ? `Uploading… ${imageUploadProgress}%`
+                          : "Processing…"
+                        : "Upload images"}
                       <input
                         type="file"
                         multiple
                         accept="image/*"
                         className="hidden"
                         disabled={uploadingImages}
-                        onChange={(event) =>
-                          void uploadMedia(event.target.files, "images")
-                        }
+                        onChange={(event) => {
+                          void uploadMedia(event.target.files, "images");
+                          event.target.value = "";
+                        }}
                       />
                     </label>
                   </div>
+
+                  {uploadingImages && imageUploadProgress !== null && (
+                    <UploadProgressBar
+                      progress={imageUploadProgress}
+                      label="Uploading images"
+                    />
+                  )}
 
                   <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
                     {images.map((image: any, index: number) => {
@@ -1337,9 +1427,18 @@ export default function CampaignEditor({ id }: { id: string }) {
                     />
                   )}
 
-                  <label className="mt-3 block cursor-pointer rounded-md border border-ld px-3 py-2.5 text-center text-sm font-medium hover:bg-lightgray">
+                  <label
+                    className={`mt-3 block rounded-md border border-ld px-3 py-2.5 text-center text-sm font-medium ${
+                      uploadingVideo
+                        ? "cursor-not-allowed opacity-60"
+                        : "cursor-pointer hover:bg-lightgray"
+                    }`}
+                  >
                     {uploadingVideo
-                      ? "Uploading video…"
+                      ? videoUploadProgress !== null &&
+                        videoUploadProgress < 100
+                        ? `Uploading video… ${videoUploadProgress}%`
+                        : "Processing video…"
                       : video
                         ? "Replace video"
                         : "Upload video"}
@@ -1348,13 +1447,21 @@ export default function CampaignEditor({ id }: { id: string }) {
                       accept="video/*"
                       className="hidden"
                       disabled={uploadingVideo}
-                      onChange={(event) =>
-                        void uploadMedia(event.target.files, "video")
-                      }
+                      onChange={(event) => {
+                        void uploadMedia(event.target.files, "video");
+                        event.target.value = "";
+                      }}
                     />
                   </label>
 
-                  {video && (
+                  {uploadingVideo && videoUploadProgress !== null && (
+                    <UploadProgressBar
+                      progress={videoUploadProgress}
+                      label="Uploading video"
+                    />
+                  )}
+
+                  {video && !uploadingVideo && (
                     <button
                       type="button"
                       onClick={() => setVideo(null)}
@@ -1740,7 +1847,6 @@ export default function CampaignEditor({ id }: { id: string }) {
                           : "border-ld hover:border-primary/40"
                       }`}
                     >
-                      {/* Summary Header Row (Click to Open / Collapse) */}
                       <div
                         role="button"
                         tabIndex={0}
@@ -1828,9 +1934,8 @@ export default function CampaignEditor({ id }: { id: string }) {
                         </div>
                       </div>
 
-                      {/* Expanded Inline Editor */}
                       {isOpen && (
-                        <div className="border-t border-ld px-4 py-4 space-y-3">
+                        <div className="space-y-3 border-t border-ld px-4 py-4">
                           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
                             <label className="block">
                               <span className="mb-1.5 block text-xs font-medium text-dark dark:text-white">
@@ -2035,6 +2140,42 @@ export default function CampaignEditor({ id }: { id: string }) {
         )}
       </div>
     </form>
+  );
+}
+
+function UploadProgressBar({
+  progress,
+  label,
+}: {
+  progress: number;
+  label: string;
+}) {
+  const clamped = Math.min(100, Math.max(0, progress));
+  const isProcessing = clamped >= 100;
+
+  return (
+    <div className="mt-3 rounded-lg border border-ld bg-lightgray/40 p-3 dark:bg-dark/40">
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+        <span className="inline-flex items-center gap-1.5 font-medium text-dark dark:text-white">
+          <Icon
+            icon="solar:refresh-line-duotone"
+            className="h-3.5 w-3.5 animate-spin text-primary"
+          />
+          {isProcessing ? "Processing media on server…" : `${label}…`}
+        </span>
+        <span className="font-semibold tabular-nums text-primary">
+          {clamped}%
+        </span>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+        <div
+          className={`h-full rounded-full bg-primary transition-all duration-150 ${
+            isProcessing ? "animate-pulse" : ""
+          }`}
+          style={{ width: `${clamped}%` }}
+        />
+      </div>
+    </div>
   );
 }
 
