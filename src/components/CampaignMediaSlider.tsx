@@ -17,27 +17,155 @@ const HIILBOX_LOGO_URL =
 interface MediaItem {
   id: string;
   type: "video" | "image";
+  videoKind?: "youtube" | "file";
   url: string;
   thumbnail: string;
+  poster?: string;
   youtubeId?: string;
+  isKnownPortrait?: boolean;
+}
+
+export interface CampaignVideoInput {
+  id?: string | number | null;
+  url?: string | null;
+  src?: string | null;
+  source_url?: string | null;
+  video_url?: string | null;
+  poster?: string | { url?: string | null; src?: string | null } | null;
+  thumb?: string | { url?: string | null; src?: string | null } | null;
+  width?: number | string | null;
+  height?: number | string | null;
+  mime?: string | null;
 }
 
 export interface CampaignMediaSliderProps {
-  video?: { url?: string | null } | null;
-  images?: Array<{
-    url?: string | null;
-    src?: string | null;
-    sizes?: {
-      large?: { url?: string | null };
-      medium?: { url?: string | null };
-    };
-  }> | null;
+  video?: CampaignVideoInput | CampaignVideoInput[] | string | null;
+  images?:
+    | Array<{
+        url?: string | null;
+        src?: string | null;
+        sizes?: {
+          large?: { url?: string | null };
+          medium?: { url?: string | null };
+        };
+      }>
+    | string
+    | null;
   title: string;
   fallbackImage?: string | null;
   fundraiserName?: string;
   fundraiserInitial?: string;
   totalDonations?: number;
   category?: string | null;
+}
+
+interface NormalizedVideo {
+  id: string;
+  url: string;
+  poster: string;
+  width: number;
+  height: number;
+}
+
+function extractImageCandidate(value: unknown): string {
+  if (!value) return "";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    // Skip default WordPress mime-type placeholder icons
+    if (trimmed.includes("/wp-includes/images/media/")) return "";
+    return trimmed;
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const candidate = String(
+      obj.url ?? obj.src ?? obj.source_url ?? ""
+    ).trim();
+    if (candidate.includes("/wp-includes/images/media/")) return "";
+    return candidate;
+  }
+  return "";
+}
+
+function parseVideoInput(raw: unknown): NormalizedVideo | null {
+  if (!raw) return null;
+
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "null" || trimmed === "[]") return null;
+
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
+      try {
+        return parseVideoInput(JSON.parse(trimmed));
+      } catch {
+        return null;
+      }
+    }
+
+    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith("/")) {
+      return { id: trimmed, url: trimmed, poster: "", width: 0, height: 0 };
+    }
+    return null;
+  }
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const parsed = parseVideoInput(item);
+      if (parsed) return parsed;
+    }
+    return null;
+  }
+
+  if (typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const url = String(
+      obj.url ?? obj.src ?? obj.source_url ?? obj.video_url ?? ""
+    ).trim();
+    if (!url) return null;
+
+    const poster =
+      extractImageCandidate(obj.poster) ||
+      extractImageCandidate(obj.thumb) ||
+      "";
+
+    return {
+      id: String(obj.id ?? url),
+      url,
+      poster,
+      width: Number(obj.width) || 0,
+      height: Number(obj.height) || 0,
+    };
+  }
+
+  return null;
+}
+
+function parseImagesInput(
+  raw: CampaignMediaSliderProps["images"]
+): Array<{
+  url?: string | null;
+  src?: string | null;
+  sizes?: {
+    large?: { url?: string | null };
+    medium?: { url?: string | null };
+  };
+}> {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
 }
 
 function formatCompactCount(num: number): string {
@@ -64,7 +192,7 @@ export default function CampaignMediaSlider({
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
-  // Track whether each image is portrait/tall so we preserve full faces & documents over ambient blur
+  // Track whether each media item is portrait/tall so we preserve full framing over ambient blur
   const [portraitMap, setPortraitMap] = useState<Record<string, boolean>>({});
   // Track YouTube maxres fallback -> hqdefault if maxres returns 120px placeholder
   const [ytFallbackMap, setYtFallbackMap] = useState<Record<string, boolean>>(
@@ -96,43 +224,69 @@ export default function CampaignMediaSlider({
     const items: MediaItem[] = [];
     const seenUrls = new Set<string>();
 
-    // 1. Add YouTube Video First (if present)
-    const youtubeId = video?.url ? getYouTubeId(video.url) : null;
-    if (youtubeId) {
-      items.push({
-        id: `yt-${youtubeId}`,
-        type: "video",
-        url: `https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=1&rel=0&modestbranding=1&playsinline=1`,
-        thumbnail: `https://i.ytimg.com/vi/${youtubeId}/maxresdefault.jpg`,
-        youtubeId,
-      });
+    // 1. Always place Campaign Video first (YouTube or direct uploaded MP4/WebM)
+    const normalizedVideo = parseVideoInput(video);
+    if (normalizedVideo?.url) {
+      const youtubeId = getYouTubeId(normalizedVideo.url);
+      if (youtubeId) {
+        const ytThumb =
+          normalizedVideo.poster ||
+          `https://i.ytimg.com/vi/${youtubeId}/maxresdefault.jpg`;
+        items.push({
+          id: `yt-${youtubeId}`,
+          type: "video",
+          videoKind: "youtube",
+          url: `https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=1&rel=0&modestbranding=1&playsinline=1`,
+          thumbnail: ytThumb,
+          poster: ytThumb,
+          youtubeId,
+        });
+      } else {
+        seenUrls.add(normalizedVideo.url);
+        const knownPortrait =
+          normalizedVideo.width > 0 && normalizedVideo.height > 0
+            ? normalizedVideo.width / normalizedVideo.height < 1.28
+            : undefined;
+
+        items.push({
+          id: `vid-${normalizedVideo.id}`,
+          type: "video",
+          videoKind: "file",
+          url: normalizedVideo.url,
+          thumbnail: normalizedVideo.poster,
+          poster: normalizedVideo.poster,
+          isKnownPortrait: knownPortrait,
+        });
+      }
     }
 
     // 2. Deduplicated Campaign Images
-    if (Array.isArray(images)) {
-      images.forEach((img, idx) => {
-        const rawUrl = (
-          img?.url ||
-          img?.src ||
-          img?.sizes?.large?.url ||
-          img?.sizes?.medium?.url ||
-          ""
-        ).trim();
-        if (rawUrl && !seenUrls.has(rawUrl)) {
-          seenUrls.add(rawUrl);
-          items.push({
-            id: `img-${idx}-${rawUrl}`,
-            type: "image",
-            url: rawUrl,
-            thumbnail: img?.sizes?.medium?.url?.trim() || rawUrl,
-          });
-        }
-      });
-    }
+    const parsedImages = parseImagesInput(images);
+    let addedGalleryImage = false;
 
-    // 3. Fallback Hero Image (if not already in list)
+    parsedImages.forEach((img, idx) => {
+      const rawUrl = (
+        img?.url ||
+        img?.src ||
+        img?.sizes?.large?.url ||
+        img?.sizes?.medium?.url ||
+        ""
+      ).trim();
+      if (rawUrl && !seenUrls.has(rawUrl)) {
+        seenUrls.add(rawUrl);
+        addedGalleryImage = true;
+        items.push({
+          id: `img-${idx}-${rawUrl}`,
+          type: "image",
+          url: rawUrl,
+          thumbnail: img?.sizes?.medium?.url?.trim() || rawUrl,
+        });
+      }
+    });
+
+    // 3. Fallback Hero Image (if gallery had no images)
     const cleanFallback = (fallbackImage || "").trim();
-    if (cleanFallback && !seenUrls.has(cleanFallback) && items.length === 0) {
+    if (cleanFallback && !seenUrls.has(cleanFallback) && !addedGalleryImage) {
       items.push({
         id: `fallback-${cleanFallback}`,
         type: "image",
@@ -142,11 +296,23 @@ export default function CampaignMediaSlider({
     }
 
     return items;
-  }, [video?.url, images, fallbackImage]);
+  }, [video, images, fallbackImage]);
+
+  // Reset to slide 0 (video first) when navigating between campaigns
+  const firstMediaId = mediaList[0]?.id ?? "";
+  useEffect(() => {
+    setActiveIndex(0);
+    setIsVideoPlaying(false);
+  }, [firstMediaId, title]);
 
   const safeIndex =
     mediaList.length > 0 ? Math.min(activeIndex, mediaList.length - 1) : 0;
   const activeMedia = mediaList[safeIndex];
+
+  const firstImageUrl = useMemo(() => {
+    const firstImg = mediaList.find((item) => item.type === "image");
+    return firstImg?.url || (fallbackImage || "").trim() || "";
+  }, [mediaList, fallbackImage]);
 
   const updateScrollMetrics = useCallback(() => {
     const el = filmstripRef.current;
@@ -374,11 +540,15 @@ export default function CampaignMediaSlider({
     window.addEventListener("pointercancel", onPointerUp);
   };
 
-  const resolvePosterUrl = (item: MediaItem) => {
-    if (item.type === "video" && item.youtubeId) {
-      return ytFallbackMap[item.youtubeId]
-        ? `https://i.ytimg.com/vi/${item.youtubeId}/hqdefault.jpg`
-        : item.thumbnail;
+  // Returns an image URL suitable for <img> (never returns an .mp4 URL)
+  const resolvePosterImageUrl = (item: MediaItem): string => {
+    if (item.type === "video") {
+      if (item.youtubeId) {
+        return ytFallbackMap[item.youtubeId]
+          ? `https://i.ytimg.com/vi/${item.youtubeId}/hqdefault.jpg`
+          : item.thumbnail;
+      }
+      return item.poster || "";
     }
     return item.url;
   };
@@ -422,8 +592,10 @@ export default function CampaignMediaSlider({
     );
   }
 
-  const activePoster = resolvePosterUrl(activeMedia);
-  const isPortrait = Boolean(portraitMap[activeMedia.id]);
+  const activePoster = resolvePosterImageUrl(activeMedia);
+  const ambientBackdropUrl = activePoster || firstImageUrl;
+  const isPortrait =
+    portraitMap[activeMedia.id] ?? Boolean(activeMedia.isKnownPortrait);
   const showMobileOverlay = !isVideoPlaying;
   const showCustomScrollbar =
     scrollMetrics.canScroll &&
@@ -432,29 +604,44 @@ export default function CampaignMediaSlider({
   return (
     <>
       <div className="w-full min-w-0 max-w-full overflow-hidden select-none">
-        {/* MAIN STAGE: Immersive 4:4.5 Hero on Mobile, Rounded 16:9 Cinema Stage on Desktop */}
+        {/* MAIN STAGE: Immersive 1:1 Hero on Mobile, Rounded 16:9 Cinema Stage on Desktop */}
         <div
           onTouchStart={onTouchStart}
           onTouchEnd={onTouchEnd}
           className="group relative w-full aspect-[1/1] sm:aspect-[16/10] lg:aspect-[16/9] overflow-hidden rounded-none lg:rounded-[22px] bg-[#0B131E] lg:ring-1 lg:ring-black/5 dark:lg:ring-white/10 lg:shadow-[0_12px_36px_rgba(17,28,45,0.08)]"
         >
-          {/* 1. Ambient Color-Matched Blurred Backdrop */}
-          <img
-            src={activePoster}
-            alt=""
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-100 object-contain blur-2xl saturate-125 brightness-[0.68] transition-all duration-500"
-          />
+          {/* 1. Ambient Color-Matched Blurred Backdrop (only when an actual image URL exists) */}
+          {ambientBackdropUrl && (
+            <img
+              src={ambientBackdropUrl}
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full scale-105 object-cover blur-2xl saturate-125 brightness-[0.55] transition-all duration-500"
+            />
+          )}
 
           {/* 2. Primary Media Layer */}
           {activeMedia.type === "video" && isVideoPlaying ? (
-            <iframe
-              src={activeMedia.url}
-              title={title}
-              className="absolute inset-0 z-20 h-full w-full border-0 bg-black"
-              allowFullScreen
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            />
+            activeMedia.videoKind === "youtube" ? (
+              <iframe
+                src={activeMedia.url}
+                title={title}
+                className="absolute inset-0 z-20 h-full w-full border-0 bg-black"
+                allowFullScreen
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              />
+            ) : (
+              <video
+                key={`playing-${activeMedia.id}`}
+                src={activeMedia.url}
+                poster={activePoster || undefined}
+                controls
+                autoPlay
+                playsInline
+                preload="metadata"
+                className="absolute inset-0 z-20 h-full w-full bg-black object-contain"
+              />
+            )
           ) : (
             <div
               onClick={() => {
@@ -466,27 +653,59 @@ export default function CampaignMediaSlider({
               }}
               className="relative z-10 flex h-full w-full cursor-pointer items-center justify-center"
             >
-              <img
-                key={activeMedia.id}
-                src={activePoster}
-                alt={title}
-                onLoad={(e) => handleImageLoad(activeMedia, e)}
-                onError={() => {
-                  if (activeMedia.type === "video" && activeMedia.youtubeId) {
-                    setYtFallbackMap((prev) => ({
-                      ...prev,
-                      [activeMedia.youtubeId!]: true,
-                    }));
-                  }
-                }}
-                className={`h-full w-full transition-transform duration-500 ${
-                  isPortrait
-                    ? "object-contain drop-shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
-                    : "object-contain"
-                }`}
-              />
+              {activeMedia.type === "video" &&
+              activeMedia.videoKind === "file" &&
+              !activePoster ? (
+                <video
+                  key={`preview-${activeMedia.id}`}
+                  src={`${activeMedia.url}#t=0.1`}
+                  preload="metadata"
+                  muted
+                  playsInline
+                  onLoadedMetadata={(e) => {
+                    const { videoWidth, videoHeight } = e.currentTarget;
+                    if (videoWidth > 0 && videoHeight > 0) {
+                      const isPortraitOrSquare =
+                        videoWidth / videoHeight < 1.28;
+                      setPortraitMap((prev) =>
+                        prev[activeMedia.id] === isPortraitOrSquare
+                          ? prev
+                          : { ...prev, [activeMedia.id]: isPortraitOrSquare }
+                      );
+                    }
+                  }}
+                  className={`pointer-events-none h-full w-full object-contain transition-transform duration-500 ${
+                    isPortrait
+                      ? "drop-shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
+                      : ""
+                  }`}
+                />
+              ) : (
+                <img
+                  key={activeMedia.id}
+                  src={activePoster}
+                  alt={title}
+                  onLoad={(e) => handleImageLoad(activeMedia, e)}
+                  onError={() => {
+                    if (
+                      activeMedia.type === "video" &&
+                      activeMedia.youtubeId
+                    ) {
+                      setYtFallbackMap((prev) => ({
+                        ...prev,
+                        [activeMedia.youtubeId!]: true,
+                      }));
+                    }
+                  }}
+                  className={`h-full w-full transition-transform duration-500 ${
+                    isPortrait
+                      ? "object-contain drop-shadow-[0_12px_32px_rgba(0,0,0,0.45)]"
+                      : "object-contain"
+                  }`}
+                />
+              )}
 
-              {/* Custom Lite YouTube Play Button */}
+              {/* Play Button Overlay for Both YouTube and Uploaded MP4 Videos */}
               {activeMedia.type === "video" && (
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/20 transition-colors group-hover:bg-black/30">
                   <span className="relative flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center">
@@ -566,7 +785,10 @@ export default function CampaignMediaSlider({
                   </span>
                 )}
                 <span className="inline-flex items-center gap-1 rounded-md bg-black/65 px-2.5 py-1 text-xs font-bold text-emerald-300 backdrop-blur-md">
-                  <Icon icon="solar:shield-check-bold" className="h-3.5 w-3.5" />
+                  <Icon
+                    icon="solar:shield-check-bold"
+                    className="h-3.5 w-3.5"
+                  />
                   Verified campaign
                 </span>
                 {category && (
@@ -748,18 +970,31 @@ export default function CampaignMediaSlider({
                         ? "Play campaign video"
                         : `View photo ${idx + 1}`
                     }
-                    className={`group/thumb relative h-[58px] w-[86px] sm:h-[60px] sm:w-[92px] lg:h-[62px] lg:w-[96px] shrink-0 cursor-pointer overflow-hidden rounded-xl transition-all duration-200 ${
+                    className={`group/thumb relative h-[58px] w-[86px] sm:h-[60px] sm:w-[92px] lg:h-[62px] lg:w-[96px] shrink-0 cursor-pointer overflow-hidden rounded-xl bg-[#0B131E] transition-all duration-200 ${
                       isActive
                         ? "ring-2 ring-[#01A14B] ring-offset-2 ring-offset-white dark:ring-offset-darkgray opacity-100 scale-[1.02]"
                         : "opacity-70 hover:opacity-100 ring-1 ring-black/10 dark:ring-white/15"
                     }`}
                   >
-                    <img
-                      src={thumbSrc}
-                      alt={`${title} thumbnail ${idx + 1}`}
-                      onLoad={updateScrollMetrics}
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover/thumb:scale-105"
-                    />
+                    {item.type === "video" &&
+                    item.videoKind === "file" &&
+                    !thumbSrc ? (
+                      <video
+                        src={`${item.url}#t=0.1`}
+                        preload="metadata"
+                        muted
+                        playsInline
+                        onLoadedData={updateScrollMetrics}
+                        className="pointer-events-none h-full w-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={thumbSrc}
+                        alt={`${title} thumbnail ${idx + 1}`}
+                        onLoad={updateScrollMetrics}
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover/thumb:scale-105"
+                      />
+                    )}
 
                     {item.type === "video" && (
                       <div className="absolute inset-0 flex items-center justify-center bg-black/35">
@@ -850,15 +1085,28 @@ export default function CampaignMediaSlider({
             className="relative mx-auto flex min-h-0 w-full max-w-5xl flex-1 items-center justify-center py-4"
           >
             {activeMedia.type === "video" ? (
-              <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-2xl bg-black shadow-2xl">
-                <iframe
+              activeMedia.videoKind === "youtube" ? (
+                <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-2xl bg-black shadow-2xl">
+                  <iframe
+                    src={activeMedia.url}
+                    title={title}
+                    className="h-full w-full border-0"
+                    allowFullScreen
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  />
+                </div>
+              ) : (
+                <video
+                  key={`lb-video-${activeMedia.id}`}
                   src={activeMedia.url}
-                  title={title}
-                  className="h-full w-full border-0"
-                  allowFullScreen
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  poster={activePoster || undefined}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                  className="max-h-full max-w-full rounded-2xl bg-black object-contain shadow-2xl"
                 />
-              </div>
+              )
             ) : (
               <img
                 src={activeMedia.url}
@@ -902,17 +1150,37 @@ export default function CampaignMediaSlider({
                     key={`lb-${item.id}`}
                     type="button"
                     onClick={() => goToSlide(idx)}
-                    className={`relative h-12 w-18 shrink-0 cursor-pointer overflow-hidden rounded-lg transition-all ${
+                    className={`relative h-12 w-18 shrink-0 cursor-pointer overflow-hidden rounded-lg bg-[#0B131E] transition-all ${
                       isActive
                         ? "ring-2 ring-[#01A14B] opacity-100"
                         : "opacity-50 hover:opacity-85"
                     }`}
                   >
-                    <img
-                      src={thumbSrc}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
+                    {item.type === "video" &&
+                    item.videoKind === "file" &&
+                    !thumbSrc ? (
+                      <video
+                        src={`${item.url}#t=0.1`}
+                        preload="metadata"
+                        muted
+                        playsInline
+                        className="pointer-events-none h-full w-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={thumbSrc}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    )}
+                    {item.type === "video" && (
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
+                        <Icon
+                          icon="solar:play-bold"
+                          className="h-4 w-4 text-white"
+                        />
+                      </span>
+                    )}
                   </button>
                 );
               })}
