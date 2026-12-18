@@ -112,22 +112,36 @@ function buildKycPayoutInformation(formData: FormData): string {
 
 async function uploadKycFileWithAuth(
   file: File,
-  authHeaders: Record<string, string>
+  primaryHeaders: Record<string, string>,
+  fallbackHeaders?: Record<string, string>
 ): Promise<string> {
-  const mediaForm = new FormData();
-  mediaForm.append("images[]", file);
+  const attempt = async (authHeaders: Record<string, string>) => {
+    const mediaForm = new FormData();
+    mediaForm.append("images[]", file);
 
-  const headers: Record<string, string> = { ...authHeaders };
-  delete headers["Content-Type"];
+    const headers: Record<string, string> = { ...authHeaders };
+    delete headers["Content-Type"];
 
-  const res = await fetch(`${apiBase}/media`, {
-    method: "POST",
-    headers,
-    body: mediaForm,
-    cache: "no-store",
-  });
+    const res = await fetch(`${apiBase}/media`, {
+      method: "POST",
+      headers,
+      body: mediaForm,
+      cache: "no-store",
+    });
 
-  const data: any = await res.json().catch(() => null);
+    const data: any = await res.json().catch(() => null);
+    return { res, data };
+  };
+
+  let { res, data } = await attempt(primaryHeaders);
+
+  if (
+    fallbackHeaders &&
+    (res.status === 401 || res.status === 403)
+  ) {
+    ({ res, data } = await attempt(fallbackHeaders));
+  }
+
   if (!res.ok || data?.success === false) {
     throw new Error(data?.message || "Unable to upload KYC document.");
   }
@@ -192,11 +206,11 @@ export async function POST(request: NextRequest) {
 
     const sysToken = await getSystemToken(request.nextUrl.origin);
     const sysHeaders = combinedHeaders(sysToken);
-    const activeHeaders = userBearer
+    const userHeaders = userBearer
       ? { ...sysHeaders, Authorization: `Bearer ${userBearer}` }
-      : sysHeaders;
+      : undefined;
 
-    // Only allow unauthenticated submit when KYC is not already submitted/approved
+    // Prevent unauthenticated overwrite if KYC is already submitted or approved
     if (!userBearer) {
       const checkUrl = `${apiBase}/fundraiser/kyc?fundraiser_id=${fundraiserId}&user_id=${fundraiserId}`;
       const { response: checkRes, data: checkData }: any = await growfundJson(
@@ -256,17 +270,22 @@ export async function POST(request: NextRequest) {
     for (const fileKey of ALLOWED_FILE_KEYS) {
       const entry = formData.get(fileKey);
       if (entry instanceof File && entry.size > 0) {
-        payload[fileKey] = await uploadKycFileWithAuth(entry, activeHeaders);
+        payload[fileKey] = await uploadKycFileWithAuth(
+          entry,
+          sysHeaders,
+          userHeaders
+        );
       }
     }
 
-    const submitUrl = `${apiBase}/fundraiser/kyc?fundraiser_id=${fundraiserId}&user_id=${fundraiserId}`;
+    // Always authenticate /fundraiser/kyc/submit with API key + system token
+    const submitUrl = `${apiBase}/fundraiser/kyc/submit`;
     const { response: kycRes, data: kycData }: any = await growfundJson(
       submitUrl,
       {
         method: "POST",
         headers: {
-          ...activeHeaders,
+          ...sysHeaders,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
