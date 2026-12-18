@@ -206,6 +206,7 @@ function CheckoutContent() {
   ]);
 
   const [firstName, setFirstName] = useState("");
+  const [showFieldErrors, setShowFieldErrors] = useState(false);
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [walletNumber, setWalletNumber] = useState("");
@@ -536,11 +537,14 @@ function CheckoutContent() {
 
   const donationAmount = amount === "" ? 0 : Number(amount);
 
-  const tipAmount =
-    tipPreset === "other"
-      ? Math.max(0, Number(manualTip) || 0)
-      : Math.round(Math.max(0, donationAmount || 0) * tipPreset) / 100;
+  // Temporarily disable HiilBox tips
+const TIPS_ENABLED = false;
 
+const tipAmount = !TIPS_ENABLED
+  ? 0
+  : tipPreset === "other"
+    ? Math.max(0, Number(manualTip) || 0)
+    : Math.round(Math.max(0, donationAmount || 0) * tipPreset) / 100;
   const selectedRates =
     paymentMethod && platformRates[paymentMethod]
       ? platformRates[paymentMethod]
@@ -705,10 +709,10 @@ function CheckoutContent() {
     const validationError = validateForm();
 
     if (validationError) {
-      setError(validationError);
-      return;
-    }
-
+  setShowFieldErrors(true);
+  setError(validationError);
+  return;
+}
     if (!campaign) {
       setError("Campaign information is missing.");
       return;
@@ -877,7 +881,10 @@ function CheckoutContent() {
             Back
           </button>
 
-          <form onSubmit={handleSubmit}>
+         <form
+  onSubmit={handleSubmit}
+  onInvalidCapture={() => setShowFieldErrors(true)}
+>
             <div className="w-full bg-white dark:bg-darkgray rounded-2xl shadow-[0_2px_16px_rgba(0,0,0,0.04)] dark:shadow-none border border-gray-200/80 dark:border-gray-800 p-5 sm:p-7 flex flex-col">
               {/* Campaign progress and title */}
               <div className="flex items-center gap-3.5 sm:gap-4">
@@ -1066,8 +1073,9 @@ function CheckoutContent() {
 
               <hr className="border-gray-100 dark:border-gray-800 my-4 sm:my-5" />
 
-              {/* TIP */}
-              <section>
+             {/* TIP */}
+{TIPS_ENABLED && (
+<section>
                 <h3 className="text-[15px] sm:text-base font-bold text-gray-900 dark:text-white">
                   HiilBox tip
                 </h3>
@@ -1131,11 +1139,12 @@ function CheckoutContent() {
                     className="flex-1 text-right text-sm sm:text-base text-gray-900 dark:text-white font-bold outline-none bg-transparent border-0 focus:ring-0 p-0 m-0 leading-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                   />
                 </div>
-              </section>
+</section>
+)}
 
-              <hr className="border-gray-100 dark:border-gray-800 my-4 sm:my-5" />
+<hr className="border-gray-100 dark:border-gray-800 my-4 sm:my-5" />
 
-              {/* PERSONAL INFORMATION */}
+{/* PERSONAL INFORMATION */}
               <section>
                 <h2 className="text-[15px] sm:text-base font-bold text-gray-900 dark:text-white">
                   Your information
@@ -1158,11 +1167,17 @@ function CheckoutContent() {
                       type="text"
                       value={firstName}
                       onChange={(e) => setFirstName(e.target.value)}
+onBlur={() => setShowFieldErrors(true)}
+aria-invalid={showFieldErrors && !firstName.trim()}
                       disabled={loading}
                       required
                       placeholder="E.g. Hebel Hebel"
-                      className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-[#15803d] focus:border-[#15803d] outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
-                    />
+className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-[#15803d] focus:border-[#15803d] outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500 aria-[invalid=true]:!border-red-500 aria-[invalid=true]:!ring-red-500"                    />
+                    {showFieldErrors && !firstName.trim() && (
+  <p className="mt-1 text-xs font-medium text-red-500">
+    Please enter your first name.
+  </p>
+)}
                   </Field>
 
                   <Field>
@@ -1177,12 +1192,18 @@ function CheckoutContent() {
                       name="last_name"
                       type="text"
                       value={lastName}
-                      onChange={(e) => setLastName(e.target.value)}
+                     onChange={(e) => setLastName(e.target.value)}
+onBlur={() => setShowFieldErrors(true)}
+aria-invalid={showFieldErrors && !lastName.trim()}
                       disabled={loading}
                       required
                       placeholder="E.g. Hebel"
-                      className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-[#15803d] focus:border-[#15803d] outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
-                    />
+className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-[#15803d] focus:border-[#15803d] outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500 aria-[invalid=true]:!border-red-500 aria-[invalid=true]:!ring-red-500"                    />
+                    {showFieldErrors && !lastName.trim() && (
+  <p className="mt-1 text-xs font-medium text-red-500">
+    Please enter your last name.
+  </p>
+)}
                   </Field>
 
                   <Field className="sm:col-span-2">
@@ -1197,12 +1218,31 @@ function CheckoutContent() {
                       name="email"
                       type="email"
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                     onChange={(e) => setEmail(e.target.value)}
+onBlur={() => setShowFieldErrors(true)}
+aria-invalid={
+  showFieldErrors &&
+  !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+}
                       disabled={loading}
                       required
                       placeholder="E.g. hebel@mail.com"
-                      className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-[#15803d] focus:border-[#15803d] outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500"
+                      className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-dark/60 text-gray-900 dark:text-white focus:ring-1 focus:ring-[#15803d] focus:border-[#15803d] outline-none transition-all placeholder-gray-400 dark:placeholder-gray-500 aria-[invalid=true]:!border-red-500 aria-[invalid=true]:!ring-red-500"
                     />
+{showFieldErrors && !email.trim() && (
+  <p className="mt-1 text-xs font-medium text-red-500">
+    Please enter your email address.
+  </p>
+)}
+
+{showFieldErrors &&
+  email.trim() &&
+  !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && (
+    <p className="mt-1 text-xs font-medium text-red-500">
+      Please enter a valid email address.
+    </p>
+)}
+
                   </Field>
                 </div>
               </section>
@@ -1438,12 +1478,14 @@ function CheckoutContent() {
                         {currencyLabel} {donationAmount.toFixed(2)}
                       </span>
                     </div>
-                    <div className="flex justify-between items-center text-gray-500 dark:text-gray-400">
-                      <span>HiilBox tip</span>
-                      <span className="font-bold text-gray-900 dark:text-white">
-                        {currencyLabel} {tipAmount.toFixed(2)}
-                      </span>
-                    </div>
+                    {TIPS_ENABLED && (
+  <div className="flex justify-between items-center text-gray-500 dark:text-gray-400">
+    <span>HiilBox tip</span>
+    <span className="font-bold text-gray-900 dark:text-white">
+      {currencyLabel} {tipAmount.toFixed(2)}
+    </span>
+  </div>
+)}
                   </div>
 
                   <div className="mt-3 pt-2.5 border-t border-gray-200/70 dark:border-gray-700/70 flex justify-between items-center">
