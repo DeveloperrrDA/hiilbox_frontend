@@ -604,7 +604,7 @@ export default function FundraiserKycPage() {
     return false;
   }
 
-  async function submit(event: FormEvent) {
+ async function submit(event: FormEvent) {
     event.preventDefault();
     if (step < 5) {
       if (canGoNext()) setStep((prev) => prev + 1);
@@ -637,71 +637,22 @@ export default function FundraiserKycPage() {
         [FileKey, File | undefined]
       >;
 
-      // 1. Email token link flow (?uid=...&token=...)
-      if (isTokenKyc) {
-        if (!kycUid || !kycToken || !kycNonce) {
-          throw new Error("Invalid or expired KYC session.");
-        }
-
-        const body = new FormData();
-        body.set("uid", kycUid);
-        body.set("token", kycToken);
-        body.set("nonce", kycNonce);
-        body.set("cf-turnstile-response", turnstileToken);
-
-        for (const [key, value] of Object.entries(form)) {
-          if (!key.startsWith("gfcm_kyc_") && key !== "swift_bic") continue;
-          body.set(
-            key,
-            typeof value === "boolean"
-              ? value
-                ? "1"
-                : "0"
-              : String(value ?? "")
-          );
-        }
-
-        for (const [key, file] of fileEntries) {
-          if (file) {
-            body.set(key, file);
-          }
-        }
-
-        const response = await fetch("/api/kyc/submit", {
-          method: "POST",
-          body,
-          cache: "no-store",
-        });
-
-        const result = (await response.json().catch(() => ({}))) as {
-          success?: boolean;
-          message?: string;
-          status?: string;
-        };
-
-        if (!response.ok || !result.success) {
-          resetTurnstile();
-          throw new Error(
-            result.message || "Unable to submit KYC verification."
-          );
-        }
-
-        setStatus("submitted");
-        window.dispatchEvent(new Event("hiilbox-kyc-changed"));
-        router.replace("/login/?kyc=success");
-        return;
-      }
-
       const activeAccessToken = (
         localStorage.getItem("access_token") || ""
       ).trim();
-      const canUseDashboardAuth = Boolean(activeAccessToken && hasValidSession);
+      const canUseDashboardAuth = Boolean(
+        activeAccessToken && hasValidSession && !isTokenKyc
+      );
       const resolvedFundraiserId = Number(
-        onboardingFundraiserId || currentUserId() || 0
+        (isTokenKyc ? kycUid : onboardingFundraiserId) || currentUserId() || 0
       );
 
-      // 2. Post-signup (?fundraiser_id=...) or dropped-session onboarding submit
-      if (Boolean(onboardingFundraiserId) || !canUseDashboardAuth) {
+      // 1. All non-logged-in / onboarding flows (?uid=&token=, ?fundraiser_id=, or expired session)
+      if (isTokenKyc || Boolean(onboardingFundraiserId) || !canUseDashboardAuth) {
+        if (isTokenKyc && (!kycUid || !kycToken || !kycNonce)) {
+          throw new Error("Invalid or expired KYC session.");
+        }
+
         if (!resolvedFundraiserId) {
           throw new Error(
             "Your verification session expired. Please open the KYC verification link sent to your email."
@@ -712,6 +663,12 @@ export default function FundraiserKycPage() {
         body.set("fundraiser_id", String(resolvedFundraiserId));
         body.set("cf-turnstile-response", turnstileToken);
 
+        if (isTokenKyc) {
+          body.set("uid", kycUid);
+          body.set("token", kycToken);
+          body.set("nonce", kycNonce);
+        }
+
         for (const [key, value] of Object.entries(form)) {
           if (!key.startsWith("gfcm_kyc_") && key !== "swift_bic") continue;
           body.set(
@@ -730,7 +687,6 @@ export default function FundraiserKycPage() {
           }
         }
 
-        // Only attach user Bearer header when the token was verified live; otherwise let the server use its System Token
         const onboardingRes = await fetch("/api/kyc/onboarding-submit", {
           method: "POST",
           headers: canUseDashboardAuth
@@ -768,7 +724,7 @@ export default function FundraiserKycPage() {
         return;
       }
 
-      // 3. Logged-in dashboard KYC edit submission (approved fundraisers updating KYC inside dashboard)
+      // 2. Logged-in dashboard KYC edit submission (approved fundraisers updating KYC inside dashboard)
       const payload: Record<string, any> = {
         ...form,
         gfcm_kyc_payout_currency:

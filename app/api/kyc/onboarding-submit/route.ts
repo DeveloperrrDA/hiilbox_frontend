@@ -33,10 +33,11 @@ async function getKycTurnstileSecret(): Promise<string> {
 async function verifyKycTurnstile(
   request: NextRequest,
   token: string
-): Promise<boolean> {
-  if (!token) return false;
+): Promise<{ ok: boolean; reason?: string; codes?: string[] }> {
+  if (!token) return { ok: false, reason: "MISSING_TOKEN" };
+
   const secretKey = await getKycTurnstileSecret();
-  if (!secretKey) return false;
+  if (!secretKey) return { ok: false, reason: "MISSING_SECRET_KEY" };
 
   const clientIp =
     request.headers.get("CF-Connecting-IP") ||
@@ -58,11 +59,20 @@ async function verifyKycTurnstile(
   const data = (await res.json().catch(() => null)) as {
     success?: boolean;
     action?: string;
+    "error-codes"?: string[];
   } | null;
 
-  if (!res.ok || !data?.success) return false;
-  if (data.action && data.action !== "fundraiser_kyc") return false;
-  return true;
+  if (!res.ok || !data?.success) {
+    return {
+      ok: false,
+      reason: "SITEVERIFY_FAILED",
+      codes: data?.["error-codes"] ?? [],
+    };
+  }
+  if (data.action && data.action !== "fundraiser_kyc") {
+    return { ok: false, reason: "ACTION_MISMATCH" };
+  }
+  return { ok: true };
 }
 
 function buildKycPayoutInformation(formData: FormData): string {
@@ -118,7 +128,7 @@ async function uploadKycFileWithAuth(
   });
 
   const data: any = await res.json().catch(() => null);
-  if (!res.ok) {
+  if (!res.ok || data?.success === false) {
     throw new Error(data?.message || "Unable to upload KYC document.");
   }
 
@@ -128,7 +138,11 @@ async function uploadKycFileWithAuth(
       ? data.data.images[0]
       : null;
 
-  return String(uploaded?.url || uploaded?.id || "");
+  const ref = String(uploaded?.url || uploaded?.id || "").trim();
+  if (!ref) {
+    throw new Error("Uploaded KYC document returned no file URL.");
+  }
+  return ref;
 }
 
 export async function POST(request: NextRequest) {
@@ -137,14 +151,15 @@ export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
 
-    const fundraiserId = Number(formData.get("fundraiser_id") ?? 0);
+    const fundraiserId = Number(
+      formData.get("fundraiser_id") ?? formData.get("uid") ?? 0
+    );
     const turnstileToken = String(
       formData.get("cf-turnstile-response") ??
         formData.get("turnstile_token") ??
         ""
     ).trim();
 
-    // Optional user Bearer token if their post-signup session is still alive
     const authHeader = request.headers.get("Authorization") || "";
     const userBearer = authHeader.startsWith("Bearer ")
       ? authHeader.slice(7).trim()
@@ -154,6 +169,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: false,
+          code: "MISSING_FUNDRAISER_ID",
           message:
             "Missing fundraiser ID. Please open the KYC link sent to your email.",
         },
@@ -161,11 +177,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const turnstileOk = await verifyKycTurnstile(request, turnstileToken);
-    if (!turnstileOk) {
+    const turnstileCheck = await verifyKycTurnstile(request, turnstileToken);
+    if (!turnstileCheck.ok) {
+      console.error("[KYC Onboarding Submit] Turnstile rejected:", turnstileCheck);
       return NextResponse.json(
         {
           success: false,
+          code: turnstileCheck.reason || "TURNSTILE_FAILED",
           message: "Security verification expired or failed. Please try again.",
         },
         { status: 403, headers }
@@ -178,7 +196,7 @@ export async function POST(request: NextRequest) {
       ? { ...sysHeaders, Authorization: `Bearer ${userBearer}` }
       : sysHeaders;
 
-    // Security check when session was dropped: only allow unauthenticated submit if KYC is not already submitted/approved
+    // Only allow unauthenticated submit when KYC is not already submitted/approved
     if (!userBearer) {
       const checkUrl = `${apiBase}/fundraiser/kyc?fundraiser_id=${fundraiserId}&user_id=${fundraiserId}`;
       const { response: checkRes, data: checkData }: any = await growfundJson(
@@ -202,15 +220,15 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
+            code: "KYC_ALREADY_SUBMITTED",
             message:
-              "KYC has already been submitted for this account. Please use your email link or contact support to update it.",
+              "KYC has already been submitted for this account. Please contact support if you need to update it.",
           },
           { status: 403, headers }
         );
       }
     }
 
-    // Build JSON payload & upload attached documents via system/user headers
     const kycType = String(formData.get("gfcm_kyc_type") ?? "myself");
     const payload: Record<string, any> = {
       fundraiser_id: fundraiserId,
@@ -256,18 +274,23 @@ export async function POST(request: NextRequest) {
     );
 
     if (!kycRes.ok || kycData?.success === false) {
+      console.error("[KYC Onboarding Submit] WordPress rejected KYC:", {
+        status: kycRes.status,
+        data: kycData,
+      });
       return NextResponse.json(
         {
           success: false,
+          code: "WP_KYC_REJECTED",
+          status_code: kycRes.status,
           message:
             kycData?.message ||
-            "Unable to submit KYC verification. Please use the verification link sent to your email.",
+            "Unable to submit KYC verification. Please try again.",
         },
         { status: kycRes.status || 400, headers }
       );
     }
 
-    // Sync payout method via system token
     const information = buildKycPayoutInformation(formData);
     if (information) {
       await growfundJson(
@@ -298,9 +321,11 @@ export async function POST(request: NextRequest) {
       { headers }
     );
   } catch (err) {
+    console.error("[KYC Onboarding Submit] Unexpected error:", err);
     return NextResponse.json(
       {
         success: false,
+        code: "ONBOARDING_SUBMIT_ERROR",
         message:
           err instanceof Error
             ? err.message
