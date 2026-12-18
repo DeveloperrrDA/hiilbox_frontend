@@ -10,6 +10,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { logout } from "@/lib/auth";
 import { currentUserId, dashboardApi } from "@/lib/dashboard/api";
 import { Icon } from "@iconify/react";
 
@@ -187,20 +188,39 @@ function userName() {
   }
 }
 
-async function uploadDocument(file: File) {
-  const token = localStorage.getItem("access_token") || "";
+async function uploadDocument(file: File, token: string): Promise<string> {
+  const cleanToken = token.trim();
+  if (!cleanToken) {
+    throw new Error("Please sign in to upload KYC documents.");
+  }
+
   const body = new FormData();
   body.append("images[]", file);
+
   const response = await fetch("/api/campaigns/media", {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${cleanToken}` },
     body,
+    cache: "no-store",
   });
+
   const data: any = await response.json().catch(() => null);
-  if (!response.ok)
+  if (!response.ok || data?.success === false) {
     throw new Error(data?.message || "Unable to upload KYC document.");
-  const image = Array.isArray(data?.images) ? data.images[0] : null;
-  return image?.url || image?.id || "";
+  }
+
+  const image = Array.isArray(data?.images)
+    ? data.images[0]
+    : Array.isArray(data?.data?.images)
+      ? data.data.images[0]
+      : null;
+
+  const uploadedRef = String(image?.url || image?.id || "").trim();
+  if (!uploadedRef) {
+    throw new Error("Unable to upload KYC document.");
+  }
+
+  return uploadedRef;
 }
 
 function Field({
@@ -261,6 +281,8 @@ export default function FundraiserKycPage() {
   const [kycUid, setKycUid] = useState("");
   const [kycToken, setKycToken] = useState("");
   const [kycNonce, setKycNonce] = useState("");
+  const [onboardingFundraiserId, setOnboardingFundraiserId] = useState("");
+  const [hasValidSession, setHasValidSession] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [isTokenKyc, setIsTokenKyc] = useState(false);
 
@@ -285,11 +307,25 @@ export default function FundraiserKycPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      setError("");
+      setIsTokenKyc(false);
+      setHasValidSession(false);
+      setOnboardingFundraiserId("");
+
       try {
         const params = new URLSearchParams(window.location.search);
         const uid = params.get("uid") || "";
         const token = params.get("token") || "";
+        const fundraiserIdParam = params.get("fundraiser_id") || "";
+        const validFundraiserId = /^[1-9]\d*$/.test(fundraiserIdParam)
+          ? fundraiserIdParam
+          : "";
 
+        if (validFundraiserId) {
+          setOnboardingFundraiserId(validFundraiserId);
+        }
+
+        // 1. Email link flow (?uid=186&token=...)
         if (uid || token) {
           setIsTokenKyc(true);
 
@@ -325,36 +361,78 @@ export default function FundraiserKycPage() {
           return;
         }
 
-        const response: any = await dashboardApi("fundraiser/kyc");
-        if (cancelled) return;
-        setStatus(String(response?.status || "not_started"));
-        const data = response?.data || {};
+        // 2. Post-signup or dropped-session flow (?fundraiser_id=186)
+        const accessToken = localStorage.getItem("access_token") || "";
         const initialName = userName();
-        setForm(
-          (current) =>
-            ({
+
+        if (!accessToken) {
+          if (!validFundraiserId) {
+            setError(
+              "Your verification session expired. Please open the KYC verification link sent to your email."
+            );
+          } else if (initialName) {
+            setForm((current) => ({
               ...current,
-              ...Object.fromEntries(
-                Object.keys(current).map((key) => [
-                  key,
-                  data[key] ?? current[key as keyof KycForm],
-                ])
-              ),
               gfcm_kyc_contact_name:
-                data?.gfcm_kyc_contact_name ||
-                initialName ||
-                current.gfcm_kyc_contact_name,
-              gfcm_kyc_consent: false,
-            }) as KycForm
-        );
+                current.gfcm_kyc_contact_name || initialName,
+            }));
+          }
+          return;
+        }
+
+        // 3. Active token present: prefill existing KYC fields if available, falling back cleanly if expired
+        try {
+          const response: any = await dashboardApi("fundraiser/kyc");
+          if (cancelled) return;
+
+          setHasValidSession(true);
+          setStatus(String(response?.status || "not_started"));
+          const data = response?.data || {};
+          setForm(
+            (current) =>
+              ({
+                ...current,
+                ...Object.fromEntries(
+                  Object.keys(current).map((key) => [
+                    key,
+                    data[key] ?? current[key as keyof KycForm],
+                  ])
+                ),
+                gfcm_kyc_contact_name:
+                  data?.gfcm_kyc_contact_name ||
+                  initialName ||
+                  current.gfcm_kyc_contact_name,
+                gfcm_kyc_consent: false,
+              }) as KycForm
+          );
+        } catch (innerErr) {
+          if (cancelled) return;
+          setHasValidSession(false);
+
+          if (!validFundraiserId) {
+            throw innerErr;
+          }
+
+          setError("");
+          if (initialName) {
+            setForm((current) => ({
+              ...current,
+              gfcm_kyc_contact_name:
+                current.gfcm_kyc_contact_name || initialName,
+            }));
+          }
+        }
       } catch (e) {
-        setError(
-          e instanceof Error ? e.message : "Unable to load your KYC details."
-        );
+        if (!cancelled) {
+          setError(
+            e instanceof Error ? e.message : "Unable to load your KYC details."
+          );
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
+
     return () => {
       cancelled = true;
     };
@@ -468,6 +546,7 @@ export default function FundraiserKycPage() {
   function set<K extends keyof KycForm>(key: K, value: KycForm[K]) {
     setForm((current) => ({ ...current, [key]: value }));
   }
+
   function chooseFile(key: FileKey, file: File | undefined) {
     setFiles((current) => ({ ...current, [key]: file }));
   }
@@ -528,7 +607,7 @@ export default function FundraiserKycPage() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (step < 5) {
-      if (canGoNext()) setStep(step + 1);
+      if (canGoNext()) setStep((prev) => prev + 1);
       return;
     }
 
@@ -554,13 +633,17 @@ export default function FundraiserKycPage() {
 
     setSaving(true);
     try {
+      const fileEntries = Object.entries(files) as Array<
+        [FileKey, File | undefined]
+      >;
+
+      // 1. Email token link flow (?uid=...&token=...)
       if (isTokenKyc) {
         if (!kycUid || !kycToken || !kycNonce) {
           throw new Error("Invalid or expired KYC session.");
         }
 
         const body = new FormData();
-
         body.set("uid", kycUid);
         body.set("token", kycToken);
         body.set("nonce", kycNonce);
@@ -568,7 +651,6 @@ export default function FundraiserKycPage() {
 
         for (const [key, value] of Object.entries(form)) {
           if (!key.startsWith("gfcm_kyc_") && key !== "swift_bic") continue;
-
           body.set(
             key,
             typeof value === "boolean"
@@ -579,7 +661,7 @@ export default function FundraiserKycPage() {
           );
         }
 
-        for (const [key, file] of Object.entries(files)) {
+        for (const [key, file] of fileEntries) {
           if (file) {
             body.set(key, file);
           }
@@ -610,7 +692,83 @@ export default function FundraiserKycPage() {
         return;
       }
 
-      // Logged-in dashboard KYC submission
+      const activeAccessToken = (
+        localStorage.getItem("access_token") || ""
+      ).trim();
+      const canUseDashboardAuth = Boolean(activeAccessToken && hasValidSession);
+      const resolvedFundraiserId = Number(
+        onboardingFundraiserId || currentUserId() || 0
+      );
+
+      // 2. Post-signup (?fundraiser_id=...) or dropped-session onboarding submit
+      if (Boolean(onboardingFundraiserId) || !canUseDashboardAuth) {
+        if (!resolvedFundraiserId) {
+          throw new Error(
+            "Your verification session expired. Please open the KYC verification link sent to your email."
+          );
+        }
+
+        const body = new FormData();
+        body.set("fundraiser_id", String(resolvedFundraiserId));
+        body.set("cf-turnstile-response", turnstileToken);
+
+        for (const [key, value] of Object.entries(form)) {
+          if (!key.startsWith("gfcm_kyc_") && key !== "swift_bic") continue;
+          body.set(
+            key,
+            typeof value === "boolean"
+              ? value
+                ? "1"
+                : "0"
+              : String(value ?? "")
+          );
+        }
+
+        for (const [key, file] of fileEntries) {
+          if (file) {
+            body.set(key, file);
+          }
+        }
+
+        // Only attach user Bearer header when the token was verified live; otherwise let the server use its System Token
+        const onboardingRes = await fetch("/api/kyc/onboarding-submit", {
+          method: "POST",
+          headers: canUseDashboardAuth
+            ? { Authorization: `Bearer ${activeAccessToken}` }
+            : undefined,
+          body,
+          cache: "no-store",
+        });
+
+        const onboardingResult = (await onboardingRes
+          .json()
+          .catch(() => ({}))) as {
+          success?: boolean;
+          message?: string;
+        };
+
+        if (!onboardingRes.ok || !onboardingResult.success) {
+          resetTurnstile();
+          throw new Error(
+            onboardingResult.message || "Unable to submit KYC verification."
+          );
+        }
+
+        if (activeAccessToken) {
+          void logout(activeAccessToken).catch(() => {});
+        }
+        localStorage.removeItem("access_token");
+        localStorage.removeItem("refresh_token");
+        localStorage.removeItem("auth_user");
+        window.dispatchEvent(new Event("hiilbox-auth-changed"));
+
+        setStatus("submitted");
+        window.dispatchEvent(new Event("hiilbox-kyc-changed"));
+        router.replace("/login/?kyc=success");
+        return;
+      }
+
+      // 3. Logged-in dashboard KYC edit submission (approved fundraisers updating KYC inside dashboard)
       const payload: Record<string, any> = {
         ...form,
         gfcm_kyc_payout_currency:
@@ -625,8 +783,11 @@ export default function FundraiserKycPage() {
             }
           : {}),
       };
-      for (const [key, file] of Object.entries(files) as [FileKey, File][]) {
-        if (file) payload[key] = await uploadDocument(file);
+
+      for (const [key, file] of fileEntries) {
+        if (file) {
+          payload[key] = await uploadDocument(file, activeAccessToken);
+        }
       }
 
       const response: any = await dashboardApi("fundraiser/kyc", {
@@ -634,18 +795,18 @@ export default function FundraiserKycPage() {
         body: JSON.stringify(payload),
       });
 
-      // Sync preferred KYC payout method to fundraiser settings as "others"
-      const fundraiserId = Number(currentUserId() || 0);
       const information = formatKycPayoutInformation(form);
       if (information) {
         await dashboardApi(
           `fundraiser/update-payout-method${
-            fundraiserId > 0 ? `?fundraiser_id=${fundraiserId}` : ""
+            resolvedFundraiserId > 0
+              ? `?fundraiser_id=${resolvedFundraiserId}`
+              : ""
           }`,
           {
             method: "POST",
             body: JSON.stringify({
-              fundraiser_id: fundraiserId,
+              fundraiser_id: resolvedFundraiserId,
               type: "others",
               information,
             }),
@@ -718,10 +879,12 @@ export default function FundraiserKycPage() {
     <main className="min-h-screen bg-[#F6FAF7] px-4 py-8 sm:px-6 lg:py-12">
       <div className="mx-auto w-full max-w-3xl">
         <div className="mb-8 text-center">
-          <Link href="/" className="inline-flex items-center">
-            <span className="text-3xl font-extrabold tracking-tight text-[#01A14B]">
-              Hiil<span className="text-[#16324F]">box</span>
-            </span>
+          <Link href="/" className="inline-flex items-center justify-center">
+            <img
+              src="https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp"
+              alt="Hiilbox"
+              className="h-10 w-auto object-contain"
+            />
           </Link>
           <h1 className="mt-6 text-3xl font-extrabold tracking-tight text-[#16324F] sm:text-4xl">
             Start Your Campaign
@@ -1543,7 +1706,7 @@ export default function FundraiserKycPage() {
               {step > 1 ? (
                 <button
                   type="button"
-                  onClick={() => setStep(step - 1)}
+                  onClick={() => setStep((prev) => prev - 1)}
                   className="w-full sm:w-auto rounded-xl border-2 border-gray-200 bg-white px-8 py-3.5 text-[15px] font-bold text-gray-700 transition hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus:ring-4 focus:ring-gray-100"
                 >
                   Back
@@ -1555,7 +1718,9 @@ export default function FundraiserKycPage() {
               {step < 5 ? (
                 <button
                   type="button"
-                  onClick={submit}
+                  onClick={() => {
+                    if (canGoNext()) setStep((prev) => prev + 1);
+                  }}
                   disabled={!canGoNext()}
                   className="flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#01A14B] px-10 py-3.5 text-[15px] font-bold text-white shadow-sm transition hover:bg-[#018b41] focus:outline-none focus:ring-4 focus:ring-[#01A14B]/20 disabled:opacity-50"
                 >

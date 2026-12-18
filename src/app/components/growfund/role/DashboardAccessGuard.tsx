@@ -3,11 +3,41 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Icon } from "@iconify/react";
+import { logout } from "@/lib/auth";
 import {
   dashboardRole,
   type DashboardRole,
 } from "@/lib/dashboard/roles";
 import FundraiserKycNotice from "./FundraiserKycNotice";
+
+function clearClientAuthSession(token?: string | null) {
+  if (token) {
+    void logout(token).catch(() => {});
+  }
+  localStorage.removeItem("access_token");
+  localStorage.removeItem("refresh_token");
+  localStorage.removeItem("auth_user");
+  window.dispatchEvent(new Event("hiilbox-auth-changed"));
+}
+
+function isVerifiedFundraiser(user: Record<string, any>): boolean {
+  const emailVerified =
+    user?.is_email_verified === true ||
+    Number(user?.is_email_verified) === 1 ||
+    String(user?.is_email_verified ?? "").trim().toLowerCase() === "true";
+
+  if (!emailVerified) return false;
+
+  // If growfund_user_status is also present on /me, require "active"
+  const rawStatus = String(user?.growfund_user_status ?? "")
+    .trim()
+    .toLowerCase();
+  if (rawStatus && rawStatus !== "active") {
+    return false;
+  }
+
+  return true;
+}
 
 export default function DashboardAccessGuard({
   children,
@@ -29,7 +59,6 @@ export default function DashboardAccessGuard({
       setAccess(null);
 
       const loginUrl = `/login?next=${encodeURIComponent(pathname)}`;
-
       const token = localStorage.getItem("access_token");
 
       if (!token) {
@@ -47,8 +76,7 @@ export default function DashboardAccessGuard({
 
         if (!response.ok) {
           if (!cancelled) {
-            localStorage.removeItem("access_token");
-            localStorage.removeItem("auth_user");
+            clearClientAuthSession();
             router.replace(loginUrl);
           }
           return;
@@ -68,11 +96,19 @@ export default function DashboardAccessGuard({
 
         if (cancelled) return;
 
-        const user = json.data;
+        const user = json.data as Record<string, any>;
         const resolvedRole = dashboardRole(user);
 
         if (resolvedRole === "guest") {
+          clearClientAuthSession(token);
           router.replace(loginUrl);
+          return;
+        }
+
+        // Log out unverified fundraisers immediately
+        if (resolvedRole === "fundraiser" && !isVerifiedFundraiser(user)) {
+          clearClientAuthSession(token);
+          router.replace("/login");
           return;
         }
 
@@ -90,17 +126,12 @@ export default function DashboardAccessGuard({
           "/dashboard/my-giving",
         ];
 
-        const donorOnly = [
-          "/dashboard/my-donations",
-        ];
+        const donorOnly = ["/dashboard/my-donations"];
 
         const matchesRoute = (route: string) =>
           pathname === route || pathname.startsWith(`${route}/`);
 
-        if (
-          adminOnly.some(matchesRoute) &&
-          resolvedRole !== "admin"
-        ) {
+        if (adminOnly.some(matchesRoute) && resolvedRole !== "admin") {
           router.replace("/dashboard");
           return;
         }
@@ -122,7 +153,6 @@ export default function DashboardAccessGuard({
         }
 
         localStorage.setItem("auth_user", JSON.stringify(user));
-
         window.dispatchEvent(new Event("hiilbox-auth-changed"));
 
         setAccess({
@@ -146,7 +176,7 @@ export default function DashboardAccessGuard({
   if (!access || access.pathname !== pathname) {
     return (
       <div className="flex min-h-[60vh] w-full flex-col items-center justify-center p-6">
-        <div className="inline-flex items-center gap-3 rounded-2xl border border-ld bg-white px-5 py-3.5  dark:bg-darkgray">
+        <div className="inline-flex items-center gap-3 rounded-2xl border border-ld bg-white px-5 py-3.5 shadow-sm dark:bg-darkgray">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/20">
             <Icon
               icon="solar:refresh-line-duotone"

@@ -30,9 +30,9 @@ export async function POST(request: NextRequest) {
     }
 
     const url = new URL("/fundraiser-kyc/", CMS_URL);
-
     url.searchParams.set("uid", uid);
     url.searchParams.set("token", token);
+    url.searchParams.set("gfcm_internal", "1");
 
     const response = await fetch(url.toString(), {
       method: "GET",
@@ -40,6 +40,7 @@ export async function POST(request: NextRequest) {
       redirect: "error",
       headers: {
         Accept: "text/html",
+        "X-Hiilbox-Kyc-Proxy": "1",
       },
     });
 
