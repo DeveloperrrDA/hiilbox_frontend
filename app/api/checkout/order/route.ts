@@ -11,175 +11,209 @@ export async function POST(request: NextRequest) {
     const body: any = await request.json();
     const originalAmount = Number(body.amount);
     const originalTip = Number(body.tip_amount ?? 0);
-    const originalCurrency = String(body.currency || "USD").trim().toUpperCase();
+    const originalCurrency = String(body.currency || "USD")
+      .trim()
+      .toUpperCase();
     const campaignId = Number(body.campaign_id);
     const paymentMethod = String(body.payment_method || "").trim();
 
     if (
-      !Number.isSafeInteger(campaignId) || campaignId <= 0 ||
-      !Number.isFinite(originalAmount) || originalAmount <= 0 ||
-      !Number.isFinite(originalTip) || originalTip < 0 ||
+      !Number.isSafeInteger(campaignId) ||
+      campaignId <= 0 ||
+      !Number.isFinite(originalAmount) ||
+      originalAmount <= 0 ||
+      !Number.isFinite(originalTip) ||
+      originalTip < 0 ||
       !paymentMethod
     ) {
-      return NextResponse.json({ message: "Valid campaign, amount and payment method are required." }, { status: 400 });
-    }
-const configurationStarted = Date.now();
-
-const offline = ["bacs", "cod"].includes(paymentMethod);
-
-const currencies = await loadCheckoutCurrencies();
-
-const ratesPayload = offline
-  ? null
-  : await loadCheckoutRates().catch(() => null);
-
-console.log(
-  `[Checkout] Configuration ready in ${
-    Date.now() - configurationStarted
-  }ms`
-);
-    const selectedCurrency = currencies.find((currency) => currency.code === originalCurrency);
-    if (!selectedCurrency || !Number.isFinite(selectedCurrency.rate) || selectedCurrency.rate <= 0) {
-      return NextResponse.json({ message: `Currency ${originalCurrency} is not configured for checkout.` }, { status: 400 });
+      return NextResponse.json(
+        { message: "Valid campaign, amount and payment method are required." },
+        { status: 400 }
+      );
     }
 
-    // The donor-entered amount is the FULL charge, including the tip and fees.
-    const originalTotal = originalAmount + originalTip;
-    const usdTotal = originalCurrency === "USD" ? originalTotal : originalTotal / selectedCurrency.rate;
-    const usdTip = originalCurrency === "USD" ? originalTip : originalTip / selectedCurrency.rate;
-    if (!Number.isFinite(usdTotal) || !Number.isFinite(usdTip)) {
-      return NextResponse.json({ message: "Unable to convert donation to USD." }, { status: 400 });
+    const configurationStarted = Date.now();
+    const offline = ["bacs", "cod"].includes(paymentMethod);
+
+    const [currencies, ratesPayload] = await Promise.all([
+      loadCheckoutCurrencies(),
+      offline ? Promise.resolve(null) : loadCheckoutRates().catch(() => null),
+    ]);
+
+    console.log(
+      `[Checkout] Configuration ready in ${Date.now() - configurationStarted}ms`
+    );
+
+    const selectedCurrency = currencies.find(
+      (currency) => currency.code === originalCurrency
+    );
+    if (
+      !selectedCurrency ||
+      !Number.isFinite(selectedCurrency.rate) ||
+      selectedCurrency.rate <= 0
+    ) {
+      return NextResponse.json(
+        { message: `Currency ${originalCurrency} is not configured for checkout.` },
+        { status: 400 }
+      );
     }
-    const totalCents = cents(usdTotal);
+
+    // Full gross amounts in the checkout currency (order line totals must sum to orderTotalCents).
+    const orderDonationCents = cents(originalAmount);
+    const orderTipCents = cents(originalTip);
+    const orderTotalCents = orderDonationCents + orderTipCents;
+
+    if (orderDonationCents < 1 || orderTipCents < 0) {
+      return NextResponse.json(
+        { message: "Invalid original currency donation amount." },
+        { status: 400 }
+      );
+    }
+
+    // Full gross amounts converted to USD.
+    const usdDonation =
+      originalCurrency === "USD"
+        ? originalAmount
+        : originalAmount / selectedCurrency.rate;
+    const usdTip =
+      originalCurrency === "USD"
+        ? originalTip
+        : originalTip / selectedCurrency.rate;
+
+    if (!Number.isFinite(usdDonation) || !Number.isFinite(usdTip)) {
+      return NextResponse.json(
+        { message: "Unable to convert donation to USD." },
+        { status: 400 }
+      );
+    }
+
+    const donationCents = cents(usdDonation);
     const tipCents = cents(usdTip);
-    if (totalCents < 1 || tipCents < 0) {
-      return NextResponse.json({ message: "Donation amount must be at least $0.01 USD." }, { status: 400 });
+    const totalCents = donationCents + tipCents;
+
+    if (donationCents < 1 || tipCents < 0) {
+      return NextResponse.json(
+        { message: "Donation amount must be at least $0.01 USD." },
+        { status: 400 }
+      );
     }
 
-    // Retrieve fee rates on the server; never trust fee rates sent by the browser.
-    // Fee rates were retrieved alongside the currency configuration.
-// Never trust fee rates supplied by the browser.
-
-if (!offline && ratesPayload?.success !== true) {
-  return NextResponse.json(
-    {
-      message: "Could not verify current processing fees. Please try again.",
-    },
-    { status: 503 }
-  );
-}
-
-const rate = offline
-  ? { gateway: 0, platform: 0 }
-  : ratesPayload?.data?.[paymentMethod];
-    if ((!offline && ratesPayload?.success !== true) || !rate) {
-      return NextResponse.json({ message: "Processing fees are not configured for this payment method." }, { status: 400 });
+    // Retrieve fee rates on the server; never trust fee rates supplied by the browser.
+    if (!offline && ratesPayload?.success !== true) {
+      return NextResponse.json(
+        {
+          message: "Could not verify current processing fees. Please try again.",
+        },
+        { status: 503 }
+      );
     }
+
+    const rate = offline
+      ? { gateway: 0, platform: 0 }
+      : ratesPayload?.data?.[paymentMethod];
+
+    if (!rate) {
+      return NextResponse.json(
+        { message: "Processing fees are not configured for this payment method." },
+        { status: 400 }
+      );
+    }
+
     const gatewayRate = Number(rate.gateway);
     const platformRate = Number(rate.platform);
     if (
-      !Number.isFinite(gatewayRate) || gatewayRate < 0 || gatewayRate > 100 ||
-      !Number.isFinite(platformRate) || platformRate < 0 || platformRate > 100
+      !Number.isFinite(gatewayRate) ||
+      gatewayRate < 0 ||
+      gatewayRate > 100 ||
+      !Number.isFinite(platformRate) ||
+      platformRate < 0 ||
+      platformRate > 100
     ) {
-      return NextResponse.json({ message: "Invalid payment processing fee configuration." }, { status: 503 });
+      return NextResponse.json(
+        { message: "Invalid payment processing fee configuration." },
+        { status: 503 }
+      );
     }
 
-    // Round the combined processing fee once, then split it into two exact cent amounts.
-    const feeCents = Math.round(totalCents * (gatewayRate + platformRate) / 100);
-    const gatewayFeeCents = Math.round(totalCents * gatewayRate / 100);
+    // Compute processing & platform fees on the donation amount (USD) for _gfcm_usd_* meta.
+    const feeCents = Math.round(
+      (donationCents * (gatewayRate + platformRate)) / 100
+    );
+    const gatewayFeeCents = Math.round((donationCents * gatewayRate) / 100);
     const platformFeeCents = feeCents - gatewayFeeCents;
-    const netCents = totalCents - tipCents - feeCents;
+    const netCents = donationCents - feeCents;
+
     if (netCents < 1) {
-      return NextResponse.json({ message: "Donation must exceed the tip and processing fees." }, { status: 400 });
+      return NextResponse.json(
+        { message: "Donation must exceed processing fees." },
+        { status: 400 }
+      );
     }
 
-    // Convert USD accounting allocations back to the original order currency.
-const orderRate = originalCurrency === "USD"
-  ? 1
-  : selectedCurrency.rate;
+    // Compute processing & platform fees in the original checkout currency for _gfcm_original_* meta.
+    const orderFeeCents = Math.round(
+      (orderDonationCents * (gatewayRate + platformRate)) / 100
+    );
+    const orderGatewayFeeCents = Math.round(
+      (orderDonationCents * gatewayRate) / 100
+    );
+    const orderPlatformFeeCents = orderFeeCents - orderGatewayFeeCents;
+    const orderNetCents = orderDonationCents - orderFeeCents;
 
-const orderTotalCents = cents(originalTotal);
-const orderTipCents = cents(originalTip);
+    if (orderNetCents < 1) {
+      return NextResponse.json(
+        { message: "Invalid original currency donation amount." },
+        { status: 400 }
+      );
+    }
 
-const orderGatewayFeeCents = Math.round(
-  gatewayFeeCents * orderRate
-);
-
-const orderPlatformFeeCents = Math.round(
-  platformFeeCents * orderRate
-);
-
-const orderNetCents =
-  orderTotalCents -
-  orderTipCents -
-  orderGatewayFeeCents -
-  orderPlatformFeeCents;
-
-if (orderNetCents < 1) {
-  return NextResponse.json(
-    { message: "Invalid original currency donation amount." },
-    { status: 400 }
-  );
-}
-
-const donationProductId = Number(process.env.GROWFUND_DONATION_PRODUCT_ID || 661);
+    const donationProductId = Number(
+      process.env.GROWFUND_DONATION_PRODUCT_ID || 661
+    );
     const tipProductId = Number(process.env.GROWFUND_TIP_PRODUCT_ID || 0);
     if (!Number.isSafeInteger(donationProductId) || donationProductId <= 0) {
-      return NextResponse.json({ message: "Donation product is not configured." }, { status: 503 });
+      return NextResponse.json(
+        { message: "Donation product is not configured." },
+        { status: 503 }
+      );
     }
 
-    // The sum of all WooCommerce lines MUST equal totalCents.
-    // Fee lines are allocations within the donor's payment, NOT extra charges.
+    // Donation line = full original donation amount; Tip line = full original tip amount.
+    // Fees and net amounts are recorded strictly in _-prefixed order meta_data.
     const line_items: Array<Record<string, unknown>> = [
       {
         product_id: donationProductId,
         quantity: 1,
-        subtotal: money(orderNetCents),
-total: money(orderNetCents),
+        subtotal: money(orderDonationCents),
+        total: money(orderDonationCents),
         meta_data: [{ key: "_is_gfcm_donation_product", value: "yes" }],
       },
     ];
     const fee_lines: Array<Record<string, unknown>> = [];
 
-if (orderTipCents > 0) {
-  if (tipProductId > 0) {
-    line_items.push({
-      product_id: tipProductId,
-      quantity: 1,
-      subtotal: money(orderTipCents),
-      total: money(orderTipCents),
-    });
-  } else {
-    fee_lines.push({
-      name: "HiilBox Tip (included)",
-      total: money(orderTipCents),
-      tax_status: "none",
-    });
-  }
-}
-
-if (orderGatewayFeeCents > 0) {
-  fee_lines.push({
-    name: "Payment Processing Fee (included)",
-    total: money(orderGatewayFeeCents),
-    tax_status: "none",
-  });
-}
-
-if (orderPlatformFeeCents > 0) {
-  fee_lines.push({
-    name: "Platform Fee (included)",
-    total: money(orderPlatformFeeCents),
-    tax_status: "none",
-  });
-}
+    if (orderTipCents > 0) {
+      if (tipProductId > 0) {
+        line_items.push({
+          product_id: tipProductId,
+          quantity: 1,
+          subtotal: money(orderTipCents),
+          total: money(orderTipCents),
+        });
+      } else {
+        fee_lines.push({
+          name: "HiilBox Tip",
+          total: money(orderTipCents),
+          tax_status: "none",
+        });
+      }
+    }
 
     const payload = {
       customer_id: Number(body.user_id || 0),
       payment_method: paymentMethod,
       set_paid: false,
-      ...( ["bacs", "cod"].includes(paymentMethod) ? { status: "on-hold" } : {} ),
-     currency: originalCurrency,
+      ...(offline ? { status: "on-hold" } : {}),
+      currency: originalCurrency,
       billing: {
         first_name: String(body.first_name || ""),
         last_name: String(body.last_name || ""),
@@ -199,11 +233,23 @@ if (orderPlatformFeeCents > 0) {
         { key: "custom_fude_campaign_id", value: campaignId },
         { key: "_growfund_tip_amount", value: money(tipCents) },
         { key: "_gfcm_original_currency", value: originalCurrency },
-{ key: "_gfcm_original_amount", value: (originalAmount + originalTip).toFixed(2) },
-        { key: "_gfcm_original_donation_amount", value: originalAmount.toFixed(2) },
-        { key: "_gfcm_original_tip_amount", value: originalTip.toFixed(2) },
+        { key: "_gfcm_original_amount", value: money(orderTotalCents) },
+        {
+          key: "_gfcm_original_donation_amount",
+          value: money(orderDonationCents),
+        },
+        { key: "_gfcm_original_tip_amount", value: money(orderTipCents) },
+        {
+          key: "_gfcm_original_gateway_fee",
+          value: money(orderGatewayFeeCents),
+        },
+        {
+          key: "_gfcm_original_platform_fee",
+          value: money(orderPlatformFeeCents),
+        },
+        { key: "_gfcm_original_net_donation", value: money(orderNetCents) },
         { key: "_gfcm_exchange_rate", value: selectedCurrency.rate.toString() },
-        { key: "_gfcm_usd_donation_amount", value: money(netCents) },
+        { key: "_gfcm_usd_donation_amount", value: money(donationCents) },
         { key: "_gfcm_usd_tip_amount", value: money(tipCents) },
         { key: "_gfcm_usd_total_paid", value: money(totalCents) },
         { key: "_gfcm_usd_gateway_fee", value: money(gatewayFeeCents) },
@@ -215,51 +261,65 @@ if (orderPlatformFeeCents > 0) {
         { key: "_growfund_donation_service", value: "growfund" },
       ],
     };
-const wooOrderStarted = Date.now();
+
+    const wooOrderStarted = Date.now();
     const response = await fetch(wcUrl("/orders"), {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: wcAuthHeader() },
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: wcAuthHeader(),
+      },
       body: JSON.stringify(payload),
       cache: "no-store",
     });
     const data: any = await response.json().catch(() => null);
     console.log(
-  `[Checkout] WooCommerce order creation took ${
-    Date.now() - wooOrderStarted
-  }ms`
-);
+      `[Checkout] WooCommerce order creation took ${
+        Date.now() - wooOrderStarted
+      }ms`
+    );
+
     if (!response.ok) {
       return NextResponse.json(
-        { message: data?.message ?? "WooCommerce could not create the order.", details: data },
+        {
+          message: data?.message ?? "WooCommerce could not create the order.",
+          details: data,
+        },
         { status: response.status }
       );
     }
 
-    // Prevent charging an unexpected amount if WooCommerce adds taxes, gateway surcharges,
-    // or another plugin changes the order total. This order may still need cleanup.
     const actualTotalCents = cents(Number(data?.total));
-   if (
-  !Number.isFinite(actualTotalCents) ||
-  actualTotalCents !== orderTotalCents ||
-  String(data?.currency || "").toUpperCase() !== originalCurrency
-) {
+    if (
+      !Number.isFinite(actualTotalCents) ||
+      actualTotalCents !== orderTotalCents ||
+      String(data?.currency || "").toUpperCase() !== originalCurrency
+    ) {
       return NextResponse.json(
         {
-          message: "Order total does not match the donor-approved amount. Payment was not started.",
+          message:
+            "Order total does not match the donor-approved amount. Payment was not started.",
           order_id: data?.id ?? null,
           expected_total: money(orderTotalCents),
-expected_currency: originalCurrency,
-actual_currency: data?.currency ?? null,
+          expected_currency: originalCurrency,
+          actual_currency: data?.currency ?? null,
           actual_total: data?.total ?? null,
         },
         { status: 409 }
       );
     }
 
-    return NextResponse.json({ id: data.id, order_key: data.order_key }, { status: 201 });
+    return NextResponse.json(
+      { id: data.id, order_key: data.order_key },
+      { status: 201 }
+    );
   } catch (error) {
     return NextResponse.json(
-      { message: error instanceof Error ? error.message : "Order creation failed." },
+      {
+        message:
+          error instanceof Error ? error.message : "Order creation failed.",
+      },
       { status: 500 }
     );
   }
