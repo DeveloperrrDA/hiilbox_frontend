@@ -54,7 +54,7 @@ export default function Layout({
           >
             {children}
           </div>
-          <Customizer />
+          
         </div>
       </div>
   </DashboardAccessGuard>

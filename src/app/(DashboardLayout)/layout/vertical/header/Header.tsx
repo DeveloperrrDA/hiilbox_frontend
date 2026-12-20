@@ -129,9 +129,7 @@ const Header = ({ layoutType }: HeaderPropsType) => {
                   </span>
                 ) : null}
 
-                <AppLinks />
-
-                <Search />
+                
               </div>
             </div>
             {/* mobile-logo */}
