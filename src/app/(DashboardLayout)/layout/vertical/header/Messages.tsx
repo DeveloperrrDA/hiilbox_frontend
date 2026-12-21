@@ -22,7 +22,6 @@ const Messages = () => {
   const { activeDir } = useContext(CustomizerContext);
 useEffect(() => {
   const user = savedDashboardUser();
-console.log("MESSAGES SAVED DASHBOARD USER:", user);
   if (dashboardRole(user) !== "fundraiser") {
     return;
   }
@@ -40,7 +39,7 @@ console.log("MESSAGES SAVED DASHBOARD USER:", user);
       `fundraiser/${fundraiserId}/activities?page=1&per_page=10&orderby=id&order=desc`
     );
 
-    console.log("FUNDRAISER ACTIVITIES:", data);
+    
   } catch (error) {
     console.error("Unable to load fundraiser activities:", error);
   }

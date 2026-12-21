@@ -1043,10 +1043,10 @@ export async function getCampaigns(
   const url =
     `${baseUrl}${endpoint}`;
 
-  console.log(
+  /* console.log(
     "GET CAMPAIGNS FROM:",
     url
-  );
+  ); */
 const response =
   typeof window === "undefined"
     ? await growfundServerFetch(
@@ -1188,12 +1188,12 @@ export async function getCampaign(
    */
  const directUrl = `/api/campaigns/${id}`;
 
-console.log(
+/* /* console.log(
   "GET CAMPAIGN:",
   typeof window === "undefined"
     ? `${WORDPRESS_API}/campaigns/${id}`
     : directUrl
-);
+); */
   let response: Response;
 
   try {
@@ -1262,9 +1262,9 @@ console.log(
    * your current backend response is returning
    * campaigns inside paginated.results.
    */
-  console.log(
+  /* console.log(
     `Falling back to campaign list lookup for ID ${id}`
-  );
+  ); */
 
   const campaignsResponse =
     await getCampaigns({
@@ -1387,13 +1387,13 @@ export async function getCampaignUpdates(
     });
 
     if (d1Result && d1Result.data.length > 0) {
-      console.log("SERVED CAMPAIGN UPDATES FROM D1 EDGE!");
+      /* console.log("SERVED CAMPAIGN UPDATES FROM D1 EDGE!"); */
       return d1Result;
     }
   }
 
   // 2. FALLBACK TO WORDPRESS API (If D1 fails or is empty)
-  console.log("FALLING BACK TO WORDPRESS FOR UPDATES...");
+  /* console.log("FALLING BACK TO WORDPRESS FOR UPDATES..."); */
   
   const queryParams = new URLSearchParams();
   if (params.page) queryParams.append("page", params.page.toString());

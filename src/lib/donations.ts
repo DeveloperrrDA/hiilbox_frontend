@@ -120,9 +120,9 @@ export async function processCheckout(
         String(order.id)
       )}&key=${encodeURIComponent(order.order_key)}`;
 
-    console.log(
+    /* console.log(
       "[CHECKOUT] Redirecting to Sifalo card payment."
-    );
+    ); */
 
     return {
       success: true,
