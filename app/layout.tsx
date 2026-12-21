@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 import "@/app/css/globals.css";
 import Providers from "./providers";
+import IosZoomFix from "@/components/IosZoomFix";
+import type { Viewport } from "next";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://hiilbox.com"),
@@ -28,6 +30,13 @@ export const metadata: Metadata = {
   },
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+};
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -40,6 +49,7 @@ export default function RootLayout({
       className="h-full antialiased"
     >
       <body className="min-h-full flex flex-col font-sans" suppressHydrationWarning>
+        <IosZoomFix />
         <Providers>{children}</Providers>
       </body>
     </html>

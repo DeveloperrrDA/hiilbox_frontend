@@ -7,6 +7,8 @@ import NextTopLoader from "nextjs-toploader";
 import { Toaster } from "../components/ui/toaster";
 import { CustomizerContextProvider } from "@/app/context/CustomizerContext";
 import { ThemeProvider } from "@/components/theme-provider";
+import IosZoomFix from "@/components/IosZoomFix";
+import type { Viewport } from "next";
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -20,6 +22,13 @@ export const metadata: Metadata = {
   },
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+};
+
 export default function RootLayout({
   children,
 }: {
@@ -31,6 +40,7 @@ export default function RootLayout({
         className={inter.className}
         suppressHydrationWarning
       >
+        <IosZoomFix />
         <NextTopLoader
           color="#5d87ff"
           showSpinner={false}

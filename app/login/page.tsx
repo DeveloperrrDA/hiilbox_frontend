@@ -5,7 +5,7 @@ import Link from "next/link";
 
 export default function LoginPage() {
   return (
-    <main className="relative min-h-[100svh] lg:h-screen w-full max-w-full overflow-x-clip lg:overflow-hidden bg-white dark:bg-dark lg:bg-[#021f12] dark:lg:bg-[#01160d] transition-colors">
+    <main className="relative min-h-[100svh] lg:h-screen w-full max-w-[100vw] overflow-x-clip lg:overflow-hidden bg-white dark:bg-dark lg:bg-[#021f12] dark:lg:bg-[#01160d] transition-colors">
       {/* Full-Screen Ambient Background Glows & Gradients (Desktop Only) */}
       <div className="hidden lg:block absolute inset-0 bg-gradient-to-br from-[#022A15] via-[#044A25] to-[#022A15] opacity-90 dark:opacity-95 z-0" />
       <div className="hidden lg:block absolute top-0 left-1/4 w-[800px] h-[800px] bg-[#01A14B]/30 blur-[150px] rounded-full pointer-events-none z-0" />
@@ -18,11 +18,11 @@ export default function LoginPage() {
           <LeftSidebarPart />
         </div>
 
-        {/* Right Side: Form (Full Screen on Mobile, Floating Card on Desktop) */}
-        <div className="col-span-12 lg:col-span-6 xl:col-span-5 flex items-center justify-center min-h-[100svh] lg:min-h-0 lg:h-full z-20">
-          <div className="w-full min-h-[100svh] lg:min-h-0 lg:h-auto lg:max-w-[550px] bg-white dark:bg-darkgray lg:rounded-3xl px-6 py-8 sm:p-12 lg:p-10 lg:shadow-[0_20px_60px_rgba(0,0,0,0.4)] dark:lg:shadow-[0_20px_60px_rgba(0,0,0,0.65)] lg:border border-white/10 dark:border-gray-800 flex flex-col justify-center lg:overflow-y-auto overflow-x-clip transition-colors">
+        {/* Right Side: Top-aligned normal flow on mobile (no keyboard jump), centered card on desktop */}
+        <div className="col-span-12 lg:col-span-6 xl:col-span-5 flex items-start lg:items-center justify-center min-h-[100svh] lg:min-h-0 lg:h-full z-20">
+          <div className="w-full lg:h-auto lg:max-w-[550px] bg-white dark:bg-darkgray lg:rounded-3xl px-5 pt-10 pb-10 sm:p-12 lg:p-10 lg:shadow-[0_20px_60px_rgba(0,0,0,0.4)] dark:lg:shadow-[0_20px_60px_rgba(0,0,0,0.65)] lg:border border-white/10 dark:border-gray-800 flex flex-col justify-start lg:justify-center lg:overflow-y-auto overflow-x-clip transition-colors">
             {/* Form Header */}
-            <div className="mb-8 shrink-0">
+            <div className="mb-7 shrink-0">
               <div className="mb-6 inline-flex">
                 <Link href="/" className="inline-flex items-center">
                   <img
