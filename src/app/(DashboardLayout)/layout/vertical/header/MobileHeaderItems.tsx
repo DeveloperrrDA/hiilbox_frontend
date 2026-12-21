@@ -1,72 +1,71 @@
-import { Icon } from "@iconify/react";
-import Messages from "./Notification";
+"use client";
 
+import React, { useContext } from "react";
+import Link from "next/link";
+import { Icon } from "@iconify/react";
+import Notification from "./Notification";
 import Profile from "./Profile";
 import { Language } from "./Language";
-
-import AppLinks from "./AppLinks";
 import { CustomizerContext } from "@/app/context/CustomizerContext";
-import { useContext } from "react";
+import { Button } from "@/components/ui/button";
 
-const MobileHeaderItems = () => {
+interface MobileHeaderItemsProps {
+  onAction?: () => void;
+}
+
+const MobileHeaderItems = ({ onAction }: MobileHeaderItemsProps) => {
   const { setActiveMode, activeMode } = useContext(CustomizerContext);
+
   const toggleMode = () => {
-    setActiveMode((prevMode: string) =>
-      prevMode === "light" ? "dark" : "light"
-    );
+    setActiveMode(activeMode === "light" ? "dark" : "light");
   };
+
   return (
-    <nav className="rounded-none bg-white dark:bg-dark flex-1 px-9 ">
-      {/* Toggle Icon   */}
+    <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+      {/* Home Link */}
+      <Button
+        asChild
+        variant="outline"
+        size="sm"
+        className="h-9 shrink-0 px-3 text-xs font-semibold"
+        onClick={onAction}
+      >
+        <Link href="/">
+          <Icon icon="solar:home-2-line-duotone" height={17} />
+          Home
+        </Link>
+      </Button>
 
-      <div className="xl:hidden block w-full">
-        <div className="flex justify-center items-center">
-          {/* Theme Toggle */}
-          {activeMode === "light" ? (
-            <div
-              className=" hover:text-primary px-4 group  dark:hover:text-primary focus:ring-0 rounded-full flex justify-center items-center cursor-pointer text-link dark:text-darklink relative"
-              onClick={toggleMode}
-            >
-              <span className="flex items-center justify-center relative after:absolute after:w-10 after:h-10 after:rounded-full after:-top-1/2   group-hover:after:bg-lightprimary">
-                <Icon
-                  icon="tabler:moon"
-                  width="20"
-                  // className="text-link group-hover:text-primary"
-                />
-              </span>
-            </div>
-          ) : (
-            // Dark Mode Button
-            <div
-              className=" hover:text-primary px-4   dark:hover:text-primary focus:ring-0 rounded-full flex justify-center items-center cursor-pointer text-link dark:text-darklink group relative"
-              onClick={toggleMode}
-            >
-              <span className="flex items-center justify-center relative after:absolute after:w-10 after:h-10 after:rounded-full after:-top-1/2   group-hover:after:bg-lightprimary">
-                <Icon
-                  icon="solar:sun-bold-duotone"
-                  width="20"
-                  className="group-hover:text-primary"
-                />
-              </span>
-            </div>
-          )}
+      {/* Theme Toggle */}
+      <button
+        type="button"
+        onClick={toggleMode}
+        aria-label={
+          activeMode === "light"
+            ? "Switch to dark mode"
+            : "Switch to light mode"
+        }
+        className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-darklink transition-colors hover:bg-lightprimary hover:text-primary dark:text-white dark:hover:bg-darkminisidebar dark:hover:text-primary"
+      >
+        <Icon
+          icon={
+            activeMode === "light"
+              ? "solar:moon-line-duotone"
+              : "solar:sun-bold-duotone"
+          }
+          width="20"
+        />
+      </button>
 
-          {/* Notification Dropdown */}
+      {/* Language Dropdown */}
+      <Language />
 
-          {/* Messages Dropdown */}
-          <Messages />
+      {/* Notification Dropdown */}
+      <Notification />
 
-          {/* App Link Dropwown   */}
-          <AppLinks />
-
-          {/* Language Dropdown*/}
-          <Language />
-
-          {/* Profile Dropdown */}
-          <Profile />
-        </div>
-      </div>
-    </nav>
+      {/* Profile Dropdown */}
+      <Profile />
+    </div>
   );
 };
 

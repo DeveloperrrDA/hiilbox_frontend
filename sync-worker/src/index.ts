@@ -8,6 +8,7 @@ import {
   syncDonations,
   syncSingleDonation,
   WpAuthError,
+  type SingleDonationSyncResult,
 } from "./syncDonations";
 import { syncDonors } from "./syncDonors";
 import { syncDonorMeta } from "./syncDonorMeta";
@@ -197,6 +198,47 @@ async function parseDonationIdFromRequest(request: Request): Promise<number> {
   return 0;
 }
 
+async function executeSingleDonationSync(
+  env: Env,
+  singleDonationId: number
+): Promise<SingleDonationSyncResult> {
+  let headers = await buildWpHeaders(env, false);
+  let synced: SingleDonationSyncResult;
+
+  try {
+    synced = await syncSingleDonation(env, WP_URL, headers, singleDonationId);
+  } catch (err) {
+    if (err instanceof WpAuthError) {
+      headers = await buildWpHeaders(env, true);
+      synced = await syncSingleDonation(env, WP_URL, headers, singleDonationId);
+    } else {
+      throw err;
+    }
+  }
+
+  if (synced.isCompleted && synced.fundraiserId > 0) {
+    try {
+      await syncSingleFundraiserWallet(
+        env,
+        WP_URL,
+        headers,
+        synced.fundraiserId
+      );
+    } catch (walletErr) {
+      console.error(
+        `Background wallet sync failed for fundraiser #${synced.fundraiserId}:`,
+        walletErr
+      );
+    }
+  }
+
+  console.log(
+    `[Single Sync] Synced donation #${synced.id} (status=${synced.status}, payment_status=${synced.paymentStatus})`
+  );
+
+  return synced;
+}
+
 export default {
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(
@@ -209,7 +251,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
 
-    // 1. Instant Single-Donation Sync (`?donation_id=227` or POST `{"donation_id": 227}`)
+    // 1. Instant Single-Donation Sync (`?donation_id=271` or POST `{"donation_id": 271}`)
     const singleDonationId = await parseDonationIdFromRequest(request);
     if (singleDonationId > 0) {
       if (!isAuthorizedRequest(request, env)) {
@@ -222,44 +264,33 @@ export default {
         );
       }
 
+      // Pass `&wait=1` for manual curl/debug requests when a synchronous result is needed
+      const waitForCompletion = url.searchParams.get("wait") === "1";
+      const task = executeSingleDonationSync(env, singleDonationId);
+
+      // Keep isolate alive even if the webhook caller closes the connection early
+      ctx.waitUntil(
+        task.catch((err) =>
+          console.error(
+            `Single donation sync failed for #${singleDonationId}:`,
+            err
+          )
+        )
+      );
+
+      if (!waitForCompletion) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            queued: true,
+            donation_id: singleDonationId,
+          }),
+          { status: 202, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
       try {
-        let headers = await buildWpHeaders(env, false);
-        let synced;
-
-        try {
-          synced = await syncSingleDonation(
-            env,
-            WP_URL,
-            headers,
-            singleDonationId
-          );
-        } catch (err) {
-          if (err instanceof WpAuthError) {
-            headers = await buildWpHeaders(env, true);
-            synced = await syncSingleDonation(
-              env,
-              WP_URL,
-              headers,
-              singleDonationId
-            );
-          } else {
-            throw err;
-          }
-        }
-
-        if (synced.isCompleted && synced.fundraiserId > 0) {
-          const fundraiserId = synced.fundraiserId;
-          ctx.waitUntil(
-            syncSingleFundraiserWallet(env, WP_URL, headers, fundraiserId).catch(
-              (walletErr) =>
-                console.error(
-                  `Background wallet sync failed for fundraiser #${fundraiserId}:`,
-                  walletErr
-                )
-            )
-          );
-        }
-
+        const synced = await task;
         return new Response(
           JSON.stringify({
             success: true,
@@ -270,10 +301,6 @@ export default {
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       } catch (err) {
-        console.error(
-          `Single donation sync failed for #${singleDonationId}:`,
-          err
-        );
         return new Response(
           JSON.stringify({
             success: false,
