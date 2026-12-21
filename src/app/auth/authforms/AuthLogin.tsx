@@ -196,6 +196,11 @@ export default function AuthLogin() {
     event.preventDefault();
     setError("");
 
+    // Dismiss mobile keyboard before validation/navigation so iOS resets viewport focus
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
     if (!TURNSTILE_SITE_KEY) {
       setError("Security verification key is missing.");
       return;
@@ -220,6 +225,7 @@ export default function AuthLogin() {
       localStorage.setItem("refresh_token", response.refresh_token);
       localStorage.setItem("auth_user", JSON.stringify(response.user));
 
+      window.scrollTo(0, 0);
       router.push("/dashboard");
     } catch (err) {
       resetTurnstile();
@@ -248,11 +254,14 @@ export default function AuthLogin() {
           name="username"
           type="text"
           autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           value={username}
           onChange={(event) => setUsername(event.target.value)}
           required
           placeholder="Enter your email or username"
-          className="h-12 px-4 rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent focus-visible:ring-1 focus-visible:ring-[#01A14B] focus-visible:border-[#01A14B] shadow-none transition-colors"
+          className="h-12 px-4 text-base sm:text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent focus-visible:ring-1 focus-visible:ring-[#01A14B] focus-visible:border-[#01A14B] shadow-none transition-colors"
         />
       </div>
 
@@ -281,7 +290,7 @@ export default function AuthLogin() {
           onChange={(event) => setPassword(event.target.value)}
           required
           placeholder="••••••••••••"
-          className="h-12 px-4 rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent focus-visible:ring-1 focus-visible:ring-[#01A14B] focus-visible:border-[#01A14B] shadow-none transition-colors"
+          className="h-12 px-4 text-base sm:text-sm rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent focus-visible:ring-1 focus-visible:ring-[#01A14B] focus-visible:border-[#01A14B] shadow-none transition-colors"
         />
       </div>
 
@@ -301,8 +310,8 @@ export default function AuthLogin() {
 
       {/* Cloudflare Turnstile Widget */}
       {TURNSTILE_SITE_KEY ? (
-        <div className="w-full min-h-[65px] pt-1">
-          <div ref={turnstileContainerRef} className="w-full" />
+        <div className="w-full min-h-[65px] pt-1 overflow-hidden">
+          <div ref={turnstileContainerRef} className="w-full max-w-full" />
         </div>
       ) : (
         <div className="rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-900/10 px-4 py-3 text-xs font-medium text-amber-700 dark:text-amber-400">
