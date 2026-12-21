@@ -14,7 +14,7 @@ const ABOUT_MENU_LINKS: Array<{ label: string; href: string; icon: string }> = [
   { label: "About HiilBox", href: "/about", icon: "tabler:info-circle" },
   { label: "How it works", href: "/how-it-works", icon: "tabler:bulb" },
   { label: "Help Center", href: "/help", icon: "tabler:lifebuoy" },
-  { label: "Blogs", href: "/blogs", icon: "tabler:notes" },
+  { label: "Blogs", href: "/blog", icon: "tabler:notes" },
 ];
 
 const ThemeSwitcher = () => {

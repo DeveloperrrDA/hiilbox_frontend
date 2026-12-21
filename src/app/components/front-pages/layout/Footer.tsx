@@ -14,8 +14,8 @@ const FUNDRAISE_LINKS = [
 const COMPANY_LINKS = [
   { key: "about", title: "About HiilBox", link: "/about" },
   { key: "help", title: "Help Center", link: "/help" },
-  { key: "blogs", title: "Blogs", link: "/blogs" },
-  { key: "contact", title: "Contact Us", link: "/frontend-pages/contact" },
+  { key: "blogs", title: "Blogs", link: "/blog" },
+  { key: "contact", title: "Contact Us", link: "/contact" },
 ];
 
 const SOCIAL_LINKS = [
