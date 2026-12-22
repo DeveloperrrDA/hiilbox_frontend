@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation";
 import { register } from "@/lib/auth";
 import FullLogo from "@/app/(DashboardLayout)/layout/shared/logo/FullLogo";
 import { Icon } from "@iconify/react";
+import SocialButtons from "@/app/auth/authforms/SocialButtons";
 import SignupSidebarPart from "@/app/auth/auth1/SignupSidebarPart";
 
 const TURNSTILE_SITE_KEY = (
@@ -626,7 +627,13 @@ export default function SignupPage() {
                   </div>
                 )}
 
-                <form onSubmit={handleSubmit} className="shrink-0 space-y-4">
+                <SocialButtons
+  mode="signup"
+  userType={userType}
+  title="Or register with email"
+/>
+
+<form onSubmit={handleSubmit} className="shrink-0 space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <label

@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
+import SocialButtons from "./SocialButtons";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { login } from "@/lib/auth";
 import { useRouter } from "next/navigation";
@@ -254,7 +255,12 @@ export default function AuthLogin() {
         }
       `}</style>
 
-      <form onSubmit={handleSubmit} className="space-y-5">
+     <SocialButtons
+  mode="login"
+  title="Or sign in with email"
+/>
+
+<form onSubmit={handleSubmit} className="space-y-5">
         {/* Email / Username Group */}
         <div className="space-y-2">
           <Label

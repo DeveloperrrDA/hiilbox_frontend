@@ -1,49 +1,85 @@
+
 "use client";
-import Link from "next/link";
-import React from "react";
+
 import Image from "next/image";
 
-interface MyAppProps {
+interface SocialButtonsProps {
   title?: string;
+  mode?: "login" | "signup";
+  userType?: "donor" | "fundraiser";
 }
 
-const SocialButtons: React.FC<MyAppProps> = ({ title }) => {
-  return (
-    <>
-      <div className="flex justify-between gap-8 my-6 ">
-        <Link
-          href={"/"}
-          className="px-4 py-2.5 border border-ld flex gap-2 items-enter w-full rounded-md text-center justify-center text-ld text-primary-ld"
-        >
-          <Image
-            src={"/images/svgs/google-icon.svg"}
-            alt="google"
-            height={18}
-            width={18}
-          />{" "}
-          Google
-        </Link>
-        <Link
-          href={"/"}
-          className="px-4 py-2.5 border border-ld flex gap-2 items-enter w-full rounded-md text-center justify-center text-ld text-primary-ld"
-        >
-          <Image
-            src={"/images/svgs/facebook-icon.svg"}
-            alt="facebook"
-            height={18}
-            width={18}
-          />
-          Facebook
-        </Link>
-      </div>
-      {/* Divider */}
-      <div className="flex items-center justify-center gap-2">
-        <hr className="grow border-ld" />
-        <p className="text-base text-ld font-medium">{title}</p>
-        <hr className="grow border-ld" />
-      </div>
-    </>
-  );
-};
+export default function SocialButtons({
+  title = "Or continue with email",
+  mode = "login",
+  userType = "donor",
+}: SocialButtonsProps) {
+  const providers = [
+    {
+      id: "google",
+      name: "Google",
+      icon: "/images/svgs/google-icon.svg",
+    },
+    {
+      id: "facebook",
+      name: "Facebook",
+      icon: "/images/svgs/facebook-icon.svg",
+    },
+  ] as const;
 
-export default SocialButtons;
+  function handleSocialLogin(
+    provider: "google" | "facebook"
+  ) {
+    const params = new URLSearchParams({ mode });
+
+    if (mode === "signup") {
+      params.set("user_type", userType);
+    }
+
+    window.location.assign(
+      `/api/auth/social/${provider}?${params.toString()}`
+    );
+  }
+
+  return (
+    <div className="mb-6 space-y-4">
+      <div className="grid grid-cols-1 gap-3">
+        {providers.map((provider) => (
+          <button
+            key={provider.id}
+            type="button"
+            onClick={() => handleSocialLogin(provider.id)}
+            className="flex w-full items-center justify-center
+              gap-3 rounded-xl border border-gray-200
+              bg-white px-4 py-3 text-sm font-semibold
+              text-gray-700 transition-all duration-200
+              hover:border-[#01A14B] hover:bg-gray-50
+              active:scale-[0.98]
+              dark:border-gray-700 dark:bg-transparent
+              dark:text-white dark:hover:bg-white/5"
+          >
+            <Image
+              src={provider.icon}
+              alt=""
+              width={20}
+              height={20}
+            />
+
+            Continue with {provider.name}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
+
+        <span className="whitespace-nowrap text-xs font-medium
+          text-gray-500 dark:text-gray-400">
+          {title}
+        </span>
+
+        <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
+      </div>
+    </div>
+  );
+}
