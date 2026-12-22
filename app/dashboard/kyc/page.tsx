@@ -3,7 +3,7 @@ import BreadcrumbComp from "@/app/(DashboardLayout)/layout/shared/breadcrumb/Bre
 import AdminKycManager from "@/app/components/growfund/admin/AdminKycManager";
 
 export const metadata: Metadata = {
-  title: "KYC | GrowFund Admin",
+  title: "KYC | Hiilbox",
 };
 
 export default function KycPage() {

@@ -3,7 +3,7 @@ import BreadcrumbComp from "@/app/(DashboardLayout)/layout/shared/breadcrumb/Bre
 import AdminStaleRecordsManager from "@/app/components/growfund/admin/AdminStaleRecordsManager";
 
 export const metadata: Metadata = {
-  title: "D1 Stale Records | GrowFund Admin",
+  title: "D1 Stale Records | Hiilbox",
 };
 
 export default function StaleRecordsPage() {
