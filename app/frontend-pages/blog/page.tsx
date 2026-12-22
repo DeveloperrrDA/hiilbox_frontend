@@ -2,7 +2,7 @@
 import React from "react";
 import type { Metadata } from "next";
 import FrontEndBreadcrumb from "@/app/(DashboardLayout)/layout/shared/breadcrumb/FrontBreadcrumb";
-import PurchaseTemp from "@/app/components/front-pages/homepage/PurchaseTemp";
+import CenteredCTA from "@/app/components/front-pages/CenteredCTA";
 import BlogPost from "@/app/components/front-pages/blog/BlogPost";
 
 export const metadata: Metadata = {
@@ -16,7 +16,7 @@ export default function BlogPage() {
       <div className="bg-lightgray dark:bg-darkgray">
         <BlogPost />
       </div>
-      <PurchaseTemp />
+      <CenteredCTA />
     </>
   );
 }
