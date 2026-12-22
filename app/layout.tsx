@@ -4,6 +4,7 @@ import "@/app/css/globals.css";
 import Providers from "./providers";
 import IosZoomFix from "@/components/IosZoomFix";
 import type { Viewport } from "next";
+import TawkToWidget from "@/components/TawkToWidget";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://hiilbox.com"),
@@ -51,6 +52,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col font-sans" suppressHydrationWarning>
         <IosZoomFix />
         <Providers>{children}</Providers>
+        <TawkToWidget />
       </body>
     </html>
   );

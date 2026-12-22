@@ -28,6 +28,13 @@
 		"NEXT_PUBLIC_SITE_URL": "https://hiilboxfrontend.mohamoud-ali15.workers.dev",
 		"NEXT_PUBLIC_WORDPRESS_API_URL": "https://cms.hiilbox.com/wp-json/growfund-currency-manager/v1",
 		"NEXT_PUBLIC_WORDPRESS_URL": "https://cms.hiilbox.com",
+		"SMTP_HOST": "node306.namehero.net",
+		"SMTP_PORT": "465",
+		"SMTP_SECURE": "true",
+		"SMTP_USER": "no-reply@hiilbox.com",
+		"SMTP_FROM": "no-reply@hiilbox.com",
+		"SMTP_FROM_NAME": "Hiilbox",
+		"CONTACT_TO_EMAILS": "support@hiilbox.com,info@hiilbox.com"
 		
 	},
 	"observability": {
