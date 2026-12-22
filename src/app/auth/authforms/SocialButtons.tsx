@@ -41,6 +41,13 @@ export default function SocialButtons({
     );
   }
 
+   // Temporarily disable social authentication
+  const socialLoginEnabled = false;
+
+  if (!socialLoginEnabled) {
+    return null;
+  }
+
   return (
     <div className="mb-6 space-y-4">
       <div className="grid grid-cols-1 gap-3">
