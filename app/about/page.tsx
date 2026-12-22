@@ -1,298 +1,611 @@
+import React from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { Icon } from "@iconify/react";
 import ThemeShell from "@/components/theme/ThemeShell";
 import MakeADifferenceCTA from "@/app/components/front-pages/MakeADifferenceCTA";
-export const metadata = {
+
+export const metadata: Metadata = {
   title: "About Us | HiilBox",
-  description: "Learn about HiilBox's mission to make fundraising accessible, trusted, and global.",
+  description:
+    "Learn about HiilBox's mission to make fundraising accessible, trusted, and global.",
 };
+
+interface TrustPillar {
+  id: string;
+  icon: string;
+  title: string;
+  description: string;
+  illustration: React.ReactNode;
+}
+
+interface PaymentHighlight {
+  id: string;
+  icon: string;
+  title: string;
+  description: string;
+}
+
+interface CauseCategory {
+  slug: string;
+  icon: string;
+  title: string;
+  description: string;
+  image: string;
+}
+
+const HERO_IMAGE_URL =
+  "https://cms.hiilbox.com/about/Fundraising_Campaigns_in_Action_Hiilbox.webp";
+const PAYMENT_FLOW_IMAGE_URL =
+  "https://cms.hiilbox.com/about/secure_donation_payment_flow.png";
+
+// Hoisted decorative hero dot patterns (vercel-react-best-practices: rendering-hoist-jsx)
+const HERO_DOTS_TOP = (
+  <div
+    aria-hidden="true"
+    className="pointer-events-none absolute right-[14%] top-10 z-0 hidden h-28 w-28 text-[#8BD3A8]/55 dark:text-[#8BD3A8]/20 md:block"
+  >
+    <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
+      <defs>
+        <pattern
+          id="hiilbox-about-dots-1"
+          x="0"
+          y="0"
+          width="20"
+          height="20"
+          patternUnits="userSpaceOnUse"
+        >
+          <circle cx="2.5" cy="2.5" r="2.2" />
+        </pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#hiilbox-about-dots-1)" />
+    </svg>
+  </div>
+);
+
+const HERO_DOTS_BOTTOM = (
+  <div
+    aria-hidden="true"
+    className="pointer-events-none absolute bottom-10 left-[44%] z-0 hidden h-24 w-24 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/15 lg:block"
+  >
+    <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
+      <defs>
+        <pattern
+          id="hiilbox-about-dots-2"
+          x="0"
+          y="0"
+          width="20"
+          height="20"
+          patternUnits="userSpaceOnUse"
+        >
+          <circle cx="2.5" cy="2.5" r="2.2" />
+        </pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#hiilbox-about-dots-2)" />
+    </svg>
+  </div>
+);
+
+// Hoisted mini-illustrations for the 6 "Why people choose HiilBox" split cards
+const TRUST_PILLARS: readonly TrustPillar[] = [
+  {
+    id: "global-reach",
+    icon: "solar:global-bold",
+    title: "Global Reach",
+    description:
+      "Supporters from around the world can discover and contribute to campaigns that matter to them.",
+    illustration: (
+      <div className="relative flex h-full w-full items-center justify-center">
+        {/* Outer rotating orbit wrapper (keeps center globe upright) */}
+        <div className="absolute h-20 w-20 sm:h-24 sm:w-24 rounded-full border border-dashed border-[#01A14B]/45 motion-safe:animate-[spin_26s_linear_infinite]" />
+        <div className="relative z-10 flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full bg-[#E6F4EB] dark:bg-[#01A14B]/20 border border-[#01A14B]/20">
+          <Icon
+            icon="solar:global-bold"
+            className="text-3xl sm:text-4xl text-[#01A14B] dark:text-[#6EE7B7]"
+          />
+        </div>
+        <span className="absolute right-1.5 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white dark:border-[#121F18] bg-[#01A14B] text-[10px] text-white shadow-sm">
+          <Icon icon="solar:user-bold" />
+        </span>
+        <span className="absolute bottom-2 left-2 z-20 flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-full border-2 border-white dark:border-[#121F18] bg-[#018B41] text-[11px] text-white shadow-sm">
+          <Icon icon="solar:user-bold" />
+        </span>
+        <span className="absolute left-0.5 top-1/2 -translate-y-1/2 z-20 flex h-4 w-4 items-center justify-center rounded-full bg-[#34D399] text-[8px] text-[#052E16] shadow-xs">
+          <Icon icon="solar:user-bold" />
+        </span>
+      </div>
+    ),
+  },
+  {
+    id: "trusted-platform",
+    icon: "solar:shield-check-bold",
+    title: "Trusted Platform",
+    description:
+      "We build trust through verification, transparency, accountability, and responsible fund management.",
+    illustration: (
+      <div className="relative flex h-full w-full items-center justify-center">
+        <div className="relative z-10 flex h-20 w-16 sm:h-[88px] sm:w-[72px] rotate-6 flex-col justify-center rounded-xl border border-[#BFE4CC] bg-[#EAF6EE] p-2.5 shadow-xs dark:border-white/15 dark:bg-white/[0.07]">
+          <div className="mb-2 h-1.5 w-6 rounded-full bg-[#01A14B] dark:bg-[#6EE7B7]" />
+          <div className="mb-1.5 h-1.5 w-full rounded-full bg-[#01A14B]/30 dark:bg-white/30" />
+          <div className="mb-1.5 h-1.5 w-3/4 rounded-full bg-[#01A14B]/25 dark:bg-white/25" />
+          <div className="h-1.5 w-5/6 rounded-full bg-[#01A14B]/25 dark:bg-white/25" />
+        </div>
+        <div className="absolute right-0.5 bottom-1.5 z-20 flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border-[3px] border-white bg-[#01A14B] text-white shadow-md dark:border-[#121F18]">
+          <Icon icon="solar:check-read-bold" className="text-lg sm:text-xl" />
+        </div>
+      </div>
+    ),
+  },
+  {
+    id: "secure-donations",
+    icon: "solar:lock-password-bold",
+    title: "Secure Donations",
+    description:
+      "Modern encryption standards and licensed payment gateways help protect every contribution.",
+    illustration: (
+      <div className="relative flex h-full w-full items-center justify-center">
+        <div className="relative z-10 flex h-20 w-[4.5rem] sm:h-[88px] sm:w-20 items-center justify-center rounded-b-xl rounded-t-full border border-[#BFE4CC] bg-[#EAF6EE] shadow-xs dark:border-white/15 dark:bg-white/[0.06]">
+          <div className="absolute inset-1.5 rounded-b-lg rounded-t-full border border-white/40 bg-[#01A14B] dark:border-white/15 dark:bg-[#01A14B]/65" />
+          <Icon
+            icon="solar:check-circle-bold"
+            className="relative z-10 text-2xl sm:text-3xl text-white"
+          />
+        </div>
+        <Icon
+          icon="solar:stars-bold"
+          className="absolute right-1 top-2 text-base sm:text-lg text-[#01A14B] dark:text-[#6EE7B7]"
+        />
+        <Icon
+          icon="solar:stars-bold"
+          className="absolute bottom-2.5 left-1 text-sm sm:text-base text-[#01A14B] dark:text-[#6EE7B7]"
+        />
+      </div>
+    ),
+  },
+  {
+    id: "easy-to-use",
+    icon: "solar:cursor-square-bold",
+    title: "Easy to Use",
+    description:
+      "Designed to make starting a fundraiser, sharing your story, and donating intuitive on any device.",
+    illustration: (
+      <div className="relative flex h-full w-full items-center justify-center">
+        <div className="relative z-10 flex h-16 w-[88px] sm:h-[72px] sm:w-24 flex-col justify-between rounded-xl border border-[#BFE4CC] bg-[#EAF6EE] p-2.5 shadow-xs dark:border-white/15 dark:bg-white/[0.07]">
+          <div className="flex gap-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#01A14B] dark:bg-[#6EE7B7]" />
+            <span className="h-1.5 w-1.5 rounded-full bg-[#01A14B]/60 dark:bg-[#6EE7B7]/60" />
+            <span className="h-1.5 w-1.5 rounded-full bg-[#01A14B]/35 dark:bg-[#6EE7B7]/35" />
+          </div>
+          <div className="space-y-1.5">
+            <div className="h-1.5 w-full rounded-full bg-[#01A14B]/30 dark:bg-white/40" />
+            <div className="h-1.5 w-2/3 rounded-full bg-[#01A14B]/20 dark:bg-white/25" />
+          </div>
+        </div>
+        <div className="absolute bottom-2 right-3 z-20 flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border-[3px] border-white bg-[#01A14B] text-white shadow-md dark:border-[#121F18]">
+          <Icon icon="solar:add-circle-bold" className="text-base sm:text-lg" />
+        </div>
+        <div className="absolute bottom-0 right-0 z-30 -rotate-12 text-[#0F1F17] dark:text-[#6EE7B7]">
+          <Icon
+            icon="solar:cursor-bold"
+            className="text-2xl sm:text-3xl drop-shadow-xs"
+          />
+        </div>
+      </div>
+    ),
+  },
+  {
+    id: "real-time-tracking",
+    icon: "solar:chart-square-bold",
+    title: "Real-Time Tracking",
+    description:
+      "Organizers and donors can follow campaign momentum, recent gifts, and progress in real time.",
+    illustration: (
+      <div className="relative flex h-full w-full items-center justify-center">
+        <div className="relative z-10 flex h-20 w-[88px] sm:h-[88px] sm:w-24 items-end justify-center gap-1.5 overflow-hidden rounded-2xl border border-[#BFE4CC] bg-[#EAF6EE] p-2.5 dark:border-white/15 dark:bg-white/[0.06]">
+          <span className="h-6 w-3 sm:w-3.5 rounded-t bg-[#01A14B]/40" />
+          <span className="h-10 w-3 sm:w-3.5 rounded-t bg-[#01A14B]/65" />
+          <span className="h-14 w-3 sm:w-3.5 rounded-t bg-[#01A14B]" />
+        </div>
+        <div className="absolute right-0 bottom-1.5 z-20 flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border-[3px] border-white bg-[#01A14B] text-white shadow-md dark:border-[#121F18]">
+          <Icon icon="solar:history-bold" className="text-base sm:text-lg" />
+        </div>
+      </div>
+    ),
+  },
+  {
+    id: "dedicated-support",
+    icon: "solar:chat-round-dots-bold",
+    title: "Dedicated Support",
+    description:
+      "Our support team is ready to assist organizers, beneficiaries, and donors throughout their journey.",
+    illustration: (
+      <div className="relative flex h-full w-full items-center justify-center">
+        <div className="relative z-10 flex h-16 w-16 sm:h-[72px] sm:w-[72px] items-center justify-center rounded-2xl rounded-br-md border border-[#01A14B]/30 bg-[#01A14B] text-white shadow-md dark:bg-[#01A14B]/60">
+          <Icon icon="solar:menu-dots-bold" className="text-3xl opacity-90" />
+          <div className="absolute -right-2.5 -top-2.5 flex h-9 w-9 items-center justify-center rounded-xl rounded-bl-sm border border-[#CBE8D6] bg-white text-[#01A14B] shadow-md dark:border-white/20 dark:bg-[#1A2E23] dark:text-[#6EE7B7]">
+            <Icon icon="solar:chat-round-dots-bold" className="text-lg" />
+          </div>
+        </div>
+      </div>
+    ),
+  },
+];
+
+const PAYMENT_HIGHLIGHTS: readonly PaymentHighlight[] = [
+  {
+    id: "secure-payments",
+    icon: "solar:shield-check-bold",
+    title: "Secure Payments",
+    description: "Donations processed safely with licensed payment partners.",
+  },
+  {
+    id: "multiple-options",
+    icon: "solar:card-transfer-bold",
+    title: "Multiple Options",
+    description: "Local mobile money and international cards supported.",
+  },
+  {
+    id: "fund-management",
+    icon: "solar:wad-of-money-bold",
+    title: "Fund Management",
+    description: "Transparent gross, fee, and net tracking for every campaign.",
+  },
+  {
+    id: "easy-withdrawals",
+    icon: "solar:banknote-bold",
+    title: "Easy Withdrawals",
+    description: "Receive payouts directly to your verified bank or wallet.",
+  },
+];
+
+const CAUSE_CATEGORIES: readonly CauseCategory[] = [
+  {
+    slug: "health",
+    icon: "solar:heart-pulse-bold",
+    title: "Medical &\nHealthcare",
+    description: "Support medical treatment and surgeries for families.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/medical-healthcare_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "education",
+    icon: "solar:diploma-bold",
+    title: "Education &\nScholarships",
+    description:
+      "Help students access quality education for a brighter future.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/education-scholarships_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "emergency",
+    icon: "solar:danger-triangle-bold",
+    title: "Emergency\nRelief",
+    description:
+      "Provide urgent support during droughts, floods, and crises.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/emergency-relief_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "humanitarian",
+    icon: "solar:hand-stars-bold",
+    title: "Humanitarian\nAssistance",
+    description:
+      "Deliver food, water, and essential aid to vulnerable communities.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/humanitarian_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "community",
+    icon: "solar:buildings-bold",
+    title: "Community\nProjects",
+    description:
+      "Fund local development projects that create lasting change.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/community-projects_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "non-profit",
+    icon: "solar:hand-heart-bold",
+    title: "Non-profit\nInitiatives",
+    description:
+      "Support verified NGOs and community organizations driving impact.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/non-profit_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "masjid",
+    icon: "solar:moon-stars-bold",
+    title: "Religious\nCauses",
+    description:
+      "Support mosque construction, Quran schools, and charitable giving.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/religious_causes_who-we-serve-Hiilbox.webp",
+  },
+  {
+    slug: "environment",
+    icon: "solar:leaf-bold",
+    title: "Environmental",
+    description:
+      "Contribute to environmental protection and sustainable rural initiatives.",
+    image:
+      "https://cms.hiilbox.com/about/who-we-serve/environmental_causes_who-we-serve-Hiilbox.webp",
+  },
+];
+
+const SUPPORTER_BADGES: readonly { initials: string; bg: string; fg: string }[] =
+  [
+    { initials: "AH", bg: "bg-[#E6F4EB]", fg: "text-[#018B41]" },
+    { initials: "MK", bg: "bg-[#D1FADF]", fg: "text-[#006B30]" },
+    { initials: "SF", bg: "bg-[#8BD3A8]", fg: "text-[#0F1F17]" },
+  ];
 
 export default function AboutPage() {
   return (
     <ThemeShell>
-      <main className="w-full bg-[#FAFAFA] text-[#0F1F17] dark:bg-dark dark:text-white">
-        
-        {/* =========================================
-            HERO SECTION
-        ========================================= */}
-        <section className="relative w-full overflow-hidden bg-white py-16 dark:bg-darkgray md:py-24">
-          <div className="absolute right-0 top-0 z-0 h-full w-[85%] rounded-l-[4rem] bg-[#E6F4EB] dark:bg-[#003D1B]/30 md:w-[54%] md:rounded-l-[8rem]"></div>
-          
-          <div className="absolute right-[15%] top-10 z-0 hidden h-32 w-32 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-            <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-              <pattern id="dots-hero-1" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-              <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-1)"></rect>
-            </svg>
-          </div>
-          <div className="absolute bottom-10 left-[45%] z-0 hidden h-24 w-24 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-            <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-              <pattern id="dots-hero-2" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-              <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-2)"></rect>
-            </svg>
-          </div>
+      <main className="min-h-screen w-full max-w-full overflow-x-clip bg-white text-[#0F1F17] dark:bg-dark dark:text-white transition-colors duration-200">
+        {/* =====================================================
+            1. HERO SECTION — WHITE BG (LIGHT) / DARKGRAY (DARK)
+        ===================================================== */}
+        <section
+          aria-labelledby="about-hero-heading"
+          className="relative w-full overflow-hidden bg-white py-12 sm:py-16 md:py-20 lg:py-24 dark:bg-darkgray"
+        >
+          {/* Soft curved mint backdrop shape */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-0 z-0 h-full w-[88%] rounded-l-[3.5rem] bg-[#E6F4EB]/80 sm:w-[75%] sm:rounded-l-[5rem] lg:w-[54%] lg:rounded-l-[8rem] dark:bg-[#003D1B]/30"
+          />
+          {HERO_DOTS_TOP}
+          {HERO_DOTS_BOTTOM}
 
-          <div className="container-1218 relative z-10 flex flex-col items-center gap-12 px-6 lg:flex-row md:gap-20">
-            <div className="flex w-full flex-col items-start lg:w-[45%]">
-              <div className="mb-6 inline-flex items-center rounded-full border border-[#8BD3A8]/30 bg-[#E6F4EB] px-4 py-2 text-xs font-bold uppercase tracking-widest text-[#01A14B] shadow-sm dark:bg-[#01A14B]/10">
-                <span>CROWDFUNDING PLATFORM</span>
-              </div>
-              
-              <h1 className="mb-6 text-4xl font-black leading-[1.05] tracking-tight text-[#0F1F17] dark:text-white md:text-5xl lg:text-[2.5rem]">
-                Making Fundraising <br className="hidden lg:block"/> <span className="text-[#01A14B]">Accessible</span>, Trusted, <br className="hidden lg:block"/> and Global
-              </h1>
-              
-              <p className="mb-10 text-lg leading-relaxed text-[#687280] dark:text-gray-300">
-                Our mission is to help people turn challenges into opportunities by providing a trusted crowdfunding platform where anyone can raise funds, receive donations securely, and inspire support from around the world.
-              </p>
-              
-              <div className="flex w-full flex-col gap-4 sm:flex-col sm:w-auto">
-                <Link href="/signup?type=fundraiser" className="group inline-flex items-center justify-center space-x-2 rounded-full bg-[#01A14B] px-8 py-4 text-lg font-bold text-white shadow-lg shadow-[#01A14B]/30 transition hover:bg-[#006B30] dark:shadow-none">
-                  <span>Start Your Campaign</span>
-                  <Icon icon="solar:arrow-right-bold" className="transform transition-transform group-hover:translate-x-1" />
-                </Link>
-                <Link href="/campaigns" className="group inline-flex items-center justify-center space-x-2 rounded-full border-2 border-[#01A14B] bg-white px-8 py-4 text-lg font-bold text-[#01A14B] transition hover:bg-[#E6F4EB] dark:bg-transparent dark:hover:bg-[#01A14B]/10">
-                  <span>Explore Success Stories</span>
-                  <Icon icon="solar:arrow-right-bold" className="transform transition-transform group-hover:translate-x-1" />
-                </Link>
-              </div>
-            </div>
-            
-            <div className="relative z-10 mt-8 flex w-full justify-center lg:mt-0 lg:w-[65%] lg:justify-end">
-              <img src="https://cms.hiilbox.com/about/Fundraising_Campaigns_in_Action_Hiilbox.webp" alt="Fundraising Campaigns in Action" className="h-auto w-full max-w-[700px] object-contain drop-shadow-2xl transition-transform duration-500 hover:-translate-y-2" />
-            </div>
-          </div>
-        </section>
+          <div className="relative z-10 mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8">
+            <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
+              {/* Left Copy Column */}
+              <div className="flex min-w-0 flex-col items-start lg:col-span-5">
+                <div className="mb-4 sm:mb-5 inline-flex items-center rounded-full border border-[#8BD3A8]/40 bg-[#E6F4EB] px-4 py-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-[0.14em] text-[#018B41] shadow-xs dark:border-[#01A14B]/30 dark:bg-[#01A14B]/15 dark:text-[#6EE7B7]">
+                  <span>Crowdfunding Platform</span>
+                </div>
 
-        {/* =========================================
-            WHY CHOOSE US (DARK BACKGROUND + GLASS CARDS)
-        ========================================= */}
-        <section className="relative w-full overflow-hidden dark:bg-darkgray py-24 px-6 text-dark dark:text-white">
-          {/* Ambient Glowing Blobs */}
-          <div className="absolute left-0 top-0 h-[500px] w-[500px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#01A14B] opacity-20 blur-[120px] pointer-events-none"></div>
-          <div className="absolute bottom-0 right-0 h-[500px] w-[500px] translate-x-1/2 translate-y-1/2 rounded-full bg-[#8BD3A8] opacity-10 blur-[120px] pointer-events-none"></div>
-          
-          <div className="container-1218 relative z-10">
-            <div className="relative mb-16 flex flex-col items-center text-center">
-              <div className="mb-6 rounded-full bg-[#01A14B]/20 px-5 py-2 text-[11px] font-black uppercase tracking-[0.2em] text-primary dark:text-lightprimary border border-[#01A14B]/30">
-                Why Choose Us
-              </div>
-              
-              <h2 className="relative mb-4 inline-block mx-auto max-w-4xl text-3xl font-black leading-tight text-dark dark:text-white md:text-[2.75rem]">
-                Built on trust, transparency, and <span className="text-primary">accountability</span>
-              </h2>
-              
-              <p className="mx-auto mb-6 max-w-3xl text-lg text-dark dark:text-white/70">
-                We are committed to creating a safe, transparent, and reliable crowdfunding platform that empowers communities and connects them with global support.
-              </p>
-              <div className="mx-auto h-1.5 w-10 rounded-full bg-primary"></div>
-            </div>
+                <h1
+                  id="about-hero-heading"
+                  className="text-[32px] sm:text-[42px] md:text-[48px] lg:text-[44px] xl:text-[50px] font-black leading-[1.08] tracking-tight text-[#0F1F17] dark:text-white"
+                >
+                  Making Fundraising{" "}
+                  <span className="text-[#01A14B]">Accessible</span>, Trusted,
+                  and Global
+                </h1>
 
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-              
-              {/* Feature 1: Global Reach */}
-              <div className="relative flex h-[250px] items-center justify-between gap-4 overflow-hidden rounded-[1.5rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                <div className="z-10 w-[55%]">
-                  <div className="mb-2 flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/20 border border-[#01A14B]/30">
-                      <Icon icon="solar:global-bold" className="text-xl text-primary" />
-                    </div>
-                    <h3 className="text-lg font-bold text-dark dark:text-white">Global Reach</h3>
-                  </div>
-                  <p className="text-base leading-relaxed text-dark dark:text-white/70">Supporters from around the world can discover and contribute to campaigns that matter to them.</p>
-                </div>
-                <div className="absolute right-0 top-1/2 flex h-40 w-40 -translate-y-1/2 shrink-0 items-center justify-center">
-                  <div className="flex h-24 w-24 animate-[spin_20s_linear_infinite] items-center justify-center rounded-full border border-dashed border-primary/50">
-                    <div className="flex h-16 w-16 items-center justify-center rounded-full bg-lightprimary backdrop-blur-sm">
-                      <Icon icon="solar:global-bold" className="text-4xl text-primary dark:opacity-50" />
-                    </div>
-                  </div>
-                  <div className="absolute right-6 top-6 flex h-6 w-6 items-center justify-center rounded-full border border-white/20 bg-primary/50 dark:lightprimary text-[10px] text-white shadow-md backdrop-blur-md"><Icon icon="solar:user-bold" /></div>
-                  <div className="absolute bottom-6 left-6 flex h-7 w-7 items-center justify-center rounded-full border border-primary/50 bg-primary/70 text-[12px] text-white shadow-md"><Icon icon="solar:user-bold" /></div>
-                  <div className="absolute left-2 top-1/2 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[8px] text-white shadow-sm"><Icon icon="solar:user-bold" /></div>
-                </div>
-              </div>
-              
-              {/* Feature 2: Trusted Platform */}
-              <div className="relative flex h-[250px] items-center justify-between gap-4 overflow-hidden rounded-[1.5rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                <div className="z-10 w-[55%]">
-                  <div className="mb-2 flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightprimary border border-[#01A14B]/30">
-                      <Icon icon="solar:shield-check-bold" className="text-xl text-primary" />
-                    </div>
-                    <h3 className="text-lg font-bold text-dark dark:text-white">Trusted Platform</h3>
-                  </div>
-                  <p className="text-base leading-relaxed text-dark dark:text-white/70">We are committed to building trust through transparency, accountability, and responsible fund management.</p>
-                </div>
-                <div className="absolute right-2 top-1/2 flex h-32 w-32 -translate-y-1/2 shrink-0 items-center justify-center">
-                  <div className="relative z-10 flex h-24 w-20 rotate-6 transform flex-col rounded-lg border border-white/10 bg-primary/70 dark:bg-white/5 p-2.5 shadow-sm backdrop-blur-md">
-                    <div className="mb-2 h-1.5 w-6 rounded bg-white dark:bg-white/50"></div>
-                    <div className="mb-1.5 h-1.5 w-full rounded bg-white dark:bg-white/30"></div>
-                    <div className="mb-1.5 h-1.5 w-3/4 rounded bg-white dark:bg-white/30"></div>
-                    <div className="h-1.5 w-full rounded bg-white dark:bg-white/30"></div>
-                  </div>
-                  <div className="absolute -right-2 bottom-2 z-20 flex h-12 w-12 items-center justify-center rounded-full border-[3px] border-white/20 bg-[#01A14B] text-white shadow-lg backdrop-blur-md">
-                    <Icon icon="solar:check-read-bold" className="text-xl" />
-                  </div>
-                </div>
-              </div>
-              
-              {/* Feature 3: Secure Donations */}
-              <div className="relative flex h-[250px] items-center justify-between gap-4 overflow-hidden rounded-[1.5rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                <div className="z-10 w-[55%]">
-                  <div className="mb-2 flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightprimary border border-primary/30">
-                      <Icon icon="solar:lock-password-bold" className="text-xl text-primary" />
-                    </div>
-                    <h3 className="text-lg font-bold text-dark dark:text-white">Secure Donations</h3>
-                  </div>
-                  <p className="text-base leading-relaxed text-dark dark:text-white/70">We utilize modern security standards and trusted payment technologies to help protect your transactions.</p>
-                </div>
-                <div className="absolute right-4 top-1/2 flex h-32 w-32 -translate-y-1/2 shrink-0 items-center justify-center">
-                  <div className="relative z-10 flex h-24 w-[5.5rem] items-center justify-center rounded-b-xl rounded-t-full border border-white/10 bg-white/5 backdrop-blur-md shadow-lg">
-                    <div className="absolute inset-1.5 rounded-b-lg rounded-t-full border border-white/20 bg-primary dark:bg-primary/40"></div>
-                    <Icon icon="solar:check-circle-bold" className="text-3xl text-white z-10" />
-                  </div>
-                  <Icon icon="solar:stars-bold" className="absolute right-2 top-4 text-lg text-primary" />
-                  <Icon icon="solar:stars-bold" className="absolute bottom-4 left-2 text-base text-primary" />
-                </div>
-              </div>
-
-              {/* Feature 4: Easy to Use */}
-              <div className="relative flex h-[250px] items-center justify-between gap-4 overflow-hidden rounded-[1.5rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                <div className="z-10 w-[55%]">
-                  <div className="mb-2 flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightprimary border border-primary/30">
-                      <Icon icon="solar:cursor-square-bold" className="text-xl text-primary" />
-                    </div>
-                    <h3 className="text-lg font-bold text-dark dark:text-white">Easy to Use</h3>
-                  </div>
-                  <p className="text-base leading-relaxed text-dark dark:text-white/70">Our platform is designed to make fundraising and donating simple, intuitive, and accessible for everyone.</p>
-                </div>
-                <div className="absolute right-2 top-1/2 flex h-32 w-36 -translate-y-1/2 shrink-0 items-center justify-center">
-                  <div className="relative z-10 flex h-20 w-28 flex-col justify-between rounded-xl border border-white/10 bg-primary/50 dark:bg-white/5 p-2 shadow-sm backdrop-blur-md">
-                    <div className="flex gap-1">
-                      <div className="h-1.5 w-1.5 rounded-full bg-primary dark:bg-[#8BD3A8]/70"></div>
-                      <div className="h-1.5 w-1.5 rounded-full bg-primary dark:bg-[#8BD3A8]/70"></div>
-                      <div className="h-1.5 w-1.5 rounded-full bg-primary dark:bg-[#8BD3A8]/70"></div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <div className="h-2 w-full rounded-full bg-white dark:bg-white/50"></div>
-                      <div className="h-2 w-3/4 rounded-full bg-white dark:bg-white/30"></div>
-                    </div>
-                  </div>
-                  <div className="absolute bottom-4 right-6 z-20 flex h-12 w-12 items-center justify-center rounded-full border-[3px] border-white/20 bg-[#01A14B] text-white shadow-lg backdrop-blur-md">
-                    <Icon icon="solar:add-circle-bold" className="text-xl" />
-                  </div>
-                  <div className="absolute -bottom-1 -right-1 z-30 -rotate-12 transform text-primary dark:text-lightprimary">
-                    <Icon icon="solar:cursor-bold" className="text-4xl drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Feature 5: Real-Time Tracking */}
-              <div className="relative flex h-[250px] items-center justify-between gap-4 overflow-hidden rounded-[1.5rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                <div className="z-10 w-[55%]">
-                  <div className="mb-2 flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightprimary border border-primary/30">
-                      <Icon icon="solar:chart-square-bold" className="text-xl text-primary" />
-                    </div>
-                    <h3 className="text-lg font-bold text-dark dark:text-white">Real-Time Tracking</h3>
-                  </div>
-                  <p className="text-base leading-relaxed text-dark dark:text-white/70">Fundraisers and donors can monitor campaign progress and fundraising performance in real time.</p>
-                </div>
-                <div className="absolute right-4 top-1/2 flex h-32 w-32 -translate-y-1/2 shrink-0 items-center justify-center">
-                  <div className="relative z-10 flex h-24 w-28 items-end gap-1.5 overflow-hidden rounded-2xl border border-white/10 bg-lightprimary dark:bg-white/5 p-3 backdrop-blur-md">
-                    <div className="h-8 w-4 rounded-t bg-primary/50 shadow-sm opacity-60"></div>
-                    <div className="h-12 w-4 rounded-t bg-primary/70 shadow-sm opacity-80"></div>
-                    <div className="h-16 w-4 rounded-t bg-primary shadow-sm"></div>
-                  </div>
-                  <div className="absolute -right-1 bottom-2 z-20 flex h-10 w-10 items-center justify-center rounded-full border-[3px] border-white/20 bg-[#01A14B] text-white shadow-lg backdrop-blur-md">
-                    <Icon icon="solar:history-bold" className="text-xl" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Feature 6: Dedicated Support */}
-              <div className="relative flex h-[250px] items-center justify-between gap-4 overflow-hidden rounded-[1.5rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                <div className="z-10 w-[55%]">
-                  <div className="mb-2 flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightprimary border border-primary/30">
-                      <Icon icon="solar:chat-round-dots-bold" className="text-xl text-primary" />
-                    </div>
-                    <h3 className="text-lg font-bold text-dark dark:text-white">Dedicated Support</h3>
-                  </div>
-                  <p className="text-base leading-relaxed text-dark dark:text-white/70">Our customer support team is available to assist fundraisers and donors throughout their journey.</p>
-                </div>
-                <div className="absolute right-4 top-1/2 flex h-32 w-32 -translate-y-1/2 shrink-0 items-center justify-center">
-                  <div className="relative z-10 flex h-20 w-20 items-center justify-center rounded-[1.5rem] rounded-br-lg border border-primary/50  bg-primary dark:bg-primary/40 text-white shadow-lg backdrop-blur-md">
-                    <Icon icon="solar:menu-dots-bold" className="text-4xl opacity-80" />
-                    <div className="absolute -right-3 -top-3 flex h-10 w-10 items-center justify-center rounded-xl rounded-bl-sm border border-white/20 bg-white dark:bg-white/10 text-primary dark:text-white shadow-md backdrop-blur-lg">
-                      <Icon icon="solar:chat-round-dots-bold" className="text-xl" />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-          </div>
-        </section>
-
-        {/* =========================================
-            PAYMENT & PAYOUTS
-        ========================================= */}
-        <section className="relative w-full overflow-hidden border-y border-gray-100 bg-white py-24 px-6 dark:border-gray-800 dark:bg-dark">
-          <div className="absolute left-0 top-0 h-[500px] w-[500px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#E6F4EB] opacity-40 blur-[100px] pointer-events-none dark:bg-[#01A14B]/10"></div>
-          
-          <div className="container-1218 relative z-10">
-            <div className="mb-20 flex flex-col items-center gap-16 lg:flex-row">
-              <div className="flex w-full flex-col items-start lg:w-[40%]">
-                <div className="mb-6 inline-flex items-center gap-2 rounded-full bg-[#E6F4EB] px-5 py-2 text-xs font-bold uppercase tracking-[0.1em] text-[#01A14B] dark:bg-[#01A14B]/10">
-                  <Icon icon="solar:wallet-bold" /> PAYMENT & PAYOUTS
-                </div>
-                
-                <h2 className="mb-6 text-4xl font-black leading-[1.1] tracking-tight text-[#0F1F17] dark:text-white md:text-5xl lg:text-[2rem]">
-                  Multiple Payment Options, <br/><span className="text-[#01A14B]">Directly to You</span>
-                </h2>
-                
-                <p className="mb-8 max-w-md text-lg leading-relaxed text-[#687280] dark:text-gray-300">
-                  HiilBox securely receives and manages all donations through multiple local and international payment methods, and transfers the collected funds directly to your bank account when you request a withdrawal.
+                <p className="mt-4 sm:mt-5 max-w-[58ch] text-[15.5px] sm:text-[17px] leading-[1.68] text-[#5B6770] dark:text-gray-300">
+                  Our mission is to help people turn challenges into
+                  opportunities by providing a trusted crowdfunding platform
+                  where anyone can raise funds, receive donations securely, and
+                  inspire support from around the world.
                 </p>
-                
-                <Link href="/create-campaign" className="group mb-8 inline-flex items-center justify-center rounded-full bg-[#01A14B] px-8 py-4 text-lg font-bold text-white shadow-[0_8px_20px_-8px_rgba(1,161,75,0.4)] transition hover:bg-[#006B30] dark:shadow-none">
-                  <span>Start a Campaign</span>
-                  <Icon icon="solar:arrow-right-bold" className="ml-2 transform transition-transform group-hover:translate-x-1" />
-                </Link>
-                
-                {/* Social Proof */}
-                <div className="flex items-center gap-3">
-                  <div className="flex -space-x-3">
-                    <img src="https://placehold.co/40x40/E6F4EB/01A14B?text=U1" className="h-10 w-10 rounded-full border-2 border-white object-cover shadow-sm dark:border-dark" alt="User" />
-                    <img src="https://placehold.co/40x40/D1FADF/006B30?text=U2" className="h-10 w-10 rounded-full border-2 border-white object-cover shadow-sm dark:border-dark" alt="User" />
-                    <img src="https://placehold.co/40x40/8BD3A8/0F1F17?text=U3" className="h-10 w-10 rounded-full border-2 border-white object-cover shadow-sm dark:border-dark" alt="User" />
-                  </div>
-                  <p className="text-sm font-bold text-[#0F1F17] dark:text-white"><span className="text-[#01A14B]">15,000+</span> fundraisers trust us</p>
+
+                {/* Responsive Action Buttons: full-width stacked on phones, side-by-side from sm+ */}
+                <div className="mt-7 sm:mt-8 flex w-full flex-col gap-3.5 sm:w-auto sm:flex-row sm:flex-wrap">
+                  <Link
+                    href="/signup?type=fundraiser"
+                    className="group inline-flex min-h-[50px] items-center justify-center gap-2 rounded-full bg-[#01A14B] px-7 py-3.5 text-[15.5px] sm:text-base font-bold text-white shadow-lg shadow-[#01A14B]/25 transition hover:bg-[#006B30] dark:shadow-none"
+                  >
+                    <span>Start Your Campaign</span>
+                    <Icon
+                      icon="solar:arrow-right-bold"
+                      className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-1"
+                    />
+                  </Link>
+
+                  <Link
+                    href="/campaigns"
+                    className="group inline-flex min-h-[50px] items-center justify-center gap-2 rounded-full border-2 border-[#01A14B] bg-white px-7 py-3.5 text-[15.5px] sm:text-base font-bold text-[#01A14B] transition hover:bg-[#E6F4EB] dark:bg-transparent dark:text-[#6EE7B7] dark:hover:bg-[#01A14B]/15"
+                  >
+                    <span>Explore Campaigns</span>
+                    <Icon
+                      icon="solar:arrow-right-bold"
+                      className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-1"
+                    />
+                  </Link>
                 </div>
               </div>
 
-              <div className="relative flex w-full justify-center lg:w-[60%] lg:justify-end">
-                <img src="https://cms.hiilbox.com/about/secure_donation_payment_flow.png" alt="Secure Donation Payment Flow" className="h-auto w-full object-contain" />
+              {/* Right Hero Illustration */}
+              <div className="relative z-10 flex min-w-0 w-full justify-center lg:col-span-7 lg:justify-end">
+                <img
+                  src={HERO_IMAGE_URL}
+                  alt="Fundraising Campaigns in Action on HiilBox"
+                  fetchPriority="high"
+                  decoding="async"
+                  className="h-auto w-full max-w-[680px] object-contain drop-shadow-2xl transition-transform duration-500 lg:hover:-translate-y-1.5"
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* =====================================================
+            2. WHY PEOPLE CHOOSE HIILBOX — LIGHT GREY BG (LIGHT)
+               Preserves original 6 illustrated split cards on white
+        ===================================================== */}
+        <section
+          aria-labelledby="why-choose-heading"
+          className="relative w-full overflow-hidden border-t border-[#EBF1ED] bg-[#F4F8F5] py-14 sm:py-20 lg:py-24 dark:border-white/5 dark:bg-dark [content-visibility:auto] [contain-intrinsic-size:1px_820px]"
+        >
+          {/* Soft ambient glow accents */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 h-[420px] w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#01A14B] opacity-[0.07] blur-[110px] dark:opacity-20"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 right-0 h-[420px] w-[420px] translate-x-1/2 translate-y-1/2 rounded-full bg-[#8BD3A8] opacity-[0.12] blur-[110px] dark:opacity-10"
+          />
+
+          <div className="relative z-10 mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8">
+            {/* Centered Header */}
+            <div className="mx-auto mb-10 sm:mb-14 flex max-w-3xl flex-col items-center text-center">
+              <div className="mb-4 inline-flex items-center rounded-full border border-[#01A14B]/25 bg-[#01A14B]/10 px-4 sm:px-5 py-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.16em] text-[#018B41] dark:border-[#01A14B]/35 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
+                Why people choose HiilBox
+              </div>
+
+              <h2
+                id="why-choose-heading"
+                className="text-[26px] sm:text-[34px] md:text-[40px] lg:text-[44px] font-black leading-[1.13] tracking-tight text-[#0F1F17] dark:text-white"
+              >
+                Built on trust, transparency, and{" "}
+                <span className="text-[#01A14B]">accountability</span>
+              </h2>
+
+              <p className="mt-4 max-w-2xl text-[15px] sm:text-[17px] leading-[1.68] text-[#5B6770] dark:text-white/70">
+                We are committed to creating a safe, transparent, and reliable
+                crowdfunding platform that empowers communities and connects
+                them with global support.
+              </p>
+
+              <div className="mt-5 h-1.5 w-10 rounded-full bg-[#01A14B]" />
+            </div>
+
+            {/* 6 Illustrated Horizontal Split Cards (Auto-Height, Zero Overlap) */}
+            <div className="grid grid-cols-1 gap-5 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {TRUST_PILLARS.map((pillar) => (
+                <article
+                  key={pillar.id}
+                  className="group relative flex min-h-[206px] sm:min-h-[224px] items-center justify-between gap-3 sm:gap-4 overflow-hidden rounded-[1.5rem] border border-[#E1ECE4] bg-white p-5 sm:p-6 shadow-[0_10px_28px_-12px_rgba(15,31,23,0.08)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#01A14B]/45 hover:shadow-[0_18px_36px_-12px_rgba(1,161,75,0.16)] dark:border-white/10 dark:bg-white/[0.05] dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/[0.09]"
+                >
+                  {/* Left Text Column */}
+                  <div className="relative z-10 min-w-0 flex-1">
+                    <div className="mb-2.5 flex items-center gap-2.5 sm:gap-3">
+                      <span className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full border border-[#01A14B]/25 bg-[#E6F4EB] text-[#01A14B] dark:border-[#01A14B]/35 dark:bg-[#01A14B]/20 dark:text-[#6EE7B7]">
+                        <Icon
+                          icon={pillar.icon}
+                          className="text-lg sm:text-xl"
+                        />
+                      </span>
+                      <h3 className="text-[16.5px] sm:text-[18px] font-bold leading-snug text-[#0F1F17] dark:text-white">
+                        {pillar.title}
+                      </h3>
+                    </div>
+
+                    <p className="text-[13.5px] sm:text-[14.5px] leading-[1.62] text-[#5B6770] dark:text-white/70">
+                      {pillar.description}
+                    </p>
+                  </div>
+
+                  {/* Right Dedicated Illustration Stage (Scales cleanly across breakpoints) */}
+                  <div
+                    aria-hidden="true"
+                    className="relative z-0 flex h-[96px] w-[92px] min-[390px]:h-[108px] min-[390px]:w-[104px] sm:h-[116px] sm:w-[114px] lg:h-[100px] lg:w-[96px] xl:h-[116px] xl:w-[114px] shrink-0 items-center justify-center"
+                  >
+                    {pillar.illustration}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* =====================================================
+            3. PAYMENT & PAYOUTS — WHITE BG (LIGHT)
+        ===================================================== */}
+        <section
+          aria-labelledby="payments-heading"
+          className="relative w-full overflow-hidden border-y border-[#EBF1ED] bg-white py-14 sm:py-20 lg:py-24 dark:border-gray-800 dark:bg-darkgray [content-visibility:auto] [contain-intrinsic-size:1px_760px]"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 h-[440px] w-[440px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#E6F4EB] opacity-45 blur-[100px] dark:bg-[#01A14B]/10"
+          />
+
+          <div className="relative z-10 mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8">
+            <div className="mb-12 sm:mb-16 lg:mb-20 grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-14">
+              {/* Left Narrative */}
+              <div className="flex min-w-0 flex-col items-start lg:col-span-5">
+                <div className="mb-4 sm:mb-5 inline-flex items-center gap-2 rounded-full bg-[#E6F4EB] px-4 sm:px-5 py-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-[0.12em] text-[#018B41] dark:bg-[#01A14B]/15 dark:text-[#6EE7B7]">
+                  <Icon icon="solar:wallet-bold" className="h-4 w-4" />
+                  <span>Payment &amp; Payouts</span>
+                </div>
+
+                <h2
+                  id="payments-heading"
+                  className="text-[26px] sm:text-[34px] md:text-[40px] lg:text-[38px] xl:text-[42px] font-black leading-[1.12] tracking-tight text-[#0F1F17] dark:text-white"
+                >
+                  Multiple Payment Options,{" "}
+                  <span className="text-[#01A14B]">Directly to You</span>
+                </h2>
+
+                <p className="mt-4 sm:mt-5 max-w-[54ch] text-[15px] sm:text-[17px] leading-[1.68] text-[#5B6770] dark:text-gray-300">
+                  HiilBox securely receives and tracks donations across local
+                  mobile money wallets and international cards, transferring net
+                  collected funds directly to your verified local bank account
+                  or mobile wallet when you request a withdrawal.
+                </p>
+
+                <div className="mt-7 w-full sm:w-auto">
+                  <Link
+                    href="/signup?type=fundraiser"
+                    className="group inline-flex min-h-[50px] w-full sm:w-auto items-center justify-center gap-2 rounded-full bg-[#01A14B] px-7 py-3.5 text-[15.5px] sm:text-base font-bold text-white shadow-[0_8px_20px_-8px_rgba(1,161,75,0.45)] transition hover:bg-[#006B30] dark:shadow-none"
+                  >
+                    <span>Start a Campaign</span>
+                    <Icon
+                      icon="solar:arrow-right-bold"
+                      className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-1"
+                    />
+                  </Link>
+                </div>
+
+                {/* Self-contained avatar badges (no external placeholder dependency) */}
+                <div className="mt-7 flex items-center gap-3">
+                  <div className="flex -space-x-2.5" aria-hidden="true">
+                    {SUPPORTER_BADGES.map((badge) => (
+                      <span
+                        key={badge.initials}
+                        className={`flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border-2 border-white dark:border-darkgray text-xs font-extrabold shadow-xs ${badge.bg} ${badge.fg}`}
+                      >
+                        {badge.initials}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-xs sm:text-sm font-bold text-[#0F1F17] dark:text-white">
+                    Trusted by{" "}
+                    <span className="text-[#01A14B]">
+                      organizers &amp; donors
+                    </span>{" "}
+                    worldwide
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Payment Flow Diagram */}
+              <div className="flex min-w-0 w-full justify-center lg:col-span-7 lg:justify-end">
+                <img
+                  src={PAYMENT_FLOW_IMAGE_URL}
+                  alt="Secure Donation Payment Flow"
+                  loading="lazy"
+                  decoding="async"
+                  className="h-auto w-full max-w-[660px] object-contain"
+                />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 rounded-[2rem] border border-gray-100 bg-white p-6 shadow-[0_4px_20px_-10px_rgba(0,0,0,0.05)] dark:border-gray-800 dark:bg-darkgray sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                { icon: "solar:shield-check-bold", title: "Secure Payments", desc: "Donations processed safely with trusted providers." },
-                { icon: "solar:settings-bold", title: "Multiple Options", desc: "Local and international methods available." },
-                { icon: "solar:wad-of-money-bold", title: "Fund Management", desc: "We manage all donations on your behalf." },
-                { icon: "solar:banknote-bold", title: "Easy Withdrawals", desc: "Receive funds directly to your bank account." },
-              ].map((item, i) => (
-                <div key={i} className="flex items-start gap-4 p-4">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#E6F4EB] dark:bg-[#01A14B]/10">
-                    <Icon icon={item.icon} className="text-2xl text-[#01A14B]" />
+            {/* 4-Column Payment Feature Strip */}
+            <div className="grid grid-cols-1 gap-4 sm:gap-6 rounded-[1.75rem] sm:rounded-[2rem] border border-[#E4EEE7] bg-[#F6FAF7] p-5 sm:p-7 shadow-[0_4px_20px_-10px_rgba(0,0,0,0.04)] sm:grid-cols-2 lg:grid-cols-4 dark:border-gray-800 dark:bg-dark">
+              {PAYMENT_HIGHLIGHTS.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-start gap-3.5 sm:gap-4 p-1.5 sm:p-2"
+                >
+                  <div className="flex h-11 w-11 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-2xl bg-white shadow-xs border border-[#E2ECE5] dark:border-[#01A14B]/20 dark:bg-[#01A14B]/15">
+                    <Icon
+                      icon={item.icon}
+                      className="text-xl sm:text-2xl text-[#01A14B] dark:text-[#6EE7B7]"
+                    />
                   </div>
-                  <div>
-                    <h4 className="mb-1 text-lg font-bold text-[#0F1F17] dark:text-white">{item.title}</h4>
-                    <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">{item.desc}</p>
+                  <div className="min-w-0">
+                    <h3 className="text-base sm:text-[17px] font-bold text-[#0F1F17] dark:text-white">
+                      {item.title}
+                    </h3>
+                    <p className="mt-1 text-[13.5px] sm:text-[14.5px] leading-relaxed text-[#5B6770] dark:text-gray-400">
+                      {item.description}
+                    </p>
                   </div>
                 </div>
               ))}
@@ -300,65 +613,110 @@ export default function AboutPage() {
           </div>
         </section>
 
-        {/* =========================================
-            WHO WE SERVE (DARK BACKGROUND + GLASS CARDS)
-        ========================================= */}
-        <section className="relative w-full overflow-hidden dark:bg-darkgray py-24 px-6 text-white">
-          <div className="absolute right-0 top-0 h-[600px] w-[600px] -translate-y-1/2 translate-x-1/2 rounded-full bg-[#01A14B] opacity-10 blur-[120px] pointer-events-none"></div>
-          
-          <div className="container-1218 relative z-10">
-            <div className="relative mb-16 flex flex-col items-center text-center">
-              <div className="mb-4 rounded-full bg-[#01A14B]/20 border border-[#01A14B]/30 px-5 py-2 text-xs font-bold uppercase tracking-[0.15em] text-primary dark:text-lightprimary">
+        {/* =====================================================
+            4. OUR CATEGORIES / WHO WE SERVE — LIGHT GREY BG (LIGHT)
+               Preserves original horizontal split card + circular photo
+               + organic morphing blob, with zero overlap on any screen
+        ===================================================== */}
+        <section
+          aria-labelledby="who-we-serve-heading"
+          className="relative w-full overflow-hidden bg-[#F4F8F5] py-14 sm:py-20 lg:py-24 dark:bg-dark [content-visibility:auto] [contain-intrinsic-size:1px_960px]"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-0 h-[520px] w-[520px] -translate-y-1/2 translate-x-1/2 rounded-full bg-[#01A14B] opacity-[0.06] blur-[120px] dark:opacity-15"
+          />
+
+          <div className="relative z-10 mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8">
+            {/* Centered Header */}
+            <div className="mx-auto mb-10 sm:mb-14 flex max-w-2xl flex-col items-center text-center">
+              <div className="mb-4 inline-flex items-center rounded-full border border-[#01A14B]/25 bg-[#01A14B]/10 px-4 sm:px-5 py-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.16em] text-[#018B41] dark:border-[#01A14B]/35 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
                 OUR CATEGORIES
               </div>
-              <h2 className="mb-6 text-4xl font-black text-dark dark:text-white md:text-[2.75rem]">
+
+              <h2
+                id="who-we-serve-heading"
+                className="text-[28px] sm:text-[36px] md:text-[42px] lg:text-[44px] font-black leading-[1.12] tracking-tight text-[#0F1F17] dark:text-white"
+              >
                 Who <span className="text-[#01A14B]">We Serve</span>
               </h2>
-              <p className="mx-auto mb-6 max-w-2xl text-lg text-dark dark:text-white/70">
-                HiilBox supports a wide range of fundraising needs, connecting generosity to where it matters most.
+
+              <p className="mt-3.5 text-[15px] sm:text-[17px] leading-[1.68] text-[#5B6770] dark:text-white/70">
+                HiilBox supports a wide range of fundraising needs, connecting
+                generosity to where it matters most.
               </p>
-              <div className="h-1.5 w-10 rounded-full bg-[#01A14B]"></div>
+
+              <div className="mt-5 h-1.5 w-10 rounded-full bg-[#01A14B]" />
             </div>
-            
-            <div className="grid grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3">
-              {[
-                { icon: "solar:heart-pulse-bold", title: "Medical &\nHealthcare", desc: "Support medical treatment and surgeries for families.", slug: "health", image: "https://cms.hiilbox.com/about/who-we-serve/medical-healthcare_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:diploma-bold", title: "Education &\nScholarships", desc: "Help students access quality education for a brighter future.", slug: "education", image: "https://cms.hiilbox.com/about/who-we-serve/education-scholarships_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:danger-triangle-bold", title: "Emergency\nRelief", desc: "Provide urgent support during natural disasters.", slug: "emergency", image: "https://cms.hiilbox.com/about/who-we-serve/emergency-relief_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:hand-stars-bold", title: "Humanitarian\nAssistance", desc: "Support vulnerable communities across Somalia.", slug: "humanitarian", image: "https://cms.hiilbox.com/about/who-we-serve/humanitarian_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:buildings-bold", title: "Community\nProjects", desc: "Fund local development projects that create lasting change.", slug: "community", image: "https://cms.hiilbox.com/about/who-we-serve/community-projects_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:hand-heart-bold", title: "Non-profit\nInitiatives", desc: "Support NGOs and non-profit organizations driving social impact.", slug: "non-profit", image: "https://cms.hiilbox.com/about/who-we-serve/non-profit_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:moon-stars-bold", title: "Religious\nCauses", desc: "Support mosque construction and religious education.", slug: "masjid", image: "https://cms.hiilbox.com/about/who-we-serve/religious_causes_who-we-serve-Hiilbox.webp" },
-                { icon: "solar:leaf-bold", title: "Environmental", desc: "Contribute to environmental protection and sustainable initiatives for a greener tomorrow.", slug: "environment", image: "https://cms.hiilbox.com/about/who-we-serve/environmental_causes_who-we-serve-Hiilbox.webp" },
-              ].map((cat, i) => (
-                <div key={i} className="group relative flex min-h-[240px] items-center overflow-hidden rounded-[2rem] border border-white/10 bg-white/5 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] transition-all hover:bg-white/10 hover:border-white/20">
-                  <div className="relative z-10 flex h-full w-[55%] flex-col justify-between">
+
+            {/* 8 Category Split Cards (White cards on Light Grey in light mode; Glass in dark mode) */}
+            <div className="grid grid-cols-1 gap-5 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {CAUSE_CATEGORIES.map((cat) => (
+                <Link
+                  key={cat.slug}
+                  href={`/campaigns?category=${cat.slug}`}
+                  className="group relative flex min-h-[214px] sm:min-h-[234px] items-center justify-between gap-3 overflow-hidden rounded-[1.75rem] sm:rounded-[2rem] border border-[#E1ECE4] bg-white p-5 sm:p-6 shadow-[0_10px_28px_-12px_rgba(15,31,23,0.08)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#01A14B]/50 hover:shadow-[0_18px_38px_-12px_rgba(1,161,75,0.16)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#01A14B] dark:border-white/10 dark:bg-white/[0.05] dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/25 dark:hover:bg-white/[0.09]"
+                >
+                  {/* Left Column: Icon + Title + Description + Circular Arrow */}
+                  <div className="relative z-10 flex min-w-0 flex-1 flex-col justify-between self-stretch pr-1">
                     <div>
-                      <div className="mb-3 flex items-center gap-3">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#01A14B]/20 border border-[#01A14B]/30">
-                          <Icon icon={cat.icon} className="text-2xl text-primary dark:text-lightprimary" />
-                        </div>
-                        <h4 className="whitespace-pre-line text-lg font-bold leading-tight text-dark dark:text-white">{cat.title}</h4>
+                      <div className="mb-2.5 flex items-center gap-2.5 sm:gap-3">
+                        <span className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full border border-[#01A14B]/25 bg-[#E6F4EB] text-[#01A14B] dark:border-[#01A14B]/35 dark:bg-[#01A14B]/20 dark:text-[#6EE7B7]">
+                          <Icon
+                            icon={cat.icon}
+                            className="text-lg sm:text-xl"
+                          />
+                        </span>
+                        <h3 className="whitespace-pre-line text-[16.5px] sm:text-[18px] font-bold leading-[1.22] text-[#0F1F17] transition-colors group-hover:text-[#018B41] dark:text-white dark:group-hover:text-[#6EE7B7]">
+                          {cat.title}
+                        </h3>
                       </div>
-                      <p className="mb-6 text-base leading-relaxed text-dark dark:text-white/70">{cat.desc}</p>
+
+                      <p className="mb-4 text-[13.5px] sm:text-[14.5px] leading-[1.6] text-[#5B6770] dark:text-white/70">
+                        {cat.description}
+                      </p>
                     </div>
-                    <Link href={`/campaigns?category=${cat.slug}`} className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/70 dark:bg-white/10 text-white transition-colors group-hover:bg-primary hover:text-primary">
-                      <Icon icon="solar:arrow-right-bold" />
-                    </Link>
+
+                    <span className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-[#E6F4EB] text-[#018B41] transition-all duration-200 group-hover:translate-x-0.5 group-hover:bg-[#01A14B] group-hover:text-white dark:bg-white/10 dark:text-white dark:group-hover:bg-[#01A14B] dark:group-hover:text-white">
+                      <Icon
+                        icon="solar:arrow-right-bold"
+                        className="text-sm sm:text-base"
+                      />
+                    </span>
                   </div>
-                  
-                  <div className="absolute right-[-10%] top-1/2 z-0 flex aspect-square w-[55%] -translate-y-1/2 items-center justify-center">
-                    <div className="absolute inset-0 scale-110 bg-[#01A14B]/20 transition-transform duration-500 group-hover:scale-125" style={{ borderRadius: "60% 40% 30% 70% / 60% 30% 70% 40%" }}></div>
-                    <div className="relative h-full w-full overflow-hidden rounded-full border-[3px] border-white/20 bg-white/5 backdrop-blur-sm shadow-sm" style={{ backgroundImage: `url('${cat.image}')`, backgroundSize: "cover", backgroundPosition: "center" }}></div>
+
+                  {/* Right Column: Morphing Organic Emerald Blob + Circular Photo (Flex-allocated so it never overlaps text) */}
+                  <div className="relative z-0 -mr-8 sm:-mr-9 flex h-[116px] w-[116px] min-[380px]:h-[134px] min-[380px]:w-[134px] sm:h-[152px] sm:w-[152px] lg:h-[132px] lg:w-[132px] xl:h-[156px] xl:w-[156px] shrink-0 items-center justify-center">
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        borderRadius:
+                          "60% 40% 30% 70% / 60% 30% 70% 40%",
+                      }}
+                      className="absolute inset-0 scale-110 bg-[#01A14B]/14 transition-transform duration-500 group-hover:scale-125 dark:bg-[#01A14B]/22"
+                    />
+                    <div className="relative h-full w-full overflow-hidden rounded-full border-[3px] border-white bg-[#EAF5EE] shadow-md dark:border-white/20 dark:bg-white/5">
+                      <img
+                        src={cat.image}
+                        alt={cat.title.replace("\n", " ")}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                    </div>
                   </div>
-                </div>
+                </Link>
               ))}
             </div>
           </div>
         </section>
 
-        <MakeADifferenceCTA />
-
+        {/* =====================================================
+            5. CLOSING CTA — WHITE BG (LIGHT)
+        ===================================================== */}
+        <div className="w-full border-t border-[#EBF1ED] bg-white dark:border-white/5 dark:bg-darkgray">
+          <MakeADifferenceCTA />
+        </div>
       </main>
     </ThemeShell>
   );

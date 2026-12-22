@@ -1,771 +1,1844 @@
 "use client";
 
-import { useState } from "react";
+import React, {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { Icon } from "@iconify/react";
 import MakeADifferenceCTA from "@/app/components/front-pages/MakeADifferenceCTA";
 import ThemeShell from "@/components/theme/ThemeShell";
 
-const faqs = {
-  general: [
-    { q: "What is HiilBox?", a: "HiilBox is a trusted crowdfunding and donation platform that helps individuals, families, and organizations raise funds for personal, community, and humanitarian causes. We make it easy, secure, and transparent to create campaigns and receive support from around the world." },
-    { q: "How do I start a fundraising campaign?", a: "Starting a campaign is simple. Click on the 'Start a Campaign' button, create an account, and follow the step-by-step guide. You'll need to set a funding goal, write a compelling story explaining why you are raising funds, and add a cover photo or video to your campaign. Once submitted, our team will review it before it goes live." },
-    { q: "Is it free to create a campaign?", a: "Yes, creating a campaign on HiilBox is completely free. We do not charge any upfront fees to start your fundraiser. A small platform and payment processing fee is only deducted from each donation you receive to help cover the costs of securely maintaining the platform." },
-    { q: "What types of campaigns can I create?", a: "You can create campaigns for a wide variety of causes, including medical expenses, education and scholarships, emergency relief, community development projects, non-profit initiatives, religious causes like mosque construction, and environmental protection efforts. All campaigns must comply with our terms of service." },
-    { q: "How do donors make donations?", a: "Donors can easily contribute by visiting a campaign page and clicking the 'Donate' button. They can choose to donate securely using local mobile money options (like ZAAD, EVC Plus, Sahal) or international credit/debit cards. The process is quick, secure, and mobile-friendly." },
-    { q: "What payment methods are available?", a: "HiilBox supports a wide range of payment methods to accommodate both local and global donors. We accept major international credit and debit cards (Visa, Mastercard) as well as popular local mobile money services in the region, such as ZAAD, EVC Plus, and Sahal." },
-    { q: "How and when can I receive the funds?", a: "Once your campaign starts receiving donations and your identity and payout information are fully verified, you can request a withdrawal from your HiilBox dashboard. Funds are typically transferred directly to your registered bank account or mobile money wallet within a few business days after the request is approved." },
-  ],
-  fundraisers: [
-    { q: "Who can create a fundraising campaign?", a: "Anyone over the age of 18 with a valid government-issued ID and a supported bank account or mobile money wallet can create a campaign. Organizations, charities, and NGOs can also create campaigns by providing their official registration documents." },
-    { q: "What documents do I need to verify my identity?", a: "To ensure the security and trust of our platform, you will need to provide a clear copy of a government-issued ID (such as a Passport or National ID card) and a proof of address. Depending on your withdrawal method and region, additional verification may be required." },
-    { q: "Can I edit my campaign after it has been published?", a: "Yes, you can update your campaign story, add new photos or videos, and post updates to keep your donors informed about your progress. However, for security and transparency reasons, changing the main fundraising goal or beneficiary details after funds have been raised may require a quick review by our support team." },
-    { q: "How do I post an update to my donors?", a: "You can easily post updates from your campaign dashboard. Navigate to 'Manage Campaign', click on the 'Updates' tab, and write your message. You can include photos or videos to show the impact of the donations. This update will be published on your campaign page and an email notification will be sent to your donors." },
-    { q: "Are there any deadlines for my campaign?", a: "You have the flexibility to set a specific deadline for your campaign if it is time-sensitive (like emergency medical care), or you can leave it open-ended. If you set a deadline, you can still withdraw the funds you've raised even if the deadline passes and you haven't reached your initial goal." },
-    { q: "What happens if I don't reach my fundraising goal?", a: "HiilBox operates on a 'keep what you raise' model. This means you get to keep all the funds you have raised (minus standard transaction fees), even if you don't meet your full target. We believe every single donation counts toward making a positive difference." },
-  ],
-  donors: [
-    { q: "Is my donation secure?", a: "Yes, absolutely. We use industry-standard encryption to protect your personal and payment information. All transactions are processed through trusted local and international payment gateways, and we never store your credit card details or mobile money PINs on our servers." },
-    { q: "Can I make a donation anonymously?", a: "Yes! When you go through the checkout process to make a donation, you will see a checkbox option to hide your name and donation amount from the public campaign page. The campaign organizer will still be able to securely see your details for their records." },
-    { q: "Will I receive a receipt for my donation?", a: "Yes. As soon as your donation is successfully processed, an automated receipt will be sent to the email address or phone number you provided during checkout. You can keep this receipt for your personal records." },
-    { q: "Are my donations tax-deductible?", a: "This depends on the campaign. Donations made to personal campaigns are generally not tax-deductible. However, if you are donating to a campaign run by a registered charity or non-profit organization (NGO), they may issue you a tax receipt directly. HiilBox itself does not issue tax receipts." },
-    { q: "What happens if a campaign doesn't hit its goal?", a: "HiilBox allows organizers to keep whatever funds they raise, even if they fall short of their overall target. Your donation will still be transferred to the campaign organizer to help them advance their cause, regardless of whether the final goal is met." },
-  ],
-  payments: [
-    { q: "What payment methods does HiilBox accept?", a: "We accept major international credit and debit cards (Visa, Mastercard) as well as popular local mobile money solutions such as ZAAD, EVC Plus, eDahab, and Sahal. This ensures that anyone, anywhere, can easily support your cause." },
-    { q: "Are there any transaction fees for donations?", a: "Yes, a standard third-party processing fee is deducted by the payment providers (like banks or mobile networks) for each donation. HiilBox also deducts a small platform fee to maintain secure and reliable services. Donors are sometimes given the option to cover these fees so 100% of their intended donation goes to the cause." },
-    { q: "What currencies are supported on the platform?", a: "While campaigns are typically displayed in major currencies like USD to ensure global readability, donors can contribute using their local currency. Our payment processors automatically handle the currency conversion at standard bank rates at the time of checkout." },
-    { q: "Why was my payment declined?", a: "Payments can be declined for several reasons, such as insufficient funds, incorrect card details, or anti-fraud blocks by your bank. If using mobile money, ensure you have sufficient balance and have entered the correct PIN when prompted on your device. Contact your bank or provider if the issue persists." },
-    { q: "Can I get a refund if I made a mistake?", a: "Yes, refunds can be requested within a short window after the donation is made, provided the funds haven't already been withdrawn by the campaign organizer. Please contact our support team immediately with your receipt details to request a refund." },
-  ],
-  withdrawals: [
-    { q: "How long does it take to receive a withdrawal?", a: "Withdrawal requests are typically processed within 1-3 business days. Once processed, funds sent via mobile money (like ZAAD, EVC Plus) usually arrive almost instantly, while bank transfers may take an additional 2-5 business days depending on your bank." },
-    { q: "Are there fees for withdrawing funds?", a: "HiilBox does not charge a fee for standard withdrawals. However, your bank or mobile money provider may apply standard receiving or transfer fees depending on their specific policies and your location." },
-    { q: "How do I request a withdrawal?", a: "Log into your HiilBox account, navigate to your Campaign Dashboard, and click on 'Wallet' or 'Withdraw Funds'. Enter the amount you wish to withdraw, select your pre-approved bank account or mobile money number, and submit your request." },
-    { q: "What is the minimum amount I can withdraw?", a: "The minimum withdrawal amount depends on the payout method selected. For local mobile money, the minimum is generally very low (e.g., $10). For international bank transfers, the minimum threshold may be higher due to banking network requirements." },
-    { q: "Can I withdraw funds before my campaign ends?", a: "Yes! You don't have to wait for your campaign to reach its goal or pass its deadline. You can request a withdrawal of any cleared funds currently available in your campaign balance at any time." },
-  ],
-  security: [
-    { q: "How does HiilBox keep my personal information secure?", a: "We use advanced encryption protocols (SSL/TLS) to secure all data transmitted between your device and our servers. We strictly comply with data protection standards and never sell or share your private personal information with unauthorized third parties." },
-    { q: "How do you verify the legitimacy of a campaign?", a: "Trust is our top priority. We require campaign organizers to undergo a Know Your Customer (KYC) process, which involves verifying their identity using government-issued IDs and proof of address before any funds can be withdrawn from the platform." },
-    { q: "Are my payment details safe when donating?", a: "Yes. We partner with PCI-compliant payment gateways and trusted mobile money operators (like ZAAD, EVC Plus, and Sahal). HiilBox does not store your credit card numbers or mobile money PINs on our servers at any time." },
-    { q: "What happens if I suspect a campaign is fraudulent?", a: "If you spot anything suspicious, you can easily use the 'Report Campaign' link found on every campaign page. Our dedicated Trust and Safety team investigates all reports immediately and will pause withdrawals until the issue is thoroughly resolved." },
-    { q: "Does HiilBox have a refund policy for fraud?", a: "In the rare event that a campaign is proven to be fraudulent and the funds have not yet been disbursed to the organizer, we will initiate refunds back to the donors. We are committed to ensuring your donations are protected." },
-  ],
-};
+type FaqCategoryId =
+  | "general"
+  | "fundraisers"
+  | "donors"
+  | "payments"
+  | "withdrawals"
+  | "security";
+
+interface FaqCategoryMeta {
+  id: FaqCategoryId;
+  label: string;
+  icon: string;
+}
+
+interface RawFaqEntry {
+  id: string;
+  category: FaqCategoryId;
+  q: string;
+  a: string;
+}
+
+interface IndexedFaqEntry extends RawFaqEntry {
+  categoryLabel: string;
+  qLower: string;
+  aLower: string;
+}
+
+const FAQ_CATEGORIES: readonly FaqCategoryMeta[] = [
+  { id: "general", label: "General", icon: "solar:chat-round-line-linear" },
+  {
+    id: "fundraisers",
+    label: "For Fundraisers",
+    icon: "solar:users-group-two-rounded-linear",
+  },
+  { id: "donors", label: "For Donors", icon: "solar:hand-heart-linear" },
+  { id: "payments", label: "Payments", icon: "solar:card-linear" },
+  { id: "withdrawals", label: "Withdrawals", icon: "solar:banknote-2-linear" },
+  { id: "security", label: "Security", icon: "solar:shield-check-linear" },
+];
+
+const CATEGORY_LABEL_MAP = new Map<FaqCategoryId, string>(
+  FAQ_CATEGORIES.map((cat) => [cat.id, cat.label])
+);
+
+const RAW_FAQS: readonly RawFaqEntry[] = [
+  // General
+  {
+    id: "general-1",
+    category: "general",
+    q: "What is HiilBox?",
+    a: "HiilBox is a trusted crowdfunding and donation platform that helps individuals, families, and organizations raise funds for personal, community, and humanitarian causes. Every campaign is reviewed before launch so supporters can give securely and transparently from anywhere in the world.",
+  },
+  {
+    id: "general-2",
+    category: "general",
+    q: "How do I start a fundraising campaign?",
+    a: "Click 'Start a fundraiser', create your account, and follow the guided setup. You will set a funding goal, write a clear story explaining how the funds will help, upload photos or a video, and complete identity verification so our team can review and publish your campaign.",
+  },
+  {
+    id: "general-3",
+    category: "general",
+    q: "Is it free to create a campaign?",
+    a: "Yes, creating a campaign on HiilBox is free with no upfront charges. A small platform and payment gateway processing fee is only deducted from each donation received to maintain secure payment processing and verification.",
+  },
+  {
+    id: "general-4",
+    category: "general",
+    q: "What types of campaigns can I create?",
+    a: "You can raise funds for medical care, education and scholarships, emergency relief, clean water and community development projects, non-profit initiatives, religious causes such as mosque construction, and family support, provided the campaign complies with our Terms of Service.",
+  },
+  {
+    id: "general-5",
+    category: "general",
+    q: "How do donors make donations?",
+    a: "Donors visit your campaign page, tap 'Donate', choose an amount in USD or SLSH, and complete payment using local mobile money (such as ZAAD, EVC Plus, Sahal, or eDahab) or an international debit or credit card.",
+  },
+  {
+    id: "general-6",
+    category: "general",
+    q: "What payment methods are available?",
+    a: "HiilBox accepts international debit and credit cards (Visa and Mastercard via SifaloPay) alongside popular local mobile money wallets including ZAAD, EVC Plus, Sahal, and eDahab.",
+  },
+  {
+    id: "general-7",
+    category: "general",
+    q: "How and when can I receive the funds?",
+    a: "Once your campaign receives donations and your identity and payout account are verified, you can request a withdrawal from your HiilBox dashboard. Approved payouts are transferred directly to your verified bank account or mobile money wallet within a few working days.",
+  },
+
+  // For Fundraisers
+  {
+    id: "fundraisers-1",
+    category: "fundraisers",
+    q: "Who can create a fundraising campaign?",
+    a: "Anyone aged 18 or older with a valid government-issued ID and a local bank account or mobile money wallet in their verified name can create a campaign. Registered charities, schools, and NGOs can also fundraise by providing official registration documents.",
+  },
+  {
+    id: "fundraisers-2",
+    category: "fundraisers",
+    q: "What documents do I need to verify my identity?",
+    a: "You will need a clear photo of a valid government-issued ID (Passport or National ID card), a live selfie check, and your address or location details. Depending on the cause—such as medical treatment or an NGO project—supporting evidence may also be requested.",
+  },
+  {
+    id: "fundraisers-3",
+    category: "fundraisers",
+    q: "Can I edit my campaign after it has been published?",
+    a: "Yes, you can add new photos or videos and post progress updates to keep supporters informed. Changing the core purpose, funding goal, or beneficiary details after donations have been received requires a quick review by our team to protect donors.",
+  },
+  {
+    id: "fundraisers-4",
+    category: "fundraisers",
+    q: "How do I post an update to my donors?",
+    a: "Open your HiilBox dashboard, select your campaign, and go to the 'Updates' tab. Write your progress message and attach photos or videos to show the impact of supporters' contributions on your public campaign page.",
+  },
+  {
+    id: "fundraisers-5",
+    category: "fundraisers",
+    q: "Are there any deadlines for my campaign?",
+    a: "You can set a specific end date for time-sensitive needs such as urgent medical care, or run an ongoing campaign. Even after a deadline passes, you can still withdraw the cleared funds raised for your approved purpose.",
+  },
+  {
+    id: "fundraisers-6",
+    category: "fundraisers",
+    q: "What happens if I don't reach my fundraising goal?",
+    a: "If your full target is not reached but the approved purpose is still possible, you can still withdraw the net funds raised toward that cause. Every contribution counts toward making a tangible difference.",
+  },
+
+  // For Donors
+  {
+    id: "donors-1",
+    category: "donors",
+    q: "Is my donation secure?",
+    a: "Yes. We use encrypted connections across checkout and partner with licensed local and international payment gateways. HiilBox never sees or stores your card numbers, CVV, or mobile money PINs.",
+  },
+  {
+    id: "donors-2",
+    category: "donors",
+    q: "Can I make a donation anonymously?",
+    a: "Yes. During checkout, check the anonymous donation option to hide your name from the public campaign page. Your contribution amount will still support the campaign goal.",
+  },
+  {
+    id: "donors-3",
+    category: "donors",
+    q: "Will I receive a receipt for my donation?",
+    a: "Yes. As soon as your payment is confirmed, you can download a branded PDF donation receipt immediately on screen, and a confirmation receipt is sent to your email address.",
+  },
+  {
+    id: "donors-4",
+    category: "donors",
+    q: "Are my donations tax-deductible?",
+    a: "Donations to personal or community fundraisers are voluntary gifts and are generally not tax-deductible. If you donate to a registered charity or NGO campaign, check directly with that organization regarding tax documentation.",
+  },
+  {
+    id: "donors-5",
+    category: "donors",
+    q: "What happens if a campaign doesn't hit its goal?",
+    a: "Unless a campaign is cancelled because its purpose can no longer take place, the net funds raised are still delivered to the verified organizer to help advance the stated cause.",
+  },
+
+  // Payments
+  {
+    id: "payments-1",
+    category: "payments",
+    q: "What payment methods does HiilBox accept?",
+    a: "We accept Visa and Mastercard (including Apple Pay and Google Pay where supported via SifaloPay) as well as local mobile money wallets including ZAAD, EVC Plus, eDahab, and Sahal.",
+  },
+  {
+    id: "payments-2",
+    category: "payments",
+    q: "Are there any transaction fees for donations?",
+    a: "Starting a campaign is free. A small payment gateway and platform processing fee is deducted from each donation (3.9% total on mobile money and 6% total on cards), and donors can optionally leave a voluntary tip at checkout.",
+  },
+  {
+    id: "payments-3",
+    category: "payments",
+    q: "What currencies are supported on the platform?",
+    a: "Campaigns and checkout support US Dollars (USD) and Somaliland Shillings (SLSH), with the live exchange rate displayed clearly before you confirm payment.",
+  },
+  {
+    id: "payments-4",
+    category: "payments",
+    q: "Why was my payment declined?",
+    a: "Payments can be declined due to insufficient funds, an expired USSD PIN prompt on your phone, incorrect card details, or an online-transaction block from your bank. Verify your balance and try again, or contact your provider if the decline persists.",
+  },
+  {
+    id: "payments-5",
+    category: "payments",
+    q: "Can I get a refund if I made a mistake?",
+    a: "Yes. Mistaken donations reported within 48 hours—before funds are paid out to the organizer—can be refunded back to your original wallet or card. Contact support@hiilbox.com with your receipt reference.",
+  },
+
+  // Withdrawals
+  {
+    id: "withdrawals-1",
+    category: "withdrawals",
+    q: "How long does it take to receive a withdrawal?",
+    a: "Once your payout request is submitted and verification checks are complete, payouts are normally processed within 2 to 5 working days to your verified mobile money wallet or local bank account.",
+  },
+  {
+    id: "withdrawals-2",
+    category: "withdrawals",
+    q: "Are there fees for withdrawing funds?",
+    a: "HiilBox does not charge an extra withdrawal fee. Your receiving bank or mobile money operator may apply their standard account or transfer tariff.",
+  },
+  {
+    id: "withdrawals-3",
+    category: "withdrawals",
+    q: "How do I request a withdrawal?",
+    a: "Sign in to your HiilBox account, open your dashboard Wallet, enter the available amount you want to withdraw, select your verified bank account or mobile money wallet, and submit the request.",
+  },
+  {
+    id: "withdrawals-4",
+    category: "withdrawals",
+    q: "What is the minimum amount I can withdraw?",
+    a: "HiilBox does not hold back completed fundraiser balances with arbitrary minimums. As long as your net balance covers standard network transfer requirements and your KYC verification is approved, you can request your payout.",
+  },
+  {
+    id: "withdrawals-5",
+    category: "withdrawals",
+    q: "Which accounts can receive payouts?",
+    a: "For security and compliance, payouts are sent in USD or SLSH to a local mobile money wallet or local bank account registered in the verified organizer's (or organization's) own legal name.",
+  },
+
+  // Security
+  {
+    id: "security-1",
+    category: "security",
+    q: "How does HiilBox keep my personal information secure?",
+    a: "We encrypt data in transit using SSL/TLS, store credentials in encrypted form, restrict KYC verification documents to trained compliance staff, and never sell your personal information.",
+  },
+  {
+    id: "security-2",
+    category: "security",
+    q: "How do you verify the legitimacy of a campaign?",
+    a: "Every organizer completes manual identity verification (government-issued ID and live selfie check) and provides supporting evidence of need before campaigns go live and before payouts are released.",
+  },
+  {
+    id: "security-3",
+    category: "security",
+    q: "Are my payment details safe when donating?",
+    a: "Yes. Card payments are processed through PCI-compliant checkout via SifaloPay and mobile money payments are authorized directly on your phone. HiilBox never stores card numbers or mobile wallet PINs.",
+  },
+  {
+    id: "security-4",
+    category: "security",
+    q: "What happens if I suspect a campaign is fraudulent?",
+    a: "Use the report link on any campaign page or email support@hiilbox.com. Our Trust & Safety team investigates every report promptly and places payouts on hold while reviewing the campaign.",
+  },
+  {
+    id: "security-5",
+    category: "security",
+    q: "Does HiilBox have a refund policy for fraud?",
+    a: "Yes. Under the HiilBox Guarantee, if an investigation confirms a campaign was fraudulent or funds were misused, eligible donors are protected as outlined in our Terms of Service.",
+  },
+];
+
+// Hoist indexed FAQs & per-category lookup map once at module load
+const INDEXED_FAQS: readonly IndexedFaqEntry[] = RAW_FAQS.map((item) => ({
+  ...item,
+  categoryLabel: CATEGORY_LABEL_MAP.get(item.category) ?? "General",
+  qLower: item.q.toLowerCase(),
+  aLower: item.a.toLowerCase(),
+}));
+
+const FAQS_BY_CATEGORY = new Map<FaqCategoryId, IndexedFaqEntry[]>();
+for (const cat of FAQ_CATEGORIES) {
+  FAQS_BY_CATEGORY.set(
+    cat.id,
+    INDEXED_FAQS.filter((faq) => faq.category === cat.id)
+  );
+}
+
+const JOURNEY_STEPS_SUMMARY: readonly { num: string; label: string }[] = [
+  { num: "01", label: "Create account" },
+  { num: "02", label: "Tell your story" },
+  { num: "03", label: "Verify & review" },
+  { num: "04", label: "Share link" },
+  { num: "05", label: "Receive gifts" },
+  { num: "06", label: "Withdraw funds" },
+];
+
+// Hoist static revenue sparkline SVG outside component
+const ANALYTICS_SPARKLINE_SVG = (
+  <svg
+    viewBox="0 0 240 68"
+    className="h-20 sm:h-24 w-full overflow-visible"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="hiilboxHowChartArea" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#01A14B" stopOpacity="0.24" />
+        <stop offset="100%" stopColor="#01A14B" stopOpacity="0.0" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M0,64 L0,56 C24,55 42,46 66,42 C88,38 106,10 124,10 C142,10 162,36 184,34 C204,32 222,20 240,16 L240,64 Z"
+      fill="url(#hiilboxHowChartArea)"
+    />
+    <path
+      d="M0,56 C24,55 42,46 66,42 C88,38 106,10 124,10 C142,10 162,36 184,34 C204,32 222,20 240,16"
+      fill="none"
+      stroke="#01A14B"
+      strokeWidth="2.25"
+      strokeLinecap="round"
+    />
+    <circle cx="124" cy="10" r="4" fill="#01A14B" />
+    <circle
+      cx="124"
+      cy="10"
+      r="7"
+      fill="none"
+      stroke="#01A14B"
+      strokeOpacity="0.3"
+      strokeWidth="2"
+    />
+  </svg>
+);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function HighlightMatch({ text, query }: { text: string; query: string }) {
+  const clean = query.trim();
+  if (clean.length < 2) return <>{text}</>;
+
+  const parts = text.split(new RegExp(`(${escapeRegExp(clean)})`, "gi"));
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.toLowerCase() === clean.toLowerCase() ? (
+          <mark
+            key={i}
+            className="rounded-xs bg-[#FDE08D]/80 px-0.5 text-inherit dark:bg-[#FDE08D]/30 dark:text-emerald-200"
+          >
+            {part}
+          </mark>
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        )
+      )}
+    </>
+  );
+}
+
+interface FaqCategoryTabsProps {
+  activeTab: FaqCategoryId;
+  onSelectTab: (tab: FaqCategoryId) => void;
+}
+
+const FaqCategoryTabs = memo(function FaqCategoryTabs({
+  activeTab,
+  onSelectTab,
+}: FaqCategoryTabsProps) {
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const thumbRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<
+    Partial<Record<FaqCategoryId, HTMLButtonElement | null>>
+  >({});
+  const thumbMetricsRef = useRef({ widthPct: 36, leftPct: 0 });
+  const hasMountedRef = useRef(false);
+
+  const [scrollState, setScrollState] = useState({
+    canScroll: true,
+    canScrollLeft: false,
+    canScrollRight: true,
+  });
+  const [isDraggingThumb, setIsDraggingThumb] = useState(false);
+
+  const syncScrollMetrics = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+
+    const { clientWidth, scrollWidth, scrollLeft } = el;
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const canScroll = maxScroll > 2;
+    const canScrollLeft = scrollLeft > 2;
+    const canScrollRight = scrollLeft < maxScroll - 2;
+
+    let widthPct = 100;
+    let leftPct = 0;
+
+    if (canScroll && scrollWidth > 0) {
+      widthPct = Math.max(22, Math.min(100, (clientWidth / scrollWidth) * 100));
+      const progress = Math.min(1, Math.max(0, scrollLeft / maxScroll));
+      leftPct = progress * (100 - widthPct);
+    }
+
+    thumbMetricsRef.current = { widthPct, leftPct };
+
+    // Update thumb position directly on the DOM node for 60-120fps scrolling with zero parent re-renders
+    if (thumbRef.current) {
+      thumbRef.current.style.width = `${widthPct.toFixed(2)}%`;
+      thumbRef.current.style.left = `${leftPct.toFixed(2)}%`;
+    }
+
+    setScrollState((prev) =>
+      prev.canScroll === canScroll &&
+      prev.canScrollLeft === canScrollLeft &&
+      prev.canScrollRight === canScrollRight
+        ? prev
+        : { canScroll, canScrollLeft, canScrollRight }
+    );
+  }, []);
+
+  // Measure horizontal overflow on mount and resize
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+
+    syncScrollMetrics();
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", syncScrollMetrics, { passive: true });
+      return () => window.removeEventListener("resize", syncScrollMetrics);
+    }
+
+    const observer = new ResizeObserver(() => {
+      syncScrollMetrics();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncScrollMetrics]);
+
+  // Center the active category pill when tapped (or if remounted after clearing search)
+  useEffect(() => {
+    const isFirstMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
+
+    const container = stripRef.current;
+    const activeBtn = tabRefs.current[activeTab];
+    if (!container || !activeBtn) {
+      syncScrollMetrics();
+      return;
+    }
+
+    if (container.scrollWidth - container.clientWidth <= 2) {
+      syncScrollMetrics();
+      return;
+    }
+
+    if (isFirstMount && activeTab === "general") {
+      syncScrollMetrics();
+      return;
+    }
+
+    const targetLeft =
+      activeBtn.offsetLeft -
+      container.clientWidth / 2 +
+      activeBtn.clientWidth / 2;
+
+    container.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: isFirstMount ? "auto" : "smooth",
+    });
+    syncScrollMetrics();
+  }, [activeTab, syncScrollMetrics]);
+
+  const handleArrowScroll = useCallback((direction: "left" | "right") => {
+    const el = stripRef.current;
+    if (!el) return;
+
+    const step = Math.max(150, Math.round(el.clientWidth * 0.68));
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const nextLeft =
+      direction === "left"
+        ? Math.max(0, el.scrollLeft - step)
+        : Math.min(maxScroll, el.scrollLeft + step);
+
+    el.scrollTo({ left: nextLeft, behavior: "smooth" });
+  }, []);
+
+  // Tap anywhere on the scrollbar track to jump smoothly
+  const handleTrackPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const container = stripRef.current;
+      const track = trackRef.current;
+      if (!container || !track) return;
+
+      const maxScroll = container.scrollWidth - container.clientWidth;
+      if (maxScroll <= 2) return;
+
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return;
+
+      const { widthPct } = thumbMetricsRef.current;
+      const clickPct = ((e.clientX - rect.left) / rect.width) * 100;
+      const travelRange = Math.max(1, 100 - widthPct);
+      const targetProgress = Math.min(
+        1,
+        Math.max(0, (clickPct - widthPct / 2) / travelRange)
+      );
+
+      container.scrollTo({
+        left: targetProgress * maxScroll,
+        behavior: "smooth",
+      });
+    },
+    []
+  );
+
+  // Drag the emerald scrollbar thumb 1:1 on touch or mouse
+  const handleThumbPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      e.preventDefault();
+
+      const container = stripRef.current;
+      const track = trackRef.current;
+      if (!container || !track) return;
+
+      const maxScroll = container.scrollWidth - container.clientWidth;
+      if (maxScroll <= 2) return;
+
+      setIsDraggingThumb(true);
+      const startX = e.clientX;
+      const startScrollLeft = container.scrollLeft;
+      const { widthPct } = thumbMetricsRef.current;
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const trackWidth = track.getBoundingClientRect().width;
+        if (trackWidth <= 0) return;
+
+        const thumbPx = (widthPct / 100) * trackWidth;
+        const usableTrackPx = Math.max(1, trackWidth - thumbPx);
+        const deltaX = moveEvent.clientX - startX;
+
+        container.scrollLeft =
+          startScrollLeft + (deltaX / usableTrackPx) * maxScroll;
+      };
+
+      const onPointerUp = () => {
+        setIsDraggingThumb(false);
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerUp);
+      };
+
+      window.addEventListener("pointermove", onPointerMove, { passive: true });
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+    },
+    []
+  );
+
+  const arrowDisplayClass = scrollState.canScroll ? "flex" : "flex md:hidden";
+
+  return (
+    <div className="mt-5 w-full select-none">
+      {/* Row 1: Left Arrow + Scrollable Category Pill Rail + Right Arrow */}
+      <div className="flex w-full items-center gap-2">
+        <button
+          type="button"
+          onClick={() => handleArrowScroll("left")}
+          disabled={!scrollState.canScrollLeft}
+          aria-label="Scroll FAQ categories left"
+          className={`${arrowDisplayClass} h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-all duration-150 ${
+            scrollState.canScrollLeft
+              ? "cursor-pointer border-[#CFE0D5] bg-white text-[#0F1F17] shadow-xs hover:border-[#01A14B] hover:text-[#018B41] active:scale-95 dark:border-[#243A2E] dark:bg-[#121F18] dark:text-white dark:hover:border-[#01A14B] dark:hover:text-[#34D399]"
+              : "cursor-not-allowed border-[#E5ECE7] bg-[#F1F5F2] text-[#9AA9A0] opacity-55 dark:border-[#1B2C23] dark:bg-[#0E1813] dark:text-gray-600"
+          }`}
+        >
+          <Icon icon="solar:alt-arrow-left-linear" className="h-4 w-4" />
+        </button>
+
+        {/* Scrollable Pill Viewport with edge fade gradients */}
+        <div className="relative min-w-0 flex-1">
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-[#F6F9F7] to-transparent transition-opacity duration-150 dark:from-[#0B1410] ${
+              scrollState.canScrollLeft ? "opacity-100" : "opacity-0"
+            }`}
+          />
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-4 bg-gradient-to-l from-[#F6F9F7] to-transparent transition-opacity duration-150 dark:from-[#0B1410] ${
+              scrollState.canScrollRight ? "opacity-100" : "opacity-0"
+            }`}
+          />
+
+          <div
+            ref={stripRef}
+            role="tablist"
+            aria-label="FAQ categories"
+            onScroll={syncScrollMetrics}
+            className={`flex w-full items-center gap-2 overflow-x-auto overscroll-x-contain py-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden ${
+              scrollState.canScroll ? "" : "md:justify-center"
+            }`}
+          >
+            {FAQ_CATEGORIES.map((tab, idx) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onSelectTab(tab.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      const delta = e.key === "ArrowRight" ? 1 : -1;
+                      const nextIdx =
+                        (idx + delta + FAQ_CATEGORIES.length) %
+                        FAQ_CATEGORIES.length;
+                      const nextTab = FAQ_CATEGORIES[nextIdx];
+                      if (nextTab) {
+                        onSelectTab(nextTab.id);
+                        tabRefs.current[nextTab.id]?.focus();
+                      }
+                    }
+                  }}
+                  className={`inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs sm:text-sm font-bold transition-colors ${
+                    active
+                      ? "bg-[#01A14B] text-white shadow-xs"
+                      : "border border-[#DCE6DF] dark:border-[#21362B] bg-white dark:bg-[#121F18] text-[#3B4D42] dark:text-gray-300 hover:border-[#01A14B] hover:text-[#018B41]"
+                  }`}
+                >
+                  <Icon icon={tab.icon} className="h-4 w-4 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => handleArrowScroll("right")}
+          disabled={!scrollState.canScrollRight}
+          aria-label="Scroll FAQ categories right"
+          className={`${arrowDisplayClass} h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-all duration-150 ${
+            scrollState.canScrollRight
+              ? "cursor-pointer border-[#CFE0D5] bg-white text-[#0F1F17] shadow-xs hover:border-[#01A14B] hover:text-[#018B41] active:scale-95 dark:border-[#243A2E] dark:bg-[#121F18] dark:text-white dark:hover:border-[#01A14B] dark:hover:text-[#34D399]"
+              : "cursor-not-allowed border-[#E5ECE7] bg-[#F1F5F2] text-[#9AA9A0] opacity-55 dark:border-[#1B2C23] dark:bg-[#0E1813] dark:text-gray-600"
+          }`}
+        >
+          <Icon icon="solar:alt-arrow-right-linear" className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Row 2: Always-Visible Interactive Mobile Scrollbar (Works on iOS Safari/Chrome & Android) */}
+      <div
+        aria-hidden="true"
+        className={`${
+          scrollState.canScroll ? "block" : "block md:hidden"
+        } mt-2.5 px-11`}
+      >
+        <div
+          ref={trackRef}
+          onPointerDown={handleTrackPointerDown}
+          className="relative cursor-pointer py-2 -my-2 touch-none"
+        >
+          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[#DCE6DF] dark:bg-[#1E3127]">
+            <div
+              ref={thumbRef}
+              onPointerDown={handleThumbPointerDown}
+              style={{ width: "36%", left: "0%" }}
+              className={`absolute inset-y-0 rounded-full transition-colors duration-150 ${
+                isDraggingThumb
+                  ? "cursor-grabbing bg-[#018B41] dark:bg-emerald-300"
+                  : "cursor-grab bg-[#01A14B] hover:bg-[#018B41] dark:bg-[#34D399] dark:hover:bg-emerald-300"
+              }`}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
 
 export default function HowItWorksPage() {
-  const [activeTab, setActiveTab] = useState<keyof typeof faqs>("general");
-  const [openAccordion, setOpenAccordion] = useState<number | null>(0);
+  const [activeTab, setActiveTab] = useState<FaqCategoryId>("general");
+  const [openFaqId, setOpenFaqId] = useState<string | null>("general-1");
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredQuery = useDeferredValue(searchQuery);
 
-  const handleTabClick = (tab: keyof typeof faqs) => {
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const normalizedQuery = deferredQuery.trim().toLowerCase();
+  const isSearching = normalizedQuery.length > 0;
+
+  const handleTabClick = useCallback((tab: FaqCategoryId) => {
     setActiveTab(tab);
-    setOpenAccordion(0);
-  };
+    setSearchQuery("");
+    const firstInTab = FAQS_BY_CATEGORY.get(tab)?.[0];
+    setOpenFaqId(firstInTab ? firstInTab.id : null);
+  }, []);
 
-  const handleAccordionClick = (index: number) => {
-    setOpenAccordion(openAccordion === index ? null : index);
-  };
+  const handleToggleFaq = useCallback((id: string) => {
+    setOpenFaqId((prev) => (prev === id ? null : id));
+  }, []);
 
-  const displayedFaqs = faqs[activeTab].filter(
-    (faq) =>
-      faq.q.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      faq.a.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const handleClearSearch = useCallback(() => {
+    setSearchQuery("");
+    searchInputRef.current?.focus();
+  }, []);
+
+  // When typing in search, match across all 6 FAQ categories so answers are never hidden in inactive tabs
+  const displayedFaqs = useMemo<readonly IndexedFaqEntry[]>(() => {
+    if (!normalizedQuery) {
+      return FAQS_BY_CATEGORY.get(activeTab) ?? [];
+    }
+    const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+    return INDEXED_FAQS.filter((faq) =>
+      tokens.every(
+        (tok) => faq.qLower.includes(tok) || faq.aLower.includes(tok)
+      )
+    );
+  }, [activeTab, normalizedQuery]);
 
   return (
     <ThemeShell>
-      {/* Ambient background blobs for glass refraction */}
-      <div className="fixed left-0 top-0 -z-10 h-[600px] w-[600px] -translate-x-1/3 -translate-y-1/3 rounded-full bg-[#01A14B] opacity-10 blur-[120px] pointer-events-none dark:opacity-20"></div>
-      <div className="fixed bottom-0 right-0 -z-10 h-[600px] w-[600px] translate-x-1/3 translate-y-1/3 rounded-full bg-[#8BD3A8] opacity-20 blur-[120px] pointer-events-none dark:opacity-10"></div>
-
-      <main className="mx-auto max-w-full px-4 pb-24 md:px-8 relative z-10 dark:bg-dark">
-        
-        {/* =========================================
-            HERO SECTION
-        ========================================= */}
-        <section className="mx-auto container-1218 max-w-3xl py-20 items-center text-center">
-          <div className="py-20"> 
-            <div className="flex items-center justify-center"> 
-              <div className="mb-4 rounded-full bg-[#01A14B]/20 border border-[#01A14B]/30 px-5 py-2 text-xs font-bold uppercase tracking-[0.15em] text-primary dark:text-primary">
-                HOW HIILBOX WORKS
-              </div>
-            </div>
-            
-            
-            <h1 className="mb-6 text-4xl font-black leading-[1.1] tracking-tight text-[#0F1F17] dark:text-white md:text-5xl lg:text-[3.5rem]">
-              Turn Your Cause Into Support<br/>
-              <span className="text-primary">in Six Simple Steps</span>
-            </h1>
-            <p className="mx-auto max-w-2xl text-lg leading-relaxed text-[#687280] dark:text-gray-300">
-              From creating your account to receiving your funds, HiilBox makes fundraising easy, secure, and transparent — all in one trusted platform.
-            </p>
-          </div>
-        </section>
-
-        {/* =========================================
-            6 STEPS GRID (GLASSMORPHISM)
-        ========================================= */}
-        <section id="steps" className="mb-24 container-1218 grid grid-cols-1 gap-6 lg:grid-cols-2">
-          
-          {/* Step 1 */}
-          <div className="flex flex-col items-center gap-6 rounded-[2rem] border border-white/60 bg-white/40 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 sm:flex-row sm:p-8">
-            <div className="w-full sm:w-[45%]">
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/50 bg-white/50 text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                <Icon icon="solar:user-bold" className="text-xl" />
-              </div>
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#01A14B] dark:text-[#8BD3A8]">STEP 01</div>
-              <h3 className="mb-2 text-xl font-bold leading-tight text-[#0F1F17] dark:text-white">Create Your<br/>HiilBox Account</h3>
-              <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">Sign up and set up your fundraiser profile to get started.</p>
-            </div>
-            <div className="relative flex h-48 w-full items-center justify-center sm:w-[55%]">
-              <div className="relative z-10 w-48 rounded-xl border border-white/60 bg-white/80 p-4 shadow-md backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-3 flex items-center gap-2">
-                  <div className="h-2 w-2 rounded-full bg-gray-300 dark:bg-gray-600"></div>
-                  <div className="h-2 w-2 rounded-full bg-gray-300 dark:bg-gray-600"></div>
-                  <div className="h-2 w-2 rounded-full bg-gray-300 dark:bg-gray-600"></div>
-                </div>
-                <div className="mb-4 space-y-2">
-                  <div className="flex h-7 items-center gap-2 rounded border border-gray-100 bg-gray-50/50 px-2 text-gray-400 dark:border-gray-700 dark:bg-gray-800/50">
-                    <Icon icon="solar:user-rounded-bold" className="text-[10px]" /> <span className="text-[9px]">Full Name</span>
-                  </div>
-                  <div className="flex h-7 items-center gap-2 rounded border border-gray-100 bg-gray-50/50 px-2 text-gray-400 dark:border-gray-700 dark:bg-gray-800/50">
-                    <Icon icon="solar:letter-bold" className="text-[10px]" /> <span className="text-[9px]">Email Address</span>
-                  </div>
-                  <div className="flex h-7 items-center gap-2 rounded border border-gray-100 bg-gray-50/50 px-2 text-gray-400 dark:border-gray-700 dark:bg-gray-800/50">
-                    <Icon icon="solar:lock-keyhole-bold" className="text-[10px]" /> <span className="text-[9px]">Password</span>
-                  </div>
-                </div>
-                <div className="flex h-7 items-center justify-center rounded bg-[#01A14B] text-[10px] font-bold text-white shadow-sm">Create Account</div>
-              </div>
-              <div className="absolute right-0 top-4 z-20 flex h-12 w-12 items-center justify-center rounded-full border-[3px] border-white/80 bg-[#E6F4EB] shadow-lg backdrop-blur-md dark:border-white/20 dark:bg-[#01A14B]/20">
-                <Icon icon="solar:user-circle-bold" className="text-2xl text-[#01A14B] dark:text-[#8BD3A8]" />
-              </div>
-            </div>
-          </div>
-
-          {/* Step 2 */}
-          <div className="flex flex-col items-center gap-6 rounded-[2rem] border border-white/60 bg-white/40 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 sm:flex-row sm:p-8">
-            <div className="w-full sm:w-[45%]">
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/50 bg-white/50 text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                <Icon icon="solar:pen-bold" className="text-xl" />
-              </div>
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#01A14B] dark:text-[#8BD3A8]">STEP 02</div>
-              <h3 className="mb-2 text-xl font-bold leading-tight text-[#0F1F17] dark:text-white">Tell Your Story</h3>
-              <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">Set your goal, add photos or videos, and explain how the funds will help.</p>
-            </div>
-            <div className="relative flex h-48 w-full items-center justify-center sm:w-[55%]">
-              <div className="relative z-10 flex w-56 gap-3 rounded-xl border border-white/60 bg-white/80 p-3 shadow-md backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="relative flex h-24 w-1/2 items-center justify-center overflow-hidden rounded-lg border border-white/40 bg-[#E6F4EB]/50 text-[#01A14B] dark:border-[#01A14B]/20 dark:bg-[#01A14B]/10 dark:text-[#8BD3A8]">
-                  <Icon icon="solar:gallery-bold" className="text-2xl opacity-50" />
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/10 backdrop-blur-[2px]">
-                    <Icon icon="solar:play-circle-bold" className="text-3xl text-white drop-shadow-md" />
-                  </div>
-                </div>
-                <div className="flex w-1/2 flex-col justify-center">
-                  <div className="mb-1 text-[9px] font-bold text-gray-500 dark:text-gray-400">Fundraising Goal</div>
-                  <div className="mb-2 text-lg font-black text-[#0F1F17] dark:text-white">$5,000</div>
-                  <div className="flex gap-1">
-                    <div className="flex h-6 w-6 items-center justify-center rounded border border-gray-100 bg-gray-50/50 text-gray-400 dark:border-gray-700 dark:bg-gray-800/50"><Icon icon="solar:gallery-bold" className="text-[10px]" /></div>
-                    <div className="flex h-6 w-6 items-center justify-center rounded border border-gray-100 bg-gray-50/50 text-gray-400 dark:border-gray-700 dark:bg-gray-800/50"><Icon icon="solar:videocamera-bold" className="text-[10px]" /></div>
-                    <div className="flex h-6 w-6 items-center justify-center rounded border border-dashed border-gray-300 text-gray-400 dark:border-gray-600"><Icon icon="solar:add-circle-bold" className="text-[10px]" /></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Step 3 */}
-          <div className="flex flex-col items-center gap-6 rounded-[2rem] border border-white/60 bg-white/40 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 sm:flex-row sm:p-8">
-            <div className="w-full sm:w-[45%]">
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/50 bg-white/50 text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                <Icon icon="solar:shield-check-bold" className="text-xl" />
-              </div>
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#01A14B] dark:text-[#8BD3A8]">STEP 03</div>
-              <h3 className="mb-2 text-xl font-bold leading-tight text-[#0F1F17] dark:text-white">Verification<br/>and Review</h3>
-              <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">Submit required documents and get your campaign reviewed and approved.</p>
-            </div>
-            <div className="relative flex h-48 w-full items-center justify-center sm:w-[55%]">
-              <div className="relative z-10 w-48 rounded-xl border border-white/60 bg-white/80 p-4 shadow-md backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-3 text-[10px] font-bold text-[#0F1F17] dark:text-white">Identity Verification</div>
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] text-gray-600 dark:text-gray-300"><Icon icon="solar:id-card-bold" className="text-[#01A14B] dark:text-[#8BD3A8]" /> Government ID</div>
-                    <Icon icon="solar:check-circle-bold" className="text-[#01A14B] dark:text-[#8BD3A8]" />
-                  </div>
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] text-gray-600 dark:text-gray-300"><Icon icon="solar:document-bold" className="text-[#01A14B] dark:text-[#8BD3A8]" /> Proof of Address</div>
-                    <Icon icon="solar:check-circle-bold" className="text-[#01A14B] dark:text-[#8BD3A8]" />
-                  </div>
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] text-gray-600 dark:text-gray-300"><Icon icon="solar:list-bold" className="text-[#01A14B] dark:text-[#8BD3A8]" /> Campaign Details</div>
-                    <Icon icon="solar:check-circle-bold" className="text-[#01A14B] dark:text-[#8BD3A8]" />
-                  </div>
-                </div>
-              </div>
-              <div className="absolute -right-4 top-1/2 z-20 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border-[3px] border-white/80 bg-[#01A14B] shadow-lg backdrop-blur-md dark:border-white/20">
-                <Icon icon="solar:check-read-bold" className="text-lg text-white" />
-              </div>
-            </div>
-          </div>
-
-          {/* Step 4 */}
-          <div className="flex flex-col items-center gap-6 rounded-[2rem] border border-white/60 bg-white/40 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 sm:flex-row sm:p-8">
-            <div className="w-full sm:w-[45%]">
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/50 bg-white/50 text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                <Icon icon="solar:share-bold" className="text-xl" />
-              </div>
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#01A14B] dark:text-[#8BD3A8]">STEP 04</div>
-              <h3 className="mb-2 text-xl font-bold leading-tight text-[#0F1F17] dark:text-white">Share Your<br/>Campaign</h3>
-              <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">Share your campaign link with friends, family, and supporters worldwide.</p>
-            </div>
-            <div className="relative flex h-48 w-full items-center justify-center sm:w-[55%]">
-              <div className="relative z-10 flex w-56 flex-col items-center rounded-xl border border-white/60 bg-white/80 p-4 shadow-md backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-4 flex h-8 w-full items-center justify-between rounded border border-gray-200 bg-gray-50/50 px-2 dark:border-gray-700 dark:bg-gray-800/50">
-                  <span className="w-4/5 truncate text-[9px] text-gray-500">https://hiilbox.com/campaign/v...</span>
-                  <Icon icon="solar:copy-bold" className="cursor-pointer text-[#01A14B] dark:text-[#8BD3A8]" />
-                </div>
-                <div className="flex gap-3">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#25D366] text-white shadow-sm"><Icon icon="fa-brands:whatsapp" className="text-lg" /></div>
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1877F2] text-white shadow-sm"><Icon icon="fa-brands:facebook-f" className="text-lg" /></div>
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-black text-white shadow-sm"><Icon icon="fa-brands:x-twitter" className="text-sm" /></div>
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-gray-100/50 text-gray-600 shadow-sm dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-300"><Icon icon="solar:share-bold" className="text-sm" /></div>
-                </div>
-              </div>
-              <Icon icon="solar:plain-bold" className="absolute right-8 top-4 -rotate-12 transform text-3xl text-[#01A14B] opacity-40 dark:text-[#8BD3A8]" />
-            </div>
-          </div>
-
-          {/* Step 5 */}
-          <div className="flex flex-col items-center gap-6 rounded-[2rem] border border-white/60 bg-white/40 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 sm:flex-row sm:p-8">
-            <div className="w-full sm:w-[45%]">
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/50 bg-white/50 text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                <Icon icon="solar:wallet-bold" className="text-xl" />
-              </div>
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#01A14B] dark:text-[#8BD3A8]">STEP 05</div>
-              <h3 className="mb-2 text-xl font-bold leading-tight text-[#0F1F17] dark:text-white">Receive Donations</h3>
-              <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">Get donations through multiple secure payment methods.</p>
-            </div>
-            <div className="relative flex h-48 w-full items-center justify-center sm:w-[55%]">
-              <div className="relative z-10 w-48 rounded-xl border border-white/60 bg-white/80 p-4 shadow-md backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-3 text-[10px] font-bold text-[#01A14B] dark:text-[#8BD3A8]">Payment Methods</div>
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-[#0F1F17] dark:text-gray-200"><span className="rounded bg-[#00A651] px-1 py-0.5 text-[7px] text-white">ZAAD</span> Zaad</div>
-                    <div className="relative h-3 w-6 rounded-full bg-[#01A14B]"><div className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-white"></div></div>
-                  </div>
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-[#0F1F17] dark:text-gray-200"><span className="rounded bg-[#00529B] px-1 py-0.5 text-[7px] text-white">EVC</span> EVC Plus</div>
-                    <div className="relative h-3 w-6 rounded-full bg-[#01A14B]"><div className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-white"></div></div>
-                  </div>
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-[#0F1F17] dark:text-gray-200"><span className="rounded bg-[#E31837] px-1 py-0.5 text-[7px] text-white">S</span> Sahal</div>
-                    <div className="relative h-3 w-6 rounded-full bg-[#01A14B]"><div className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-white"></div></div>
-                  </div>
-                  <div className="flex items-center justify-between rounded border border-gray-100 bg-gray-50/50 p-1.5 dark:border-gray-700 dark:bg-gray-800/50">
-                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-[#0F1F17] dark:text-gray-200"><Icon icon="solar:card-bold" className="text-gray-500" /> Card</div>
-                    <div className="relative h-3 w-6 rounded-full bg-[#01A14B]"><div className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-white"></div></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Step 6 */}
-          <div className="flex flex-col items-center gap-6 rounded-[2rem] border border-white/60 bg-white/40 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 sm:flex-row sm:p-8">
-            <div className="w-full sm:w-[45%]">
-              <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl border border-white/50 bg-white/50 text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                <Icon icon="solar:bank-bold" className="text-xl" />
-              </div>
-              <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#01A14B] dark:text-[#8BD3A8]">STEP 06</div>
-              <h3 className="mb-2 text-xl font-bold leading-tight text-[#0F1F17] dark:text-white">Request Your Payout</h3>
-              <p className="text-base leading-relaxed text-[#687280] dark:text-gray-400">When funds are ready, submit a payout request to your bank account.</p>
-            </div>
-            <div className="relative flex h-48 w-full items-center justify-center sm:w-[55%]">
-              <div className="relative z-10 mr-8 w-40 rounded-xl border border-white/60 bg-white/80 p-3 shadow-md backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-2 text-[9px] font-bold text-[#0F1F17] dark:text-white">Request Withdrawal</div>
-                <div className="mb-2 h-6 rounded border border-gray-200 bg-gray-50/50 dark:border-gray-700 dark:bg-gray-800/50"></div>
-                <div className="mb-3 h-6 w-3/4 rounded border border-gray-200 bg-gray-50/50 dark:border-gray-700 dark:bg-gray-800/50"></div>
-                <div className="flex h-6 w-full items-center justify-center rounded bg-[#01A14B] text-[9px] font-bold text-white shadow-sm">Submit Request</div>
-              </div>
-              <div className="absolute right-0 top-1/2 z-20 flex w-28 -translate-y-1/2 flex-col items-center rounded-lg border border-white/80 bg-white/60 p-2 text-center shadow-lg backdrop-blur-md dark:border-white/20 dark:bg-white/10">
-                <Icon icon="solar:bank-bold" className="mb-1 text-2xl text-[#01A14B] dark:text-[#8BD3A8]" />
-                <div className="mb-0.5 text-[8px] font-bold text-[#0F1F17] dark:text-white">Funds Transferred</div>
-                <div className="text-[6px] text-gray-500 dark:text-gray-400">to your bank account</div>
-                <div className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-[#01A14B] text-white shadow-sm dark:border-dark">
-                  <Icon icon="solar:check-read-bold" className="text-[8px]" />
-                </div>
-              </div>
-            </div>
-          </div>
-
-        </section>
-
-        {/* =========================================
-            PLATFORM FEATURES (GLASSMORPHISM)
-        ========================================= */}
-        <section className="mb-24 container-1218 relative z-10">
-          <div className="mb-16 flex flex-col items-center text-center">
-            <div className="flex items-center justify-center"> 
-              <div className="mb-4 rounded-full bg-[#01A14B]/20 border border-[#01A14B]/30 px-5 py-2 text-xs font-bold uppercase tracking-[0.15em] text-primary dark:text-primary">
-                PLATFORM FEATURES
-              </div>
-            </div>
-            
-            <h2 className="mb-6 max-w-3xl text-3xl font-black leading-tight tracking-tight text-[#0F1F17] dark:text-white md:text-4xl lg:text-[2.75rem]">
-              A Simple and Powerful System<br/><span className="text-[#01A14B]">for Your Fundraising Journey</span>
-            </h2>
-            <p className="max-w-2xl text-lg leading-relaxed text-[#687280] dark:text-gray-300">
-              HiilBox gives you easy-to-use tools to create, manage, and grow your campaigns while keeping your donations secure and transparent.
-            </p>
-          </div>
-
-          {/* Top Row */}
-          <div className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-            
-            {/* Dashboard Analytics */}
-            <div className="flex flex-col rounded-[2rem] border border-white/60 bg-lightprimary dark:bg-primary/30p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 md:p-8">
-              <div className="absolute right-[15%] top-10 z-0 hidden h-16 w-16 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-                <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-                  <pattern id="dots-hero-1" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-                  <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-1)"></rect>
-                </svg>
-              </div>
-              <div className="mb-4 flex items-center gap-4">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/50 bg-white text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                  <Icon icon="solar:chart-square-bold" className="text-2xl" />
-                </div>
-                <h3 className="text-2xl font-bold tracking-tight text-[#01A14B] dark:text-[#8BD3A8]">Dashboard Analytics</h3>
-              </div>
-              <p className="mb-8 pr-4 text-base text-[#687280] dark:text-gray-400">
-                Get a clear overview of your campaign performance, track donations, and see key statistics in real time.
+      <main className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F6F9F7] dark:bg-[#0B1410] text-[#0F1F17] dark:text-white transition-colors duration-200">
+        {/* =====================================================
+            1. HERO & 6-STEP JOURNEY RAIL
+        ===================================================== */}
+        <section
+          aria-labelledby="how-hero-heading"
+          className="border-b border-[#E2EAE4] dark:border-[#1B2D23] bg-white dark:bg-[#0E1914]"
+        >
+          <div className="mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8 pt-10 pb-12 sm:pt-14 sm:pb-16 lg:pt-20 lg:pb-20">
+            <div className="mx-auto max-w-3xl text-left sm:text-center">
+              <p className="text-sm font-semibold text-[#018B41] dark:text-[#34D399]">
+                How HiilBox works
               </p>
-              
-              <div className="mt-auto rounded-xl border border-white/60 bg-white p-5 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-5 flex items-center justify-between">
-                  <h4 className="text-sm font-bold text-[#0F1F17] dark:text-white">Overview</h4>
-                  <div className="flex cursor-pointer items-center gap-1 rounded border border-gray-200 bg-white/50 px-2 py-1.5 text-[10px] text-gray-500 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-400 dark:hover:bg-gray-800">
-                    <Icon icon="solar:calendar-bold" /> Last 30 days <Icon icon="solar:alt-arrow-down-bold" className="ml-1" />
-                  </div>
-                </div>
-                <div className="mb-6 grid grid-cols-4 gap-3">
-                  <div className="rounded-lg bg-[#F0F9FF]/80 p-3 dark:bg-blue-900/20">
-                    <div className="mb-1 text-[9px] text-gray-500 dark:text-gray-400">Total Donation</div>
-                    <div className="flex items-center gap-1 text-sm font-bold text-[#0369A1] dark:text-blue-400">$9,250 <Icon icon="solar:graph-up-bold" className="text-[10px] text-[#0EA5E9]" /></div>
-                  </div>
-                  <div className="rounded-lg bg-[#F0FDF4]/80 p-3 dark:bg-green-900/20">
-                    <div className="mb-1 text-[9px] text-gray-500 dark:text-gray-400">Net Donation</div>
-                    <div className="flex items-center gap-1 text-sm font-bold text-[#166534] dark:text-green-400">$8,420 <Icon icon="solar:graph-up-bold" className="text-[10px] text-[#22C55E]" /></div>
-                  </div>
-                  <div className="rounded-lg bg-[#FAF5FF]/80 p-3 dark:bg-purple-900/20">
-                    <div className="mb-1 text-[9px] text-gray-500 dark:text-gray-400">Average Donation</div>
-                    <div className="flex items-center gap-1 text-sm font-bold text-[#6B21A8] dark:text-purple-400">$12.50 <Icon icon="solar:graph-down-bold" className="text-[10px] text-[#A855F7]" /></div>
-                  </div>
-                  <div className="rounded-lg bg-[#FFF7ED]/80 p-3 dark:bg-orange-900/20">
-                    <div className="mb-1 text-[9px] text-gray-500 dark:text-gray-400">Total Donors</div>
-                    <div className="flex items-center gap-1 text-sm font-bold text-[#9A3412] dark:text-orange-400">320 <Icon icon="solar:graph-up-bold" className="text-[10px] text-[#F97316]" /></div>
-                  </div>
-                </div>
-                <div className="mb-3 text-[11px] font-bold text-gray-700 dark:text-gray-300">Revenue for Period</div>
-                <div className="relative flex h-28 w-full flex-col justify-end">
-                  <div className="absolute left-0 top-0 flex h-full flex-col justify-between pb-5 text-[8px] text-gray-400">
-                    <span>8</span><span>6</span><span>4</span><span>2</span><span>0</span>
-                  </div>
-                  <div className="relative ml-5 h-full w-[calc(100%-1.25rem)]">
-                    <svg viewBox="0 0 100 40" className="h-full w-full" preserveAspectRatio="none">
-                      <defs>
-                        <linearGradient id="chartGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#01A14B" stopOpacity="0.25"></stop>
-                          <stop offset="100%" stopColor="#01A14B" stopOpacity="0"></stop>
-                        </linearGradient>
-                      </defs>
-                      <path d="M0,40 L0,38 C10,38 20,32 30,30 C35,29 45,5 50,5 C55,5 65,29 70,30 C80,32 90,38 100,38 L100,40 Z" fill="url(#chartGrad)"></path>
-                      <path d="M0,38 C10,38 20,32 30,30 C35,29 45,5 50,5 C55,5 65,29 70,30 C80,32 90,38 100,38" fill="none" stroke="#01A14B" strokeWidth="1.5"></path>
-                      <circle cx="50" cy="5" r="1.5" fill="#01A14B"></circle>
-                    </svg>
-                    <div className="absolute bottom-[-16px] mt-2 flex w-full justify-between text-[7px] text-gray-400">
-                      <span>Sep 9</span><span>Sep 12</span><span>Sep 15</span><span>Sep 18</span><span>Sep 21</span><span>Sep 24</span><span>Sep 27</span><span>Sep 30</span><span>Oct 3</span><span>Oct 6</span><span>Oct 9</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
 
-            {/* Create Campaign Easily */}
-            <div className="flex flex-col rounded-[2rem] border border-white/60 bg-lightprimary dark:bg-primary/30  p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10 md:p-8">
-              <div className="absolute right-[15%] top-10 z-0 hidden h-16 w-16 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-                <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-                  <pattern id="dots-hero-1" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-                  <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-1)"></rect>
-                </svg>
-              </div>
-              <div className="mb-4 flex items-center gap-4">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/50 bg-white text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                  <Icon icon="solar:pen-bold" className="text-2xl" />
-                </div>
-                <h3 className="text-2xl font-bold tracking-tight text-[#01A14B] dark:text-[#8BD3A8]">Create a Campaign Easily</h3>
-              </div>
-              <p className="mb-8 pr-4 text-base text-[#687280] dark:text-gray-400">
-                Set your goal, tell your story, upload photos or videos, and launch your campaign in just a few minutes.
-              </p>
-              
-              <div className="mt-auto rounded-xl border border-white/60 bg-white p-5 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-4 flex items-center justify-between border-b border-gray-100 pb-3 text-[11px] font-bold text-gray-400 dark:border-gray-800">
-                  <span className="text-[#0F1F17] dark:text-white">Edit Campaign</span>
-                  <div className="flex gap-4">
-                    <span className="mb-[-13px] flex items-center gap-1 border-b-2 border-[#01A14B] pb-[11px] text-[#01A14B] dark:text-[#8BD3A8] dark:border-[#8BD3A8]"><Icon icon="solar:pen-bold" className="text-sm" /> Basic</span>
-                    <span className="flex cursor-pointer items-center gap-1 hover:text-gray-600 dark:hover:text-gray-300"><Icon icon="solar:wad-of-money-bold" className="text-sm" /> Goal</span>
-                    <span className="flex cursor-pointer items-center gap-1 hover:text-gray-600 dark:hover:text-gray-300"><Icon icon="solar:settings-bold" className="text-sm" /> Options</span>
-                  </div>
-                </div>
-                
-                <div className="flex gap-4">
-                  <div className="w-1/2 space-y-3">
-                    <div>
-                      <div className="mb-1 text-[10px] font-medium text-gray-500">Title</div>
-                      <div className="rounded border border-gray-200 bg-white/50 px-2 py-1.5 text-[10px] text-[#0F1F17] dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-200">Help Provide Clean Water for Our Community</div>
-                    </div>
-                    <div>
-                      <div className="mb-1 text-[10px] font-medium text-gray-500">Description</div>
-                      <div className="h-16 align-top rounded border border-gray-200 bg-white/50 px-2 py-1.5 text-[10px] text-gray-400 dark:border-gray-700 dark:bg-gray-800/50">e.g. Help us build a clean water well for families in need.</div>
-                    </div>
-                    <div>
-                      <div className="mb-1 text-[10px] font-medium text-gray-500">Images</div>
-                      <div className="flex h-[4.5rem] cursor-pointer flex-col items-center justify-center gap-0.5 rounded border border-dashed border-gray-300 bg-white/50 text-[9px] text-gray-400 transition-colors hover:bg-white dark:border-gray-700 dark:bg-gray-800/50 dark:hover:bg-gray-800">
-                        <span className="flex items-center gap-1 font-medium text-[#0F1F17] dark:text-white"><Icon icon="solar:upload-bold" className="text-sm" /> Upload images</span>
-                        Drag and drop, or upload images
-                      </div>
-                    </div>
-                  </div>
-                  <div className="w-1/2 space-y-3">
-                    <div>
-                      <div className="mb-1 text-[10px] font-medium text-gray-500">Video</div>
-                      <div className="flex h-[5.5rem] cursor-pointer flex-col items-center justify-center gap-0.5 rounded border border-dashed border-gray-300 bg-white/50 text-[9px] text-gray-400 transition-colors hover:bg-white dark:border-gray-700 dark:bg-gray-800/50 dark:hover:bg-gray-800">
-                        <Icon icon="solar:videocamera-bold" className="mb-0.5 text-lg text-gray-500" />
-                        <span className="text-[10px] font-medium text-[#0F1F17] dark:text-white">Upload video</span>
-                        Drag and drop, or upload video
-                      </div>
-                    </div>
-                    <div>
-                      <div className="mb-1 text-[10px] font-medium text-gray-500">Category</div>
-                      <div className="flex cursor-pointer items-center justify-between rounded border border-gray-200 bg-white/50 px-2 py-1.5 text-[10px] text-gray-400 dark:border-gray-700 dark:bg-gray-800/50">
-                        Select an option <Icon icon="solar:alt-arrow-down-bold" className="text-gray-400" />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="mb-1 text-[10px] font-medium text-gray-500">Location</div>
-                      <div className="flex cursor-pointer items-center justify-between rounded border border-gray-200 bg-white/50 px-2 py-1.5 text-[10px] text-gray-400 dark:border-gray-700 dark:bg-gray-800/50">
-                        Select an option <Icon icon="solar:alt-arrow-down-bold" className="text-gray-400" />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-          </div>
-          
-          {/* Bottom Row */}
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-            
-            {/* Manage Donations */}
-            <div className="flex flex-col rounded-[2rem] border border-white/60 bg-lightprimary dark:bg-primary/30 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10">
-              <div className="absolute right-[15%] top-10 z-0 hidden h-16 w-16 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-                <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-                  <pattern id="dots-hero-1" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-                  <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-1)"></rect>
-                </svg>
-              </div>
-              <div className="mb-3 flex items-center gap-4">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/50 bg-white text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                  <Icon icon="solar:hand-heart-bold" className="text-xl" />
-                </div>
-                <h3 className="text-lg font-bold tracking-tight text-[#01A14B] dark:text-[#8BD3A8]">Manage Donations</h3>
-              </div>
-              <p className="mb-6 pr-2 text-base leading-relaxed text-[#687280] dark:text-gray-400">
-                View and manage all donations in one place. Track donor details, payment status, and campaign progress easily.
-              </p>
-              
-              <div className="mt-auto rounded-xl border border-white/60 bg-white p-4 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-3 text-xs font-bold text-[#0F1F17] dark:text-white">Donations</div>
-                <div className="mb-3 flex gap-2">
-                  <div className="flex cursor-pointer items-center gap-1 rounded border border-gray-200 bg-white/50 px-2 py-1 text-[8px] text-gray-500 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-400">All Campaigns <Icon icon="solar:alt-arrow-down-bold" /></div>
-                  <div className="flex cursor-pointer items-center gap-1 rounded border border-gray-200 bg-white/50 px-2 py-1 text-[8px] text-gray-500 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-400">Completed <Icon icon="solar:alt-arrow-down-bold" /></div>
-                  <div className="ml-auto flex items-center gap-1 rounded border border-gray-200 bg-white/50 px-2 py-1 text-[8px] text-gray-400 dark:border-gray-700 dark:bg-gray-800/50"><Icon icon="solar:magnifer-bold" /> Search...</div>
-                </div>
-                
-                <div className="w-full">
-                  <div className="mb-1.5 flex border-b border-gray-100 pb-1.5 text-[8px] font-bold text-gray-400 dark:border-gray-800">
-                    <div className="w-[12%]">ID</div><div className="w-[18%]">Amount</div><div className="w-[35%]">Campaign</div><div className="w-[15%]">Date</div><div className="w-[20%] text-right">Status</div>
-                  </div>
-                  <div className="flex items-center border-b border-gray-50 py-1.5 text-[8px] text-gray-600 dark:border-gray-800/50 dark:text-gray-400">
-                    <div className="w-[12%]">#173</div><div className="w-[18%] font-bold text-[#01A14B] dark:text-[#8BD3A8]">$1.00</div><div className="w-[35%] truncate pr-1 text-[#0F1F17] dark:text-gray-300">Clean Water Project</div><div className="w-[15%]">9/28/2026</div><div className="w-[20%] text-right"><span className="inline-block rounded border border-white/50 bg-[#E6F4EB]/80 px-1.5 py-0.5 text-[7px] font-bold text-[#01A14B] shadow-sm backdrop-blur-sm dark:border-[#01A14B]/20 dark:bg-[#01A14B]/10 dark:text-[#8BD3A8]">Completed</span></div>
-                  </div>
-                  <div className="flex items-center border-b border-gray-50 py-1.5 text-[8px] text-gray-600 dark:border-gray-800/50 dark:text-gray-400">
-                    <div className="w-[12%]">#170</div><div className="w-[18%] font-bold text-[#01A14B] dark:text-[#8BD3A8]">$5.00</div><div className="w-[35%] truncate pr-1 text-[#0F1F17] dark:text-gray-300">Education Support</div><div className="w-[15%]">9/26/2026</div><div className="w-[20%] text-right"><span className="inline-block rounded border border-white/50 bg-[#E6F4EB]/80 px-1.5 py-0.5 text-[7px] font-bold text-[#01A14B] shadow-sm backdrop-blur-sm dark:border-[#01A14B]/20 dark:bg-[#01A14B]/10 dark:text-[#8BD3A8]">Completed</span></div>
-                  </div>
-                  <div className="flex items-center py-1.5 text-[8px] text-gray-600 dark:text-gray-400">
-                    <div className="w-[12%]">#169</div><div className="w-[18%] font-bold text-[#01A14B] dark:text-[#8BD3A8]">$1.00</div><div className="w-[35%] truncate pr-1 text-[#0F1F17] dark:text-gray-300">Community Health</div><div className="w-[15%]">9/26/2026</div><div className="w-[20%] text-right"><span className="inline-block rounded border border-white/50 bg-[#E6F4EB]/80 px-1.5 py-0.5 text-[7px] font-bold text-[#01A14B] shadow-sm backdrop-blur-sm dark:border-[#01A14B]/20 dark:bg-[#01A14B]/10 dark:text-[#8BD3A8]">Completed</span></div>
-                  </div>
-                  <div className="flex items-center py-1.5 text-[8px] text-gray-600 dark:text-gray-400">
-                    <div className="w-[12%]">#168</div><div className="w-[18%] font-bold text-[#01A14B] dark:text-[#8BD3A8]">$10.00</div><div className="w-[35%] truncate pr-1 text-[#0F1F17] dark:text-gray-300">Support Local Causes</div><div className="w-[15%]">9/26/2026</div><div className="w-[20%] text-right"><span className="inline-block rounded border border-white/50 bg-[#E6F4EB]/80 px-1.5 py-0.5 text-[7px] font-bold text-[#01A14B] shadow-sm backdrop-blur-sm dark:border-[#01A14B]/20 dark:bg-[#01A14B]/10 dark:text-[#8BD3A8]">Completed</span></div>
-                  </div>
-                  <div className="flex items-center py-1.5 text-[8px] text-gray-600 dark:text-gray-400">
-                    <div className="w-[12%]">#167</div><div className="w-[18%] font-bold text-[#01A14B] dark:text-[#8BD3A8]">$100.00</div><div className="w-[35%] truncate pr-1 text-[#0F1F17] dark:text-gray-300">Medical Support</div><div className="w-[15%]">9/26/2026</div><div className="w-[20%] text-right"><span className="inline-block rounded border border-white/50 bg-[#E6F4EB]/80 px-1.5 py-0.5 text-[7px] font-bold text-[#01A14B] shadow-sm backdrop-blur-sm dark:border-[#01A14B]/20 dark:bg-[#01A14B]/10 dark:text-[#8BD3A8]">Completed</span></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Manage Donors */}
-            <div className="flex flex-col rounded-[2rem] border border-white/60 bg-lightprimary dark:bg-primary/30 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10">
-              <div className="">
-                <div className="absolute right-[15%] top-10 z-0 hidden h-16 w-16 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-                  <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-                    <pattern id="dots-hero-1" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-                    <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-1)"></rect>
-                  </svg>
-                </div>
-                <div className="mb-3 flex items-center gap-4">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/50 bg-white text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                    <Icon icon="solar:users-group-two-rounded-bold" className="text-xl" />
-                  </div>
-                  <h3 className="text-lg font-bold tracking-tight text-[#01A14B] dark:text-[#8BD3A8]">Manage Your Donors</h3>
-                </div>
-                <p className="mb-6 pr-2 text-base leading-relaxed text-[#687280] dark:text-gray-400">
-                  See the list of your donors, their total contributions, and latest donations in one place.
-                </p>
-                
-                <div className="mt-auto rounded-xl border border-white/60 bg-white p-4 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                  <div className="mb-3 text-xs font-bold text-[#0F1F17] dark:text-white">Donors</div>
-                  <div className="mb-3 flex gap-2">
-                    <div className="flex w-full max-w-[120px] cursor-pointer items-center justify-between rounded border border-gray-200 bg-white/50 px-2 py-1 text-[8px] text-gray-500 dark:border-gray-700 dark:bg-gray-800/50 dark:text-gray-400">All Campaigns <Icon icon="solar:alt-arrow-down-bold" /></div>
-                    <div className="ml-auto flex w-full max-w-[100px] items-center gap-1 rounded border border-gray-200 bg-white/50 px-2 py-1 text-[8px] text-gray-400 dark:border-gray-700 dark:bg-gray-800/50"><Icon icon="solar:magnifer-bold" /> Search...</div>
-                  </div>
-                  
-                  <div className="w-full">
-                    <div className="mb-1.5 flex border-b border-gray-100 pb-1.5 text-[7px] font-bold text-gray-400 dark:border-gray-800">
-                      <div className="w-[35%]">Donor Details</div><div className="w-[20%] text-center">Donations</div><div className="w-[20%]">Total Given</div><div className="w-[25%] text-right">Latest Donation</div>
-                    </div>
-                    <div className="flex items-center border-b border-gray-50 py-1.5 text-[8px] text-gray-600 dark:border-gray-800/50 dark:text-gray-400">
-                      <div className="flex w-[35%] items-center gap-1.5">
-                        <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[7px] font-bold text-gray-500 dark:bg-gray-800">TU</div>
-                        <span className="truncate text-[8px]">Test User2</span>
-                      </div>
-                      <div className="w-[20%] text-center">2</div>
-                      <div className="w-[20%] font-medium text-[#01A14B] dark:text-[#8BD3A8]">$6.00</div>
-                      <div className="w-[25%] text-right text-[7px]">09/26/2026</div>
-                    </div>
-                    <div className="flex items-center border-b border-gray-50 py-1.5 text-[8px] text-gray-600 dark:border-gray-800/50 dark:text-gray-400">
-                      <div className="flex w-[35%] items-center gap-1.5">
-                        <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[7px] font-bold text-gray-500 dark:bg-gray-800">SA</div>
-                        <span className="truncate text-[8px]">Saeed Abdilahi</span>
-                      </div>
-                      <div className="w-[20%] text-center">1</div>
-                      <div className="w-[20%] font-medium text-[#01A14B] dark:text-[#8BD3A8]">$50.00</div>
-                      <div className="w-[25%] text-right text-[7px]">06/11/2026</div>
-                    </div>
-                    <div className="flex items-center py-1.5 text-[8px] text-gray-600 dark:text-gray-400">
-                      <div className="flex w-[35%] items-center gap-1.5">
-                        <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[7px] font-bold text-gray-500 dark:bg-gray-800">RA</div>
-                        <span className="truncate text-[8px]">Ridwan Ahmed</span>
-                      </div>
-                      <div className="w-[20%] text-center">3</div>
-                      <div className="w-[20%] font-medium text-[#01A14B] dark:text-[#8BD3A8]">$102.00</div>
-                      <div className="w-[25%] text-right text-[7px]">09/01/2026</div>
-                    </div>
-                    <div className="flex items-center py-1.5 text-[8px] text-gray-600 dark:text-gray-400">
-                      <div className="flex w-[35%] items-center gap-1.5">
-                        <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[7px] font-bold text-gray-500 dark:bg-gray-800">AA</div>
-                        <span className="truncate text-[8px]">Abdilahi Abdirisaq</span>
-                      </div>
-                      <div className="w-[20%] text-center">5</div>
-                      <div className="w-[20%] font-medium text-[#01A14B] dark:text-[#8BD3A8]">$50.00</div>
-                      <div className="w-[25%] text-right text-[7px]">09/26/2026</div>
-                    </div>
-                  </div>
-                </div>
-               </div> 
-            </div>
-
-            {/* Withdraw Funds */}
-            <div className="flex flex-col rounded-[2rem] border border-white/60 bg-lightprimary dark:bg-primary/30 p-6 backdrop-blur-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] transition-all duration-300 hover:border-white/80 hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:shadow-[0_8px_32px_0_rgba(0,0,0,0.3)] dark:hover:border-white/20 dark:hover:bg-white/10">
-              <div className="absolute right-[15%] top-10 z-0 hidden h-16 w-16 text-[#8BD3A8]/50 dark:text-[#8BD3A8]/20 md:block">
-                <svg width="100%" height="100%" viewBox="0 0 100 100" fill="currentColor">
-                  <pattern id="dots-hero-1" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="2.5"></circle></pattern>
-                  <rect x="0" y="0" width="100%" height="100%" fill="url(#dots-hero-1)"></rect>
-                </svg>
-              </div>
-              <div className="mb-3 flex items-center gap-4">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/50 bg-white text-[#01A14B] shadow-sm backdrop-blur-md dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20 dark:text-[#8BD3A8]">
-                  <Icon icon="solar:wallet-bold" className="text-xl" />
-                </div>
-                <h3 className="text-lg font-bold tracking-tight text-[#01A14B] dark:text-[#8BD3A8]">Withdraw Your Funds</h3>
-              </div>
-              <p className="mb-6 pr-2 text-base leading-relaxed text-[#687280] dark:text-gray-400">
-                Request a withdrawal and receive your funds directly to your bank account through our secure process.
-              </p>
-              
-              <div className="mt-auto rounded-xl border border-white/60 bg-white p-4 shadow-sm backdrop-blur-md dark:border-white/10 dark:bg-dark/80">
-                <div className="mb-1 text-xs font-bold text-[#0F1F17] dark:text-white">Wallet</div>
-                <div className="mb-4 flex items-end justify-between border-b border-gray-100 pb-3 dark:border-gray-800">
-                  <div>
-                    <div className="text-xl font-black text-[#0F1F17] dark:text-white">$58.90</div>
-                    <div className="text-[8px] text-gray-500">Available to withdraw</div>
-                  </div>
-                  <div className="cursor-pointer rounded bg-[#01A14B] px-3 py-1.5 text-[8px] font-bold text-white shadow-sm transition-colors hover:bg-[#006B30]">Request Withdrawal</div>
-                </div>
-                
-                <div className="mb-4 flex gap-4 border-b border-gray-50 pb-3 text-[8px] dark:border-gray-800/50">
-                  <div>
-                    <div className="mb-0.5 text-gray-500">Net Balance</div>
-                    <div className="text-gray-400 dark:text-gray-300">$170.00</div>
-                  </div>
-                  <div>
-                    <div className="mb-0.5 text-gray-500">Pending Payouts</div>
-                    <div className="font-bold text-yellow-600 dark:text-yellow-500">$111.10</div>
-                  </div>
-                  <div>
-                    <div className="mb-0.5 text-gray-500">Total Withdrawal</div>
-                    <div className="text-gray-400 dark:text-gray-300">$87.13</div>
-                  </div>
-                </div>
-                
-                <div className="mb-2 text-[9px] font-bold text-[#0F1F17] dark:text-white">All Withdrawals</div>
-                <div className="w-full">
-                  <div className="mb-1.5 flex border-b border-gray-100 pb-1.5 text-[8px] font-bold text-gray-400 dark:border-gray-800">
-                    <div className="w-[25%]">Date</div><div className="w-[20%]">Amount</div><div className="w-[25%]">Status</div><div className="w-[30%] text-right">Method</div>
-                  </div>
-                  <div className="flex items-center border-b border-gray-50 py-1 text-[8px] text-gray-600 dark:border-gray-800/50 dark:text-gray-400">
-                    <div className="w-[25%]">Sep 19, 2026</div><div className="w-[20%]">$9.00</div>
-                    <div className="flex w-[25%] items-center gap-1 font-medium text-[#01A14B] dark:text-[#8BD3A8]"><Icon icon="solar:check-circle-bold" /> Completed</div>
-                    <div className="w-[30%] text-right text-[7px]">Bank Transfer</div>
-                  </div>
-                  <div className="flex items-center py-1 text-[8px] text-gray-600 dark:text-gray-400">
-                    <div className="w-[25%]">Sep 17, 2026</div><div className="w-[20%] font-bold">$10.00</div>
-                    <div className="flex w-[25%] items-center gap-1 font-medium text-yellow-500"><Icon icon="solar:clock-circle-bold" /> Pending</div>
-                    <div className="w-[30%] text-right text-[7px]">Bank Transfer</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            
-
-          </div>
-        </section>
-
-        <MakeADifferenceCTA />
-
-        {/* =========================================
-            FAQ SECTION
-        ========================================= */}
-        <section className="mx-auto mt-24 max-w-4xl relative z-10">
-          <div className="mb-10 text-center">
-            <div className="flex items-center justify-center"> 
-              <div className="mb-4 rounded-full bg-[#01A14B]/20 border border-[#01A14B]/30 px-5 py-2 text-xs font-bold uppercase tracking-[0.15em] text-primary dark:text-primary">
-                FAQS
-              </div>
-            </div>
-            <h2 className="mb-4 text-3xl font-black leading-tight tracking-tight text-[#0F1F17] dark:text-white md:text-4xl lg:text-[2.75rem]">
-              Got Questions? <span className="text-[#01A14B]">We're Here to Help</span>
-            </h2>
-            <p className="mx-auto max-w-2xl text-[15px] leading-relaxed text-[#687280] dark:text-gray-300">
-              Find quick answers to the most common questions about fundraising, donations, payments, and campaign management on HiilBox.
-            </p>
-          </div>
-
-          <div className="mb-8 flex w-full items-center rounded-full border border-white/60 bg-white/60 p-1.5 shadow-sm backdrop-blur-md transition-shadow duration-300 hover:shadow-md dark:border-white/10 dark:bg-white/5">
-            <div className="pl-4 text-gray-400">
-              <Icon icon="solar:magnifer-bold" className="text-lg" />
-            </div>
-            <input 
-              type="text" 
-              placeholder="Search for questions..." 
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-transparent px-3 py-2 text-sm text-[#0F1F17] placeholder-gray-400 focus:outline-none dark:text-white" 
-            />
-            <button className="shrink-0 whitespace-nowrap rounded-full bg-[#01A14B] px-8 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#006B30]">
-              Search
-            </button>
-          </div>
-
-          <div className="mb-4 flex w-full items-center gap-2 overflow-x-auto pb-4 scrollbar-hide">
-            {[
-              { id: "general", icon: "solar:chat-round-line-bold", label: "General" },
-              { id: "fundraisers", icon: "solar:users-group-two-rounded-bold", label: "For Fundraisers" },
-              { id: "donors", icon: "solar:heart-bold", label: "For Donors" },
-              { id: "payments", icon: "solar:card-bold", label: "Payments" },
-              { id: "withdrawals", icon: "solar:bank-bold", label: "Withdrawals" },
-              { id: "security", icon: "solar:shield-check-bold", label: "Security" },
-            ].map((tab) => (
-              <button 
-                key={tab.id}
-                onClick={() => handleTabClick(tab.id as keyof typeof faqs)}
-                className={`flex shrink-0 items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold transition-colors ${
-                  activeTab === tab.id 
-                    ? "bg-[#01A14B] text-white" 
-                    : "border border-white/60 bg-white/40 text-gray-600 backdrop-blur-md hover:bg-white/60 dark:border-white/10 dark:bg-white/5 dark:text-gray-300 dark:hover:bg-white/10"
-                }`}
+              <h1
+                id="how-hero-heading"
+                className="mt-2.5 text-[30px] sm:text-[42px] lg:text-[52px] font-extrabold leading-[1.1] tracking-[-0.03em] text-[#0F1F17] dark:text-white"
               >
-                <Icon icon={tab.icon} className="text-lg" /> {tab.label}
-              </button>
-            ))}
+                Turn your cause into verified support in six clear steps
+              </h1>
+
+              <p className="mt-4 sm:mx-auto max-w-[60ch] text-[15.5px] sm:text-[17px] leading-[1.65] text-[#4E5E54] dark:text-gray-300">
+                From setting up your profile and passing identity verification
+                to receiving mobile money or card donations and withdrawing
+                funds, every step is built for clarity and trust.
+              </p>
+
+              {/* Primary Hero Actions */}
+              <div className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center sm:justify-center gap-3">
+                <Link
+                  href="/signup?type=fundraiser"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-full bg-[#01A14B] px-7 py-3 text-[15px] font-extrabold text-white transition-colors hover:bg-[#018B41] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#01A14B]"
+                >
+                  Start a fundraiser
+                </Link>
+                <a
+                  href="#steps"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-full border border-[#D5E0D8] dark:border-[#243A2E] bg-[#F6F9F7] dark:bg-[#13221B] px-7 py-3 text-[15px] font-bold text-[#0F1F17] dark:text-white transition-colors hover:border-[#01A14B] hover:text-[#018B41] dark:hover:text-[#34D399]"
+                >
+                  See the 6 steps
+                </a>
+              </div>
+            </div>
+
+            {/* Responsive 6-Step Overview Strip (2x3 on phones, 3x2 on tablets, 6-across on desktop) */}
+            <div className="mt-10 sm:mt-12 rounded-2xl border border-[#E2EAE4] dark:border-[#1E3127] bg-[#F6F9F7] dark:bg-[#111E17] p-3.5 sm:p-5">
+              <ol className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 sm:gap-3">
+                {JOURNEY_STEPS_SUMMARY.map((item) => (
+                  <li key={item.num} className="min-w-0">
+                    <a
+                      href={`#step-${item.num}`}
+                      className="group flex items-center gap-2.5 rounded-xl bg-white dark:bg-[#16271E] px-3 py-2.5 border border-[#E5ECE7] dark:border-[#21362B] transition-colors hover:border-[#01A14B]"
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[11px] font-extrabold text-[#018B41] dark:text-[#34D399] group-hover:bg-[#01A14B] group-hover:text-white transition-colors">
+                        {item.num}
+                      </span>
+                      <span className="truncate text-xs sm:text-[13px] font-bold text-[#14261C] dark:text-gray-200">
+                        {item.label}
+                      </span>
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        {/* =====================================================
+            2. THE 6 STEPS GRID (FLUID & OVERFLOW-PROOF)
+        ===================================================== */}
+        <section
+          id="steps"
+          aria-labelledby="steps-section-heading"
+          className="mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16 lg:pt-24"
+        >
+          <div className="mb-8 sm:mb-12 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="max-w-xl">
+              <h2
+                id="steps-section-heading"
+                className="text-[24px] sm:text-[32px] lg:text-[36px] font-extrabold leading-[1.15] tracking-[-0.025em] text-[#0F1F17] dark:text-white"
+              >
+                How a fundraiser moves from idea to payout
+              </h2>
+            </div>
+            <p className="max-w-[44ch] text-sm sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+              Zero upfront fees to launch. Every organizer is verified before
+              funds move.
+            </p>
           </div>
 
-          <div className="w-full space-y-3">
-            {displayedFaqs.length > 0 ? (
-              displayedFaqs.map((faq, index) => {
-                const isOpen = openAccordion === index;
-                return (
-                  <div key={index} className={`overflow-hidden rounded-xl border backdrop-blur-xl transition-all duration-300 ${
-                    isOpen 
-                      ? "border-[#8BD3A8]/30 bg-[#E6F4EB]/80 dark:border-[#01A14B]/30 dark:bg-[#01A14B]/20" 
-                      : "border-white/60 bg-white/40 hover:border-white/80 dark:border-white/10 dark:bg-white/5 dark:hover:border-white/20"
-                  }`}>
-                    <button 
-                      onClick={() => handleAccordionClick(index)}
-                      className="group flex w-full items-center justify-between px-5 py-4 text-left focus:outline-none"
-                    >
-                      <div className="flex items-center gap-4">
-                        <div className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-bold transition-colors ${
-                          isOpen 
-                            ? "border-transparent bg-[#8BD3A8]/40 text-[#006B30] dark:bg-[#01A14B]/40 dark:text-[#8BD3A8]" 
-                            : "border-white/50 bg-white/50 text-gray-500 group-hover:bg-[#E6F4EB] group-hover:text-[#01A14B] dark:border-white/10 dark:bg-white/10 dark:text-gray-400 dark:group-hover:bg-[#01A14B]/20"
-                        }`}>
-                          {index + 1}
-                        </div>
-                        <span className={`text-[15px] font-bold transition-colors ${
-                          isOpen ? "text-[#01A14B] dark:text-[#8BD3A8]" : "text-[#0F1F17] group-hover:text-[#01A14B] dark:text-white dark:group-hover:text-[#8BD3A8]"
-                        }`}>
-                          {faq.q}
+          <div className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2">
+            {/* ---------- STEP 01 ---------- */}
+            <article
+              id="step-01"
+              className="scroll-mt-24 flex flex-col justify-between gap-6 rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 lg:p-8 shadow-[0_6px_24px_rgba(15,31,23,0.03)] sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 sm:w-[46%]">
+                <div className="inline-flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:user-plus-bold" className="h-5 w-5" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                    Step 01
+                  </span>
+                </div>
+
+                <h3 className="mt-3.5 text-[19px] sm:text-[21px] font-extrabold leading-snug text-[#0F1F17] dark:text-white">
+                  Create your HiilBox account
+                </h3>
+                <p className="mt-2 text-[14.5px] sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Register with your email and phone number to set up your
+                  organizer profile in under two minutes.
+                </p>
+              </div>
+
+              {/* Fluid UI Preview */}
+              <div className="w-full min-w-0 sm:w-[54%]">
+                <div className="rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-gray-300 dark:bg-gray-600" />
+                      <span className="h-2 w-2 rounded-full bg-gray-300 dark:bg-gray-600" />
+                      <span className="h-2 w-2 rounded-full bg-gray-300 dark:bg-gray-600" />
+                    </div>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2.5 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                      <Icon icon="solar:user-circle-bold" className="h-3.5 w-3.5" />
+                      Organizer
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2.5 rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2 text-xs text-[#526358] dark:text-gray-300">
+                      <Icon
+                        icon="solar:user-rounded-linear"
+                        className="h-4 w-4 shrink-0 text-[#01A14B]"
+                      />
+                      <span className="truncate">Amina Hassan</span>
+                    </div>
+                    <div className="flex items-center gap-2.5 rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2 text-xs text-[#526358] dark:text-gray-300">
+                      <Icon
+                        icon="solar:letter-linear"
+                        className="h-4 w-4 shrink-0 text-[#01A14B]"
+                      />
+                      <span className="truncate">amina@example.com</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex h-9 items-center justify-center rounded-xl bg-[#01A14B] text-xs font-extrabold text-white">
+                    Create account
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            {/* ---------- STEP 02 ---------- */}
+            <article
+              id="step-02"
+              className="scroll-mt-24 flex flex-col justify-between gap-6 rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 lg:p-8 shadow-[0_6px_24px_rgba(15,31,23,0.03)] sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 sm:w-[46%]">
+                <div className="inline-flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:pen-new-square-bold" className="h-5 w-5" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                    Step 02
+                  </span>
+                </div>
+
+                <h3 className="mt-3.5 text-[19px] sm:text-[21px] font-extrabold leading-snug text-[#0F1F17] dark:text-white">
+                  Tell your story
+                </h3>
+                <p className="mt-2 text-[14.5px] sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Set your target goal, upload photos or an MP4 story video,
+                  and explain clearly how every dollar will help.
+                </p>
+              </div>
+
+              <div className="w-full min-w-0 sm:w-[54%]">
+                <div className="rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                  <div className="grid grid-cols-12 items-center gap-3">
+                    <div className="col-span-5 flex aspect-[4/3] flex-col items-center justify-center rounded-xl bg-[#032D18] text-white relative overflow-hidden">
+                      <Icon
+                        icon="solar:play-circle-bold"
+                        className="h-8 w-8 text-[#34D399]"
+                      />
+                      <span className="mt-1 text-[11px] font-semibold text-emerald-100/90">
+                        Story video
+                      </span>
+                    </div>
+
+                    <div className="col-span-7 min-w-0">
+                      <div className="text-xs font-semibold text-[#5E7065] dark:text-gray-400">
+                        Fundraising goal
+                      </div>
+                      <div className="mt-0.5 text-xl sm:text-2xl font-extrabold tracking-tight text-[#0F1F17] dark:text-white">
+                        $5,000
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] dark:border-[#22382C] bg-white dark:bg-[#13221B] px-2 py-1 text-[11px] font-semibold text-[#2E4035] dark:text-gray-300">
+                          <Icon icon="solar:gallery-bold" className="h-3.5 w-3.5 text-[#01A14B]" />
+                          Photos
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] dark:border-[#22382C] bg-white dark:bg-[#13221B] px-2 py-1 text-[11px] font-semibold text-[#2E4035] dark:text-gray-300">
+                          <Icon icon="solar:videocamera-record-bold" className="h-3.5 w-3.5 text-[#01A14B]" />
+                          Video
                         </span>
                       </div>
-                      <Icon 
-                        icon={isOpen ? "solar:alt-arrow-up-bold" : "solar:alt-arrow-down-bold"} 
-                        className={`shrink-0 transition-transform duration-300 ${
-                          isOpen ? "text-[#01A14B] dark:text-[#8BD3A8]" : "text-gray-400 group-hover:text-[#01A14B] dark:group-hover:text-[#8BD3A8]"
-                        }`} 
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            {/* ---------- STEP 03 ---------- */}
+            <article
+              id="step-03"
+              className="scroll-mt-24 flex flex-col justify-between gap-6 rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 lg:p-8 shadow-[0_6px_24px_rgba(15,31,23,0.03)] sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 sm:w-[46%]">
+                <div className="inline-flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:shield-check-bold" className="h-5 w-5" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                    Step 03
+                  </span>
+                </div>
+
+                <h3 className="mt-3.5 text-[19px] sm:text-[21px] font-extrabold leading-snug text-[#0F1F17] dark:text-white">
+                  Verification and review
+                </h3>
+                <p className="mt-2 text-[14.5px] sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Submit your ID and supporting documents. Our team reviews
+                  every fundraiser by hand before it goes live.
+                </p>
+              </div>
+
+              <div className="w-full min-w-0 sm:w-[54%]">
+                <div className="rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-[#0F1F17] dark:text-white">
+                      KYC Checklist
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#01A14B] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                      <Icon icon="solar:check-read-linear" className="h-3.5 w-3.5" />
+                      Approved
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {[
+                      { icon: "solar:id-card-bold", label: "Government ID & selfie" },
+                      { icon: "solar:document-text-bold", label: "Supporting evidence" },
+                      { icon: "solar:wallet-2-bold", label: "Verified payout account" },
+                    ].map((row) => (
+                      <div
+                        key={row.label}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2"
+                      >
+                        <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-[#2B3D32] dark:text-gray-200">
+                          <Icon
+                            icon={row.icon}
+                            className="h-4 w-4 shrink-0 text-[#01A14B]"
+                          />
+                          <span className="truncate">{row.label}</span>
+                        </span>
+                        <Icon
+                          icon="solar:check-circle-bold"
+                          className="h-4 w-4 shrink-0 text-[#01A14B] dark:text-[#34D399]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            {/* ---------- STEP 04 ---------- */}
+            <article
+              id="step-04"
+              className="scroll-mt-24 flex flex-col justify-between gap-6 rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 lg:p-8 shadow-[0_6px_24px_rgba(15,31,23,0.03)] sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 sm:w-[46%]">
+                <div className="inline-flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:share-circle-bold" className="h-5 w-5" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                    Step 04
+                  </span>
+                </div>
+
+                <h3 className="mt-3.5 text-[19px] sm:text-[21px] font-extrabold leading-snug text-[#0F1F17] dark:text-white">
+                  Share your campaign
+                </h3>
+                <p className="mt-2 text-[14.5px] sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Use built-in WhatsApp, Facebook, X, and direct link tools to
+                  reach family, diaspora networks, and supporters worldwide.
+                </p>
+              </div>
+
+              <div className="w-full min-w-0 sm:w-[54%]">
+                <div className="rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#DCE6DF] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2">
+                    <span className="truncate text-xs font-medium text-[#526358] dark:text-gray-300">
+                      hiilbox.com/campaign/clean-water
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                      <Icon icon="solar:copy-bold" className="h-3 w-3" />
+                      Copy
+                    </span>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-4 gap-2">
+                    {[
+                      {
+                        label: "WhatsApp",
+                        icon: "fa-brands:whatsapp",
+                        bg: "bg-[#25D366] text-white",
+                      },
+                      {
+                        label: "Facebook",
+                        icon: "fa-brands:facebook-f",
+                        bg: "bg-[#1877F2] text-white",
+                      },
+                      {
+                        label: "X",
+                        icon: "fa-brands:x-twitter",
+                        bg: "bg-[#0F171A] text-white dark:bg-white/15",
+                      },
+                      {
+                        label: "QR / Link",
+                        icon: "solar:share-bold",
+                        bg: "bg-white dark:bg-[#16271E] text-[#14261C] dark:text-gray-200 border border-[#DCE6DF] dark:border-[#243B2F]",
+                      },
+                    ].map((net) => (
+                      <div
+                        key={net.label}
+                        className="flex flex-col items-center gap-1"
+                      >
+                        <span
+                          className={`flex h-9 w-9 items-center justify-center rounded-full shadow-xs ${net.bg}`}
+                        >
+                          <Icon icon={net.icon} className="h-4 w-4" />
+                        </span>
+                        <span className="truncate text-[11px] font-semibold text-[#526358] dark:text-gray-400">
+                          {net.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            {/* ---------- STEP 05 ---------- */}
+            <article
+              id="step-05"
+              className="scroll-mt-24 flex flex-col justify-between gap-6 rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 lg:p-8 shadow-[0_6px_24px_rgba(15,31,23,0.03)] sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 sm:w-[46%]">
+                <div className="inline-flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:hand-money-bold" className="h-5 w-5" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                    Step 05
+                  </span>
+                </div>
+
+                <h3 className="mt-3.5 text-[19px] sm:text-[21px] font-extrabold leading-snug text-[#0F1F17] dark:text-white">
+                  Receive donations globally &amp; locally
+                </h3>
+                <p className="mt-2 text-[14.5px] sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Accept instant contributions via regional mobile money
+                  wallets alongside international Visa and Mastercard cards.
+                </p>
+              </div>
+
+              <div className="w-full min-w-0 sm:w-[54%]">
+                <div className="rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-[#0F1F17] dark:text-white">
+                      Active Gateways
+                    </span>
+                    <span className="text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                      USD &amp; SLSH
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { badge: "ZAAD", name: "Zaad Service", color: "bg-[#00A651]" },
+                      { badge: "EVC", name: "EVC Plus", color: "bg-[#00529B]" },
+                      { badge: "SAHAL", name: "Sahal / eDahab", color: "bg-[#D97706]" },
+                      { badge: "CARD", name: "Visa & Mastercard", color: "bg-[#16324F]" },
+                    ].map((gw) => (
+                      <div
+                        key={gw.badge}
+                        className="flex flex-col justify-between rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold text-white ${gw.color}`}
+                          >
+                            {gw.badge}
+                          </span>
+                          <span className="h-2 w-2 rounded-full bg-[#01A14B]" />
+                        </div>
+                        <span className="mt-2 truncate text-xs font-semibold text-[#2B3D32] dark:text-gray-200">
+                          {gw.name}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            {/* ---------- STEP 06 ---------- */}
+            <article
+              id="step-06"
+              className="scroll-mt-24 flex flex-col justify-between gap-6 rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 lg:p-8 shadow-[0_6px_24px_rgba(15,31,23,0.03)] sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 sm:w-[46%]">
+                <div className="inline-flex items-center gap-2.5">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:banknote-2-bold" className="h-5 w-5" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                    Step 06
+                  </span>
+                </div>
+
+                <h3 className="mt-3.5 text-[19px] sm:text-[21px] font-extrabold leading-snug text-[#0F1F17] dark:text-white">
+                  Request your payout
+                </h3>
+                <p className="mt-2 text-[14.5px] sm:text-[15px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Withdraw cleared funds from your HiilBox Wallet directly to
+                  your verified local bank account or mobile money wallet.
+                </p>
+              </div>
+
+              <div className="w-full min-w-0 sm:w-[54%]">
+                <div className="rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-semibold text-[#5E7065] dark:text-gray-400">
+                        Available balance
+                      </div>
+                      <div className="text-lg sm:text-xl font-extrabold text-[#0F1F17] dark:text-white">
+                        $4,680.00
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2.5 py-1 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                      <Icon icon="solar:check-circle-bold" className="h-3.5 w-3.5" />
+                      Ready
+                    </span>
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2 text-xs">
+                    <span className="flex min-w-0 items-center gap-2 font-semibold text-[#2B3D32] dark:text-gray-200">
+                      <Icon
+                        icon="solar:wallet-money-bold"
+                        className="h-4 w-4 shrink-0 text-[#01A14B]"
+                      />
+                      <span className="truncate">Verified Bank / Wallet</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                      2–5 days
+                    </span>
+                  </div>
+
+                  <div className="mt-3 flex h-9 items-center justify-center rounded-xl bg-[#032D18] dark:bg-[#01A14B] text-xs font-extrabold text-white">
+                    Request payout
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        {/* =====================================================
+            3. ORGANIZER WORKSPACE & PLATFORM FEATURES
+        ===================================================== */}
+        <section
+          aria-labelledby="features-section-heading"
+          className="mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8 pt-16 sm:pt-20 lg:pt-28 pb-16 sm:pb-20 lg:pb-24 [content-visibility:auto] [contain-intrinsic-size:1px_900px]"
+        >
+          <div className="mx-auto max-w-2xl text-left sm:text-center">
+            <p className="text-sm font-semibold text-[#018B41] dark:text-[#34D399]">
+              Organizer dashboard
+            </p>
+            <h2
+              id="features-section-heading"
+              className="mt-2 text-[24px] sm:text-[32px] lg:text-[40px] font-extrabold leading-[1.15] tracking-[-0.025em] text-[#0F1F17] dark:text-white"
+            >
+              Everything you need to run and track your campaign
+            </h2>
+            <p className="mt-3.5 text-[15px] sm:text-base leading-relaxed text-[#526358] dark:text-gray-300">
+              Monitor gross and net donations in real time, publish media-rich
+              stories, stay connected with supporters, and request payouts from
+              one clean workspace.
+            </p>
+          </div>
+
+          {/* Top Row: 2 Wide Feature Cards */}
+          <div className="mt-10 sm:mt-12 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Feature 1: Dashboard Analytics */}
+            <div className="flex flex-col justify-between rounded-3xl border border-[#CFE5D7] dark:border-[#1E382B] bg-[#EAF5EE] dark:bg-[#112119] p-5 sm:p-7 lg:p-8 lg:col-span-7">
+              <div>
+                <div className="flex items-center gap-3.5">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399] shadow-xs">
+                    <Icon icon="solar:chart-square-bold" className="h-6 w-6" />
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#0F1F17] dark:text-white">
+                    Real-time dashboard analytics
+                  </h3>
+                </div>
+                <p className="mt-3 max-w-[56ch] text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#43564B] dark:text-gray-300">
+                  Track gross raised, net balance after gateway fees, average
+                  gift size, and daily momentum at a glance.
+                </p>
+              </div>
+
+              {/* Responsive Analytics Mockup (2x2 KPIs on mobile -> 4x1 on sm+) */}
+              <div className="mt-6 rounded-2xl border border-[#DCE8E0] dark:border-[#21382C] bg-white dark:bg-[#0D1712] p-4 sm:p-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-[#0F1F17] dark:text-white">
+                    Campaign overview
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE4] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#14231B] px-2.5 py-1 text-xs font-semibold text-[#526358] dark:text-gray-300">
+                    <Icon icon="solar:calendar-linear" className="h-3.5 w-3.5" />
+                    Last 30 days
+                  </span>
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+                  <div className="rounded-xl bg-[#F0F9FF] dark:bg-sky-950/40 p-3">
+                    <div className="text-[11px] font-semibold text-[#526358] dark:text-gray-400">
+                      Gross raised
+                    </div>
+                    <div className="mt-1 text-sm sm:text-base font-extrabold text-[#0369A1] dark:text-sky-300">
+                      $9,250
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#ECFDF3] dark:bg-emerald-950/40 p-3">
+                    <div className="text-[11px] font-semibold text-[#526358] dark:text-gray-400">
+                      Net balance
+                    </div>
+                    <div className="mt-1 text-sm sm:text-base font-extrabold text-[#018B41] dark:text-emerald-300">
+                      $8,860
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#FAF5FF] dark:bg-purple-950/40 p-3">
+                    <div className="text-[11px] font-semibold text-[#526358] dark:text-gray-400">
+                      Avg. gift
+                    </div>
+                    <div className="mt-1 text-sm sm:text-base font-extrabold text-[#6B21A8] dark:text-purple-300">
+                      $28.90
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#FFFBEB] dark:bg-amber-950/40 p-3">
+                    <div className="text-[11px] font-semibold text-[#526358] dark:text-gray-400">
+                      Supporters
+                    </div>
+                    <div className="mt-1 text-sm sm:text-base font-extrabold text-[#B45309] dark:text-amber-300">
+                      320
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-5">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-bold text-[#2E4035] dark:text-gray-300">
+                      Donation volume
+                    </span>
+                    <span className="font-semibold text-[#018B41] dark:text-[#34D399]">
+                      +24% this week
+                    </span>
+                  </div>
+                  {ANALYTICS_SPARKLINE_SVG}
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] font-medium text-[#6C7D72] dark:text-gray-400">
+                    <span>Week 1</span>
+                    <span>Week 2</span>
+                    <span>Week 3</span>
+                    <span>Week 4</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Feature 2: Guided Campaign Builder */}
+            <div className="flex flex-col justify-between rounded-3xl border border-[#CFE5D7] dark:border-[#1E382B] bg-[#EAF5EE] dark:bg-[#112119] p-5 sm:p-7 lg:p-8 lg:col-span-5">
+              <div>
+                <div className="flex items-center gap-3.5">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399] shadow-xs">
+                    <Icon icon="solar:pen-bold" className="h-6 w-6" />
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#0F1F17] dark:text-white">
+                    Guided campaign builder
+                  </h3>
+                </div>
+                <p className="mt-3 text-[14.5px] sm:text-[15.5px] leading-relaxed text-[#43564B] dark:text-gray-300">
+                  Draft your title and story, attach high-resolution photos or
+                  vertical MP4 video, and choose your category in minutes.
+                </p>
+              </div>
+
+              {/* Mobile-First Stacked Builder Mockup */}
+              <div className="mt-6 rounded-2xl border border-[#DCE8E0] dark:border-[#21382C] bg-white dark:bg-[#0D1712] p-4 sm:p-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EDF2EE] dark:border-[#1D3025] pb-3">
+                  <span className="text-xs sm:text-sm font-extrabold text-[#0F1F17] dark:text-white">
+                    Edit campaign
+                  </span>
+                  <div className="flex items-center gap-1.5 text-xs font-bold">
+                    <span className="rounded-lg bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2.5 py-1 text-[#018B41] dark:text-[#34D399]">
+                      Story
+                    </span>
+                    <span className="rounded-lg px-2 py-1 text-[#6C7D72] dark:text-gray-400">
+                      Goal
+                    </span>
+                    <span className="rounded-lg px-2 py-1 text-[#6C7D72] dark:text-gray-400">
+                      Media
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-3.5 space-y-3">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#5E7065] dark:text-gray-400">
+                      Campaign title
+                    </div>
+                    <div className="mt-1 rounded-xl border border-[#E2EAE4] dark:border-[#21362B] bg-[#F8FBF9] dark:bg-[#13221B] px-3 py-2 text-xs font-semibold text-[#0F1F17] dark:text-gray-100">
+                      Clean Water Borehole for Rural Families
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="flex items-center gap-2.5 rounded-xl border border-dashed border-[#BFD4C7] dark:border-[#294637] bg-[#F8FBF9] dark:bg-[#13221B] p-3">
+                      <Icon
+                        icon="solar:gallery-send-bold"
+                        className="h-5 w-5 shrink-0 text-[#01A14B]"
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-[#0F1F17] dark:text-white">
+                          Cover photos
+                        </div>
+                        <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                          JPG, PNG, WebP
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 rounded-xl border border-dashed border-[#BFD4C7] dark:border-[#294637] bg-[#F8FBF9] dark:bg-[#13221B] p-3">
+                      <Icon
+                        icon="solar:videocamera-record-bold"
+                        className="h-5 w-5 shrink-0 text-[#01A14B]"
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-[#0F1F17] dark:text-white">
+                          Story video
+                        </div>
+                        <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                          MP4 or YouTube
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-xl border border-[#E2EAE4] dark:border-[#21362B] px-3 py-2">
+                      <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                        Category
+                      </div>
+                      <div className="mt-0.5 truncate text-xs font-bold text-[#0F1F17] dark:text-white">
+                        Community Water
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#E2EAE4] dark:border-[#21362B] px-3 py-2">
+                      <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                        Target goal
+                      </div>
+                      <div className="mt-0.5 truncate text-xs font-bold text-[#018B41] dark:text-[#34D399]">
+                        $12,000 USD
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Row: 3 Equal Cards (1 col mobile -> 2 col md -> 3 col lg so inner previews never cramp) */}
+          <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+            {/* Feature 3: Manage Donations */}
+            <div className="flex flex-col justify-between rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 shadow-[0_6px_24px_rgba(15,31,23,0.03)]">
+              <div>
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:hand-heart-bold" className="h-5 w-5" />
+                  </span>
+                  <h3 className="text-lg sm:text-xl font-extrabold text-[#0F1F17] dark:text-white">
+                    Manage donations
+                  </h3>
+                </div>
+                <p className="mt-2.5 text-[14.5px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  Follow every contribution as it arrives with clear payment
+                  status, original currency, and campaign attribution.
+                </p>
+              </div>
+
+              <div className="mt-6 rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#0F1F17] dark:text-white">
+                    Recent donations
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#018B41] dark:text-[#34D399]">
+                    Live sync
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {[
+                    { id: "#274", title: "Clean Water Well", amt: "$50.00" },
+                    { id: "#273", title: "Medical Care Fund", amt: "$100.00" },
+                    { id: "#272", title: "Scholarship Appeal", amt: "$25.00" },
+                  ].map((don) => (
+                    <div
+                      key={don.id}
+                      className="flex items-center justify-between gap-2.5 rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-[#0F1F17] dark:text-white">
+                          {don.title}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#6C7D72] dark:text-gray-400">
+                          {don.id} · Completed
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-lg bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2.5 py-1 text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                        {don.amt}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Feature 4: Supporter Directory */}
+            <div className="flex flex-col justify-between rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 shadow-[0_6px_24px_rgba(15,31,23,0.03)]">
+              <div>
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon
+                      icon="solar:users-group-two-rounded-bold"
+                      className="h-5 w-5"
+                    />
+                  </span>
+                  <h3 className="text-lg sm:text-xl font-extrabold text-[#0F1F17] dark:text-white">
+                    Know your supporters
+                  </h3>
+                </div>
+                <p className="mt-2.5 text-[14.5px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  See repeat donors, total contributions per supporter, and
+                  anonymous gifts while respecting donor privacy.
+                </p>
+              </div>
+
+              <div className="mt-6 rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#0F1F17] dark:text-white">
+                    Top supporters
+                  </span>
+                  <span className="text-[11px] font-medium text-[#6C7D72] dark:text-gray-400">
+                    All campaigns
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {[
+                    { initials: "RA", name: "Ridwan Ahmed", gifts: "3 gifts", total: "$102.00" },
+                    { initials: "SA", name: "Saeed Abdilahi", gifts: "1 gift", total: "$50.00" },
+                    { initials: "AA", name: "Abdilahi Abdirisaq", gifts: "5 gifts", total: "$50.00" },
+                  ].map((donor) => (
+                    <div
+                      key={donor.name}
+                      className="flex items-center justify-between gap-2.5 rounded-xl border border-[#E4ECE6] dark:border-[#1E3127] bg-white dark:bg-[#13221B] px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[11px] font-extrabold text-[#018B41] dark:text-[#34D399]">
+                          {donor.initials}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-[#0F1F17] dark:text-white">
+                            {donor.name}
+                          </div>
+                          <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                            {donor.gifts}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-extrabold text-[#018B41] dark:text-[#34D399]">
+                        {donor.total}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Feature 5: Wallet & Withdrawals */}
+            <div className="flex flex-col justify-between rounded-3xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] p-5 sm:p-7 shadow-[0_6px_24px_rgba(15,31,23,0.03)] md:col-span-2 lg:col-span-1">
+              <div>
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E8F6EE] dark:bg-[#01A14B]/20 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:wallet-bold" className="h-5 w-5" />
+                  </span>
+                  <h3 className="text-lg sm:text-xl font-extrabold text-[#0F1F17] dark:text-white">
+                    Transparent wallet payouts
+                  </h3>
+                </div>
+                <p className="mt-2.5 text-[14.5px] leading-relaxed text-[#526358] dark:text-gray-400">
+                  View available, pending, and paid-out balances clearly and
+                  withdraw directly to your verified local account.
+                </p>
+              </div>
+
+              <div className="mt-6 rounded-2xl border border-[#E5EDE7] dark:border-[#22382C] bg-[#F8FBF9] dark:bg-[#0D1712] p-4">
+                <div className="flex items-center justify-between gap-2 border-b border-[#E5EDE7] dark:border-[#1E3127] pb-3">
+                  <div>
+                    <div className="text-[11px] font-medium text-[#6C7D72] dark:text-gray-400">
+                      Available to withdraw
+                    </div>
+                    <div className="mt-0.5 text-xl font-extrabold text-[#0F1F17] dark:text-white">
+                      $1,240.00
+                    </div>
+                  </div>
+                  <span className="rounded-xl bg-[#01A14B] px-3 py-1.5 text-xs font-extrabold text-white">
+                    Withdraw
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                  <div className="rounded-xl bg-white dark:bg-[#13221B] border border-[#E4ECE6] dark:border-[#1E3127] p-2.5">
+                    <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                      Pending settlement
+                    </div>
+                    <div className="mt-0.5 font-bold text-[#B45309] dark:text-amber-300">
+                      $185.00
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white dark:bg-[#13221B] border border-[#E4ECE6] dark:border-[#1E3127] p-2.5">
+                    <div className="text-[11px] text-[#6C7D72] dark:text-gray-400">
+                      Total withdrawn
+                    </div>
+                    <div className="mt-0.5 font-bold text-[#018B41] dark:text-[#34D399]">
+                      $3,420.00
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* =====================================================
+            4. SHARED CALL TO ACTION BANNER
+        ===================================================== */}
+        <div className="w-full">
+          <MakeADifferenceCTA />
+        </div>
+
+        {/* =====================================================
+            5. FREQUENTLY ASKED QUESTIONS
+        ===================================================== */}
+        <section
+          id="faqs"
+          aria-labelledby="faq-section-heading"
+          className="mx-auto w-full max-w-[920px] px-4 sm:px-6 lg:px-8 py-16 sm:py-20 lg:py-24 [content-visibility:auto] [contain-intrinsic-size:1px_800px]"
+        >
+          <div className="text-left sm:text-center">
+            <p className="text-sm font-semibold text-[#018B41] dark:text-[#34D399]">
+              Frequently asked questions
+            </p>
+            <h2
+              id="faq-section-heading"
+              className="mt-2 text-[24px] sm:text-[32px] lg:text-[38px] font-extrabold leading-[1.15] tracking-[-0.025em] text-[#0F1F17] dark:text-white"
+            >
+              Answers to common questions
+            </h2>
+            <p className="mt-3 sm:mx-auto max-w-[56ch] text-[15px] sm:text-base leading-relaxed text-[#526358] dark:text-gray-300">
+              Search across all topics or browse by category to learn how
+              campaigns, donations, mobile money payments, and payouts work.
+            </p>
+          </div>
+
+          {/* Search Pill (16px font-size prevents iOS Safari & Chrome input zoom) */}
+          <div className="mt-7 sm:mt-8">
+            <div className="relative flex items-center rounded-full border border-[#D6E1D9] dark:border-[#22382C] bg-white dark:bg-[#121F18] p-1.5 shadow-[0_2px_10px_rgba(15,31,23,0.04)] focus-within:border-[#01A14B] focus-within:ring-2 focus-within:ring-[#01A14B]/20">
+              <Icon
+                icon="solar:magnifer-linear"
+                className="pointer-events-none ml-4 h-5 w-5 shrink-0 text-[#66776C] dark:text-gray-400"
+              />
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchQuery) {
+                    setSearchQuery("");
+                  }
+                }}
+                placeholder="Search questions (e.g. ZAAD, verification, payout, anonymous)..."
+                aria-label="Search frequently asked questions"
+                style={{ fontSize: "16px" }}
+                className="h-11 sm:h-12 w-full bg-transparent px-3 text-base sm:text-[15px] text-[#0F1F17] dark:text-white placeholder:text-[#738379] dark:placeholder:text-gray-400 outline-none [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchQuery.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  aria-label="Clear search"
+                  className="mr-1.5 flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#66776C] hover:bg-gray-100 hover:text-[#0F1F17] dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-white"
+                >
+                  <Icon icon="solar:close-circle-bold" className="h-5 w-5" />
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Category Filter Pills with Mobile Left/Right Arrows & Synced Scrollbar */}
+          {!isSearching ? (
+            <FaqCategoryTabs
+              activeTab={activeTab}
+              onSelectTab={handleTabClick}
+            />
+          ) : (
+            <div className="mt-5 flex items-center justify-between gap-2 px-1 text-xs sm:text-sm">
+              <span className="font-semibold text-[#4E5E54] dark:text-gray-300">
+                Showing {displayedFaqs.length}{" "}
+                {displayedFaqs.length === 1 ? "match" : "matches"} across all
+                categories
+              </span>
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                className="cursor-pointer font-bold text-[#018B41] hover:underline dark:text-[#34D399]"
+              >
+                Reset search
+              </button>
+            </div>
+          )}
+
+          {/* Accordion List */}
+          <div className="mt-4 space-y-3">
+            {displayedFaqs.length > 0 ? (
+              displayedFaqs.map((faq, index) => {
+                const isOpen =
+                  openFaqId === faq.id ||
+                  (isSearching && displayedFaqs.length <= 2);
+
+                return (
+                  <div
+                    key={faq.id}
+                    className={`overflow-hidden rounded-2xl border transition-colors duration-150 ${
+                      isOpen
+                        ? "border-[#01A14B]/45 bg-white dark:border-[#01A14B]/50 dark:bg-[#13231B]"
+                        : "border-[#E1E9E3] bg-white hover:border-[#BFD6C8] dark:border-[#1E3127] dark:bg-[#121F18] dark:hover:border-[#2C4739]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      id={`how-faq-btn-${faq.id}`}
+                      aria-expanded={isOpen}
+                      aria-controls={`how-faq-panel-${faq.id}`}
+                      onClick={() => handleToggleFaq(faq.id)}
+                      className="flex w-full cursor-pointer items-start justify-between gap-3.5 px-4 sm:px-6 py-4 sm:py-5 text-left focus-visible:outline-none"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-4">
+                        <span
+                          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold transition-colors ${
+                            isOpen
+                              ? "bg-[#01A14B] text-white"
+                              : "bg-[#EEF5F0] text-[#4E5E54] dark:bg-[#1B2E24] dark:text-gray-400"
+                          }`}
+                        >
+                          {index + 1}
+                        </span>
+
+                        <div className="min-w-0 flex-1">
+                          {isSearching ? (
+                            <span className="mb-1 inline-block rounded-md bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                              {faq.categoryLabel}
+                            </span>
+                          ) : null}
+                          <span
+                            className={`block text-[15px] sm:text-base font-bold leading-snug ${
+                              isOpen
+                                ? "text-[#018B41] dark:text-[#34D399]"
+                                : "text-[#0F1F17] dark:text-white"
+                            }`}
+                          >
+                            <HighlightMatch
+                              text={faq.q}
+                              query={isSearching ? deferredQuery : ""}
+                            />
+                          </span>
+                        </div>
+                      </div>
+
+                      <Icon
+                        icon="solar:alt-arrow-down-linear"
+                        className={`mt-1 h-5 w-5 shrink-0 transition-transform duration-200 ${
+                          isOpen
+                            ? "rotate-180 text-[#01A14B] dark:text-[#34D399]"
+                            : "text-[#6C7D72] dark:text-gray-400"
+                        }`}
                       />
                     </button>
-                    {isOpen && (
-                      <div className="block px-5 pb-5 pl-[3.25rem] text-[14px] leading-relaxed text-[#687280] dark:text-gray-300">
-                        {faq.a}
+
+                    {isOpen ? (
+                      <div
+                        id={`how-faq-panel-${faq.id}`}
+                        role="region"
+                        aria-labelledby={`how-faq-btn-${faq.id}`}
+                        className="px-4 pb-5 pt-0 sm:px-6 sm:pl-[3.75rem]"
+                      >
+                        <p className="max-w-[68ch] text-[14.5px] sm:text-[15px] leading-[1.7] text-[#46574D] dark:text-gray-300">
+                          <HighlightMatch
+                            text={faq.a}
+                            query={isSearching ? deferredQuery : ""}
+                          />
+                        </p>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 );
               })
             ) : (
-              <div className="py-8 text-center text-gray-500 dark:text-gray-400">
-                No FAQs found matching "{searchQuery}"
+              <div className="rounded-2xl border border-[#E1E9E3] dark:border-[#1E3127] bg-white dark:bg-[#121F18] px-6 py-10 text-center">
+                <p className="text-base font-bold text-[#0F1F17] dark:text-white">
+                  No questions matched &ldquo;{deferredQuery.trim()}&rdquo;
+                </p>
+                <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-[#526358] dark:text-gray-400">
+                  Try a broader keyword like{" "}
+                  <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
+                    ZAAD
+                  </strong>
+                  ,{" "}
+                  <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
+                    verify
+                  </strong>
+                  , or{" "}
+                  <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
+                    payout
+                  </strong>
+                  , or visit our Help Center.
+                </p>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleClearSearch}
+                    className="cursor-pointer rounded-full border border-[#D5E0D8] dark:border-[#243A2E] px-4 py-2 text-xs font-bold text-[#0F1F17] dark:text-white hover:border-[#01A14B]"
+                  >
+                    Clear search
+                  </button>
+                  <Link
+                    href="/help"
+                    className="rounded-full bg-[#01A14B] px-4 py-2 text-xs font-bold text-white hover:bg-[#018B41]"
+                  >
+                    Open Help Center
+                  </Link>
+                </div>
               </div>
             )}
           </div>
-        </section>
 
+          {/* Subtle Support Footer Bar */}
+          <div className="mt-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-2xl border border-[#DCE8E0] dark:border-[#1E3328] bg-white dark:bg-[#121F18] p-5 sm:px-6">
+            <div>
+              <p className="text-[15px] font-extrabold text-[#0F1F17] dark:text-white">
+                Still have a question before launching?
+              </p>
+              <p className="mt-0.5 text-sm text-[#526358] dark:text-gray-400">
+                Explore our full Help Center or message our support team
+                directly.
+              </p>
+            </div>
+            <div className="flex w-full sm:w-auto items-center gap-2.5">
+              <Link
+                href="/help"
+                className="inline-flex flex-1 sm:flex-initial min-h-[42px] items-center justify-center rounded-full border border-[#D5E0D8] dark:border-[#243A2E] px-4 py-2 text-xs sm:text-sm font-bold text-[#0F1F17] dark:text-white transition-colors hover:border-[#01A14B]"
+              >
+                Help Center
+              </Link>
+              <Link
+                href="/contact"
+                className="inline-flex flex-1 sm:flex-initial min-h-[42px] items-center justify-center rounded-full bg-[#032D18] dark:bg-[#01A14B] px-5 py-2 text-xs sm:text-sm font-extrabold text-white transition-colors hover:bg-[#054024] dark:hover:bg-[#018B41]"
+              >
+                Contact us
+              </Link>
+            </div>
+          </div>
+        </section>
       </main>
     </ThemeShell>
   );
