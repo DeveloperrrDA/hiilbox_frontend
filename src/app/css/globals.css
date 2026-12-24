@@ -7,6 +7,7 @@
 @import "./pages/landingpage.css";
 @import "./pages/frontpages.css";
 @import "./pages/app.css";
+@import "./theme/tokens.css";
 @import "./theme/dark.css";
 @import "./override/reboot.css";
 @import "./layouts/rtl.css";
