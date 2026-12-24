@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
@@ -35,10 +35,12 @@ type Campaign = Record<string, any>;
 interface EnrichedCampaign extends Record<string, any> {
   id?: number | string;
   title?: string;
+  __lifetimeGrossMicro5: number;
   __lifetimeNetMicro5: number;
   __lifetimeNetDollars: number;
   __lifetimeCount: number;
   __lifetimeDonors: number;
+  __periodGrossMicro5: number;
   __periodNetMicro5: number;
   __periodCount: number;
   __periodDonors: number;
@@ -65,6 +67,27 @@ interface ChartBucket {
 interface FundraiserOverviewPayload {
   campaigns: Campaign[];
   donations: any[];
+}
+
+interface ResolvedChartTokens {
+  isDark: boolean;
+  primary: string;
+  primary500: string;
+  primary600: string;
+  primary700: string;
+  chart1: string;
+  success: string;
+  warning: string;
+  warningEmphasis: string;
+  error: string;
+  errorEmphasis: string;
+  infoEmphasis: string;
+  heading: string;
+  mutedForeground: string;
+  darklink: string;
+  border: string;
+  card: string;
+  surfaceSubtle: string;
 }
 
 const COMPLETED_STATUS_SET = new Set([
@@ -112,22 +135,33 @@ const PLACEHOLDER_EMAIL_LOCAL_PARTS = new Set([
   "no-reply",
 ]);
 
-const STATUS_DONUT_COLORS: Record<string, string> = {
-  published: "#01A14B",
-  active: "#01A14B",
-  launched: "#2563eb",
-  funded: "#13deb9",
-  completed: "#0d9488",
-  ended: "#dc2626",
-  paused: "#f5b225",
-  pending: "#d97706",
-  draft: "#64748b",
-  hidden: "#94a3b8",
-  declined: "#ef4444",
-  cancelled: "#e11d48",
+/**
+ * Maps each campaign lifecycle status to its semantic CSS custom property
+ * from `tokens.css` (hiilbox-color-tokens) so zero hardcoded hex values exist.
+ */
+const STATUS_TOKEN_META: Record<
+  string,
+  {
+    tokenVar: keyof Omit<ResolvedChartTokens, "isDark">;
+    dotClass: string;
+  }
+> = {
+  published: { tokenVar: "primary600", dotClass: "bg-dot-success" },
+  active: { tokenVar: "primary500", dotClass: "bg-dot-success" },
+  approved: { tokenVar: "primary600", dotClass: "bg-dot-success" },
+  launched: { tokenVar: "infoEmphasis", dotClass: "bg-dot-info" },
+  funded: { tokenVar: "success", dotClass: "bg-dot-success" },
+  completed: { tokenVar: "primary700", dotClass: "bg-dot-success" },
+  ended: { tokenVar: "errorEmphasis", dotClass: "bg-dot-error" },
+  paused: { tokenVar: "warning", dotClass: "bg-dot-warning" },
+  pending: { tokenVar: "warningEmphasis", dotClass: "bg-dot-warning" },
+  draft: { tokenVar: "mutedForeground", dotClass: "bg-badge-muted-text" },
+  hidden: { tokenVar: "darklink", dotClass: "bg-badge-muted-text" },
+  declined: { tokenVar: "error", dotClass: "bg-dot-error" },
+  cancelled: { tokenVar: "errorEmphasis", dotClass: "bg-dot-error" },
 };
 
-const datePresets = [
+const DATE_PRESETS = [
   "Today",
   "Yesterday",
   "Last 7 days",
@@ -138,7 +172,131 @@ const datePresets = [
   "This year",
   "Last year",
   "All time",
-];
+] as const;
+
+const SCIENTIFIC_REGEX = /[eE]/;
+const DIGITS_ONLY_REGEX = /^\d+$/;
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
+const ALPHA_SYMBOL_REGEX = /^[A-Z]{2,3}$/i;
+
+/* -------------------------------------------------------------------------- */
+/*            Runtime Token Resolver for SVG/Canvas Chart Engines             */
+/* -------------------------------------------------------------------------- */
+
+function readCssToken(
+  styles: CSSStyleDeclaration | null,
+  varName: string,
+  fallbackCssVar: string
+): string {
+  const val = styles?.getPropertyValue(varName)?.trim();
+  return val || fallbackCssVar;
+}
+
+function snapshotChartTokens(): ResolvedChartTokens {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return {
+      isDark: false,
+      primary: "var(--color-primary)",
+      primary500: "var(--color-primary-500)",
+      primary600: "var(--color-primary-600)",
+      primary700: "var(--color-primary-700)",
+      chart1: "var(--color-chart-1)",
+      success: "var(--color-success)",
+      warning: "var(--color-warning)",
+      warningEmphasis: "var(--color-warning-emphasis)",
+      error: "var(--color-error)",
+      errorEmphasis: "var(--color-error-emphasis)",
+      infoEmphasis: "var(--color-info-emphasis)",
+      heading: "var(--color-heading)",
+      mutedForeground: "var(--color-muted-foreground)",
+      darklink: "var(--color-darklink)",
+      border: "var(--color-border)",
+      card: "var(--color-card)",
+      surfaceSubtle: "var(--color-surface-subtle)",
+    };
+  }
+
+  const root = document.documentElement;
+  const styles = window.getComputedStyle(root);
+  const isDark = root.classList.contains("dark");
+
+  const primary600 = readCssToken(
+    styles,
+    "--color-primary-600",
+    "var(--color-primary-600)"
+  );
+
+  return {
+    isDark,
+    primary: readCssToken(styles, "--color-primary", primary600),
+    primary500: readCssToken(
+      styles,
+      "--color-primary-500",
+      "var(--color-primary-500)"
+    ),
+    primary600,
+    primary700: readCssToken(
+      styles,
+      "--color-primary-700",
+      "var(--color-primary-700)"
+    ),
+    chart1: readCssToken(styles, "--color-chart-1", primary600),
+    success: readCssToken(styles, "--color-success", "var(--color-success)"),
+    warning: readCssToken(styles, "--color-warning", "var(--color-warning)"),
+    warningEmphasis: readCssToken(
+      styles,
+      "--color-warning-emphasis",
+      "var(--color-warning-emphasis)"
+    ),
+    error: readCssToken(styles, "--color-error", "var(--color-error)"),
+    errorEmphasis: readCssToken(
+      styles,
+      "--color-error-emphasis",
+      "var(--color-error-emphasis)"
+    ),
+    infoEmphasis: readCssToken(
+      styles,
+      "--color-info-emphasis",
+      "var(--color-info-emphasis)"
+    ),
+    heading: readCssToken(styles, "--color-heading", "var(--color-heading)"),
+    mutedForeground: readCssToken(
+      styles,
+      "--color-muted-foreground",
+      "var(--color-muted-foreground)"
+    ),
+    darklink: readCssToken(styles, "--color-darklink", "var(--color-darklink)"),
+    border: readCssToken(styles, "--color-border", "var(--color-border)"),
+    card: readCssToken(styles, "--color-card", "var(--color-card)"),
+    surfaceSubtle: readCssToken(
+      styles,
+      "--color-surface-subtle",
+      "var(--color-surface-subtle)"
+    ),
+  };
+}
+
+function useResolvedChartTokens(): ResolvedChartTokens {
+  const [tokens, setTokens] = useState<ResolvedChartTokens>(() =>
+    snapshotChartTokens()
+  );
+
+  useEffect(() => {
+    const sync = () => setTokens(snapshotChartTokens());
+    sync();
+
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme"],
+    });
+
+    return () => observer.disconnect();
+  }, []);
+
+  return tokens;
+}
 
 /* -------------------------------------------------------------------------- */
 /*       5-Decimal Exact Financial Helpers (10^-5 Units, No Rounding Up)      */
@@ -170,18 +328,18 @@ function decimalToScaledInt(value: unknown, decimals: number): number {
     if (isSimpleDecimal(trimmed)) {
       str = trimmed;
     } else {
-      const n = Number(value);
-      if (!Number.isFinite(n) || n === 0) return 0;
-      const abs = Math.abs(n);
+      const nVal = Number(value);
+      if (!Number.isFinite(nVal) || nVal === 0) return 0;
+      const abs = Math.abs(nVal);
       const plain = String(abs);
-      str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+      str = SCIENTIFIC_REGEX.test(plain) ? abs.toFixed(12) : plain;
     }
   } else {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n === 0) return 0;
-    const abs = Math.abs(n);
+    const nVal = Number(value);
+    if (!Number.isFinite(nVal) || nVal === 0) return 0;
+    const abs = Math.abs(nVal);
     const plain = String(abs);
-    str = /[eE]/.test(plain) ? abs.toFixed(12) : plain;
+    str = SCIENTIFIC_REGEX.test(plain) ? abs.toFixed(12) : plain;
   }
 
   const parts = str.split(".");
@@ -211,14 +369,14 @@ function micro5ToNumber(micro5: number): number {
 function getCurrencyPrefix(code: string): string {
   const upper = String(code || "USD").trim().toUpperCase();
   if (!upper || upper === "USD" || upper === USD_SIGN) return USD_SIGN;
-  if (/^[A-Z]{3}$/.test(upper)) {
+  if (CURRENCY_CODE_REGEX.test(upper)) {
     try {
       const parts = new Intl.NumberFormat(undefined, {
         style: "currency",
         currency: upper,
       }).formatToParts(0);
       const sym = parts.find((p) => p.type === "currency")?.value;
-      if (sym) return /^[A-Z]{2,3}$/i.test(sym) ? sym + " " : sym;
+      if (sym) return ALPHA_SYMBOL_REGEX.test(sym) ? sym + " " : sym;
     } catch {
       return upper + " ";
     }
@@ -254,9 +412,28 @@ function formatGoalMoney(value: number, code = "USD"): string {
 }
 
 /**
+ * Computes gross donation amount (before fees are subtracted, excluding tips)
+ * in exact micro5 (10^-5) units.
+ */
+function donationGrossMicro5(d: any): number {
+  if (
+    typeof d?.gross_amount_exact === "string" &&
+    d.gross_amount_exact.trim() !== ""
+  ) {
+    return dollarsToMicro5(d.gross_amount_exact);
+  }
+  if (typeof d?.amount_exact === "string" && d.amount_exact.trim() !== "") {
+    return dollarsToMicro5(d.amount_exact);
+  }
+  return dollarsToMicro5(
+    d?.amount ?? d?.donation_amount ?? d?.gross_amount ?? d?.total ?? 0
+  );
+}
+
+/**
  * Strictly computes checkout net donation in micro5 units:
  * `net = max(0, amount - (gateway_fee/100 + platform_fee/100))`
- * Zero synthetic fees are ever added.
+ * Zero synthetic fees are added.
  */
 function donationNetMicro5(d: any): number {
   if (
@@ -271,9 +448,7 @@ function donationNetMicro5(d: any): number {
     (d?.platform_fee !== undefined && d?.platform_fee !== null);
 
   if (hasFeeCols) {
-    const grossMicro5 = dollarsToMicro5(
-      d?.amount ?? d?.donation_amount ?? d?.total ?? d?.gross_amount ?? 0
-    );
+    const grossMicro5 = donationGrossMicro5(d);
     const gatewayMicro5 = centsToMicro5(d?.gateway_fee);
     const platformMicro5 = centsToMicro5(d?.platform_fee);
     return Math.max(0, grossMicro5 - (gatewayMicro5 + platformMicro5));
@@ -283,7 +458,7 @@ function donationNetMicro5(d: any): number {
     return dollarsToMicro5(d.net_amount);
   }
 
-  return dollarsToMicro5(d?.amount ?? 0);
+  return donationGrossMicro5(d);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -322,7 +497,7 @@ function parsePositiveInt(raw: unknown): number | null {
   }
   if (typeof raw === "string") {
     const trimmed = raw.trim();
-    if (!/^\d+$/.test(trimmed)) return null;
+    if (!DIGITS_ONLY_REGEX.test(trimmed)) return null;
     const parsed = Number(trimmed);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   }
@@ -567,11 +742,6 @@ function currencyCodeOf(campaigns: Campaign[]): string {
   ).toUpperCase();
 }
 
-/**
- * Primary donation status (`status`) takes priority over `payment_status` so:
- * 1. Manual/admin-completed donations (`status = "completed"`, `payment_status = "unpaid"`) are included.
- * 2. Cancelled/failed/pending/refunded rows (`status = "cancelled"`, `payment_status = "paid"`) are excluded.
- */
 function isCompletedDonationRow(r: any): boolean {
   if (!r || typeof r !== "object") return false;
   if (r?.is_trashed === true || r?.is_deleted === true) return false;
@@ -609,7 +779,7 @@ function parseLocalTimestamp(raw: unknown): number {
   if (!raw) return Number.NaN;
   const str = String(raw).trim();
   if (!str) return Number.NaN;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+  if (ISO_DATE_ONLY_REGEX.test(str)) {
     return new Date(str + "T00:00:00").getTime();
   }
   const normalized =
@@ -663,9 +833,6 @@ function isTrashedCampaign(c: Campaign): boolean {
   );
 }
 
-/**
- * Resolves effective campaign status including secondary flags (`is_ended`, `is_paused`, `is_hidden`).
- */
 function resolveCampaignStatus(c: Campaign, netRaisedDollars: number): string {
   if (isTrashedCampaign(c)) return "trashed";
 
@@ -719,73 +886,78 @@ function resolveCampaignStatus(c: Campaign, netRaisedDollars: number): string {
   return primary;
 }
 
+/**
+ * Semantic badge styling powered exclusively by `hiilbox-color-tokens`
+ * (`--color-badge-*` and `--color-dot-*`), which invert automatically in `.dark`.
+ */
 function getCampaignStatusBadge(status: string): {
   label: string;
   icon: string;
   className: string;
+  dotClass: string;
 } {
   if (["published", "active", "approved"].includes(status)) {
     return {
       label: status.charAt(0).toUpperCase() + status.slice(1),
       icon: "solar:check-circle-outline",
-      className:
-        "border-[#bbf7d0] bg-[#dcfce7] text-[#166534] [.dark_&]:border-[#22c55e]/30 [.dark_&]:bg-[#22c55e]/15 [.dark_&]:text-[#4ade80]",
+      className: "border-primary/20 bg-badge-primary text-badge-primary-text",
+      dotClass: "bg-dot-success",
     };
   }
   if (status === "funded") {
     return {
       label: "Funded",
       icon: "solar:confetti-outline",
-      className:
-        "border-[#bbf7d0] bg-[#dcfce7] text-[#166534] [.dark_&]:border-[#22c55e]/30 [.dark_&]:bg-[#22c55e]/15 [.dark_&]:text-[#4ade80]",
+      className: "border-success/25 bg-badge-success text-badge-success-text",
+      dotClass: "bg-dot-success",
     };
   }
   if (status === "launched") {
     return {
       label: "Launched",
       icon: "solar:rocket-outline",
-      className:
-        "border-[#bfdbfe] bg-[#dbeafe] text-[#1d4ed8] [.dark_&]:border-[#3b82f6]/30 [.dark_&]:bg-[#3b82f6]/15 [.dark_&]:text-[#60a5fa]",
+      className: "border-info/25 bg-badge-info text-badge-info-text",
+      dotClass: "bg-dot-info",
     };
   }
   if (status === "ended") {
     return {
       label: "Ended",
       icon: "solar:close-circle-outline",
-      className:
-        "border-[#fecaca] bg-[#fee2e2] text-[#dc2626] [.dark_&]:border-[#ef4444]/30 [.dark_&]:bg-[#ef4444]/15 [.dark_&]:text-[#f87171]",
+      className: "border-error/25 bg-badge-error text-badge-error-text",
+      dotClass: "bg-dot-error",
     };
   }
   if (status === "paused") {
     return {
       label: "Paused",
       icon: "solar:pause-circle-outline",
-      className:
-        "border-[#fde68a] bg-[#fef3c7] text-[#b45309] [.dark_&]:border-[#f59e0b]/30 [.dark_&]:bg-[#f59e0b]/15 [.dark_&]:text-[#fbbf24]",
+      className: "border-warning/25 bg-badge-warning text-badge-warning-text",
+      dotClass: "bg-dot-warning",
     };
   }
   if (status === "pending") {
     return {
       label: "Pending",
       icon: "solar:clock-circle-outline",
-      className:
-        "border-[#fde68a] bg-[#fef3c7] text-[#b45309] [.dark_&]:border-[#f59e0b]/30 [.dark_&]:bg-[#f59e0b]/15 [.dark_&]:text-[#fbbf24]",
+      className: "border-warning/25 bg-badge-warning text-badge-warning-text",
+      dotClass: "bg-dot-warning",
     };
   }
   if (status === "declined" || status === "cancelled") {
     return {
       label: status === "declined" ? "Declined" : "Cancelled",
       icon: "solar:forbidden-circle-outline",
-      className:
-        "border-[#fecaca] bg-[#fee2e2] text-[#dc2626] [.dark_&]:border-[#ef4444]/30 [.dark_&]:bg-[#ef4444]/15 [.dark_&]:text-[#f87171]",
+      className: "border-error/25 bg-badge-error text-badge-error-text",
+      dotClass: "bg-dot-error",
     };
   }
   if (status === "completed") {
     return {
       label: "Completed",
       icon: "solar:flag-2-outline",
-      className:
-        "border-[#99f6e4] bg-[#ccfbf1] text-[#0f766e] [.dark_&]:border-[#14b8a6]/30 [.dark_&]:bg-[#14b8a6]/15 [.dark_&]:text-[#2dd4bf]",
+      className: "border-success/25 bg-badge-success text-badge-success-text",
+      dotClass: "bg-dot-success",
     };
   }
 
@@ -795,8 +967,8 @@ function getCampaignStatusBadge(status: string): {
   return {
     label: pretty || "Draft",
     icon: "solar:document-text-outline",
-    className:
-      "border-gray-200 bg-gray-100 text-gray-700 [.dark_&]:border-gray-700 [.dark_&]:bg-gray-800 [.dark_&]:text-gray-300",
+    className: "border-border bg-badge-muted text-badge-muted-text",
+    dotClass: "bg-badge-muted-text",
   };
 }
 
@@ -1040,8 +1212,6 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
         }
       );
 
-      // If `analytics?type=fundraiser-overview` returned lean donation rows without donor identity fields,
-      // enrich once from `/api/dashboard/fundraiser-donations` so per-campaign & total Donors are 100% accurate.
       if (donations.length > 0 && !hasDonorIdentityFields(donations)) {
         try {
           const donRes = await fetch("/api/dashboard/fundraiser-donations", {
@@ -1069,7 +1239,7 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
     // Fall through to parallel secondary fallback below
   }
 
-  // 2. Client Secondary Fallback (`/api/dashboard/campaigns` + `/api/dashboard/fundraiser-donations`)
+  // 2. Client Secondary Fallback
   const [campRes, donRes] = await Promise.all([
     fetch("/api/dashboard/campaigns", { headers, cache: "no-store" }),
     fetch("/api/dashboard/fundraiser-donations", {
@@ -1111,14 +1281,16 @@ async function fetchFundraiserOverview(): Promise<FundraiserOverviewPayload> {
 }
 
 export default function FundraiserDashboard() {
-  const [dateRange, setDateRange] = useState({
+  const chartTokens = useResolvedChartTokens();
+
+  const [dateRange, setDateRange] = useState(() => ({
     label: "This year",
     ...getDates("This year"),
-  });
+  }));
   const [customDate, setCustomDate] = useState({ start: "", end: "" });
   const [user, setUser] = useState<User>({});
 
-  // Hydrate cached user immediately and refresh quietly in background without blocking charts
+  // Hydrate cached user immediately and refresh quietly in background
   useEffect(() => {
     const saved = savedDashboardUser();
     if (saved) setUser(saved);
@@ -1192,7 +1364,28 @@ export default function FundraiserDashboard() {
 
   const code = useMemo(() => currencyCodeOf(liveCampaigns), [liveCampaigns]);
 
-  // Aggregate exact lifetime & period metrics strictly from completed donations of owned non-trashed campaigns
+  const handleSelectPreset = useCallback((preset: string) => {
+    setDateRange({ label: preset, ...getDates(preset) });
+  }, []);
+
+  const handleApplyCustomDate = useCallback(() => {
+    setCustomDate((curr) => {
+      if (curr.start && curr.end) {
+        const [orderedStart, orderedEnd] =
+          curr.start <= curr.end
+            ? [curr.start, curr.end]
+            : [curr.end, curr.start];
+        setDateRange({
+          label: `${orderedStart} to ${orderedEnd}`,
+          start: orderedStart,
+          end: orderedEnd,
+        });
+      }
+      return curr;
+    });
+  }, []);
+
+  // Single-pass aggregation of exact lifetime & period metrics
   const computed = useMemo(() => {
     const isAllTime = dateRange.label === "All time";
     const liveCampaignIds = new Set<number>(
@@ -1252,28 +1445,46 @@ export default function FundraiserDashboard() {
 
     const lifetimeByCamp = new Map<
       number,
-      { netMicro5: number; count: number; donors: Set<string> }
+      {
+        grossMicro5: number;
+        netMicro5: number;
+        count: number;
+        donors: Set<string>;
+      }
     >();
     const periodByCamp = new Map<
       number,
-      { netMicro5: number; count: number; donors: Set<string> }
+      {
+        grossMicro5: number;
+        netMicro5: number;
+        count: number;
+        donors: Set<string>;
+      }
     >();
 
     const allFundedDonorsSet = new Set<string>();
+    const periodDonorsSet = new Set<string>();
     let periodNetMicro5 = 0;
     let periodDonationsCount = 0;
 
     for (let i = 0; i < completedDonations.length; i += 1) {
       const d = completedDonations[i];
       const cid = Number(d?.campaign_id ?? d?.campaign?.id ?? 0);
+      const grossMicro5 = donationGrossMicro5(d);
       const netMicro5 = donationNetMicro5(d);
       const donorKey = resolveDonorKey(d, i);
 
       let life = lifetimeByCamp.get(cid);
       if (!life) {
-        life = { netMicro5: 0, count: 0, donors: new Set<string>() };
+        life = {
+          grossMicro5: 0,
+          netMicro5: 0,
+          count: 0,
+          donors: new Set<string>(),
+        };
         lifetimeByCamp.set(cid, life);
       }
+      life.grossMicro5 += grossMicro5;
       life.netMicro5 += netMicro5;
       life.count += 1;
       life.donors.add(donorKey);
@@ -1299,12 +1510,19 @@ export default function FundraiserDashboard() {
       if (inSelectedPeriod) {
         periodNetMicro5 += netMicro5;
         periodDonationsCount += 1;
+        periodDonorsSet.add(donorKey);
 
         let per = periodByCamp.get(cid);
         if (!per) {
-          per = { netMicro5: 0, count: 0, donors: new Set<string>() };
+          per = {
+            grossMicro5: 0,
+            netMicro5: 0,
+            count: 0,
+            donors: new Set<string>(),
+          };
           periodByCamp.set(cid, per);
         }
+        per.grossMicro5 += grossMicro5;
         per.netMicro5 += netMicro5;
         per.count += 1;
         per.donors.add(donorKey);
@@ -1330,6 +1548,21 @@ export default function FundraiserDashboard() {
               : 0
           : 0;
 
+        const fallbackServerGrossMicro5 = !hasLoadedDonations
+          ? typeof c?.gross_raised_exact === "string" && c.gross_raised_exact
+            ? dollarsToMicro5(c.gross_raised_exact)
+            : c?.gross_raised !== undefined && c?.gross_raised !== null
+              ? dollarsToMicro5(c.gross_raised)
+              : c?.fund_raised !== undefined && c?.fund_raised !== null
+                ? dollarsToMicro5(c.fund_raised)
+                : c?.raised_amount !== undefined && c?.raised_amount !== null
+                  ? dollarsToMicro5(c.raised_amount)
+                  : fallbackServerNetMicro5
+          : 0;
+
+        const lifetimeGrossMicro5 = lifeAgg
+          ? lifeAgg.grossMicro5
+          : fallbackServerGrossMicro5;
         const lifetimeNetMicro5 = lifeAgg
           ? lifeAgg.netMicro5
           : fallbackServerNetMicro5;
@@ -1340,6 +1573,7 @@ export default function FundraiserDashboard() {
             : 0;
         const lifetimeDonors = lifeAgg ? lifeAgg.donors.size : 0;
 
+        const periodCampGrossMicro5 = perAgg ? perAgg.grossMicro5 : 0;
         const periodCampNetMicro5 = perAgg ? perAgg.netMicro5 : 0;
         const periodCampCount = perAgg ? perAgg.count : 0;
         const periodCampDonors = perAgg ? perAgg.donors.size : 0;
@@ -1369,10 +1603,12 @@ export default function FundraiserDashboard() {
           ...c,
           id: c?.id,
           title: c?.title,
+          __lifetimeGrossMicro5: lifetimeGrossMicro5,
           __lifetimeNetMicro5: lifetimeNetMicro5,
           __lifetimeNetDollars: lifetimeNetDollars,
           __lifetimeCount: lifetimeCount,
           __lifetimeDonors: lifetimeDonors,
+          __periodGrossMicro5: periodCampGrossMicro5,
           __periodNetMicro5: periodCampNetMicro5,
           __periodCount: periodCampCount,
           __periodDonors: periodCampDonors,
@@ -1387,22 +1623,23 @@ export default function FundraiserDashboard() {
         ? Math.min(100, (totalLifetimeNetDollars / totalGoalAmount) * 100)
         : 0;
 
-    // Ordered list for Campaign Performance (shows all live campaigns)
     const performanceCampaigns: EnrichedCampaign[] = [...enrichedCampaigns].sort(
       (a, b) =>
         b.__lifetimeNetMicro5 - a.__lifetimeNetMicro5 ||
+        b.__lifetimeGrossMicro5 - a.__lifetimeGrossMicro5 ||
         b.__lifetimeCount - a.__lifetimeCount ||
         Number(b.id || 0) - Number(a.id || 0)
     );
 
-    // Strictly campaigns with at least 1 completed donation for "Funding by campaign"
     const fundedCampaigns: EnrichedCampaign[] = performanceCampaigns.filter(
       (c) => c.__lifetimeCount > 0
     );
 
+    let fundedTotalGrossMicro5 = 0;
     let fundedTotalNetMicro5 = 0;
     let fundedTotalDonations = 0;
     for (const c of fundedCampaigns) {
+      fundedTotalGrossMicro5 += c.__lifetimeGrossMicro5;
       fundedTotalNetMicro5 += c.__lifetimeNetMicro5;
       fundedTotalDonations += c.__lifetimeCount;
     }
@@ -1417,12 +1654,14 @@ export default function FundraiserDashboard() {
     return {
       periodNetMicro5,
       periodDonationsCount,
+      periodDonorsCount: periodDonorsSet.size,
       totalLifetimeNetMicro5,
       totalGoalAmount,
       activeCount,
       overallProgress,
       fundedCampaigns,
       fundedTotals: {
+        grossMicro5: fundedTotalGrossMicro5,
         netMicro5: fundedTotalNetMicro5,
         donations: fundedTotalDonations,
         donors: allFundedDonorsSet.size,
@@ -1441,71 +1680,184 @@ export default function FundraiserDashboard() {
     user.username?.trim() ||
     "Fundraiser";
 
+  const mainAreaOptions: any = useMemo(
+    () => ({
+      chart: {
+        fontFamily: "inherit",
+        foreColor: chartTokens.mutedForeground,
+        toolbar: { show: false },
+      },
+      stroke: { width: 4, curve: "smooth" },
+      xaxis: {
+        type: "category",
+        categories: computed.chartLabels,
+        axisBorder: { show: false },
+        axisTicks: { show: false },
+      },
+      fill: {
+        type: "gradient",
+        gradient: {
+          shade: chartTokens.isDark ? "dark" : "light",
+          type: "vertical",
+          opacityFrom: 0.4,
+          opacityTo: 0.05,
+          stops: [0, 100],
+        },
+      },
+      colors: [chartTokens.chart1],
+      markers: {
+        size: 5,
+        strokeColors: chartTokens.card,
+        strokeWidth: 2,
+        hover: { size: 7 },
+      },
+      yaxis: {
+        min: 0,
+        labels: {
+          formatter: (val: number) =>
+            `${getCurrencyPrefix(code)}${val.toLocaleString("en-US", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}`,
+        },
+      },
+      grid: {
+        borderColor: chartTokens.border,
+        strokeDashArray: 4,
+        yaxis: { lines: { show: true } },
+      },
+      tooltip: {
+        theme: chartTokens.isDark ? "dark" : "light",
+        y: {
+          formatter: (val: number) =>
+            formatMicro5(dollarsToMicro5(val), code),
+        },
+      },
+    }),
+    [chartTokens, computed.chartLabels, code]
+  );
+
   const statusOptions: any = useMemo(
     () => ({
       labels: computed.statusCounts.map(([st]) =>
         st.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())
       ),
-      colors: computed.statusCounts.map(
-        ([st]) => STATUS_DONUT_COLORS[st] || "#64748b"
-      ),
-      chart: { fontFamily: "inherit" },
-      legend: { position: "bottom" },
-      dataLabels: { enabled: true },
-      stroke: { width: 2 },
+      colors: computed.statusCounts.map(([st]) => {
+        const meta = STATUS_TOKEN_META[st];
+        return meta ? chartTokens[meta.tokenVar] : chartTokens.mutedForeground;
+      }),
+      chart: {
+        fontFamily: "inherit",
+        foreColor: chartTokens.mutedForeground,
+      },
+      legend: { show: false },
+      dataLabels: { enabled: false },
+      stroke: { width: 2, colors: [chartTokens.card] },
+      plotOptions: {
+        pie: {
+          donut: {
+            size: "70%",
+            labels: {
+              show: true,
+              name: {
+                show: true,
+                fontSize: "12px",
+                color: chartTokens.mutedForeground,
+              },
+              value: {
+                show: true,
+                fontSize: "24px",
+                fontWeight: 700,
+                color: chartTokens.heading,
+              },
+              total: {
+                show: true,
+                label: "Campaigns",
+                fontSize: "12px",
+                color: chartTokens.mutedForeground,
+                formatter: () => String(liveCampaigns.length),
+              },
+            },
+          },
+        },
+      },
+      tooltip: {
+        theme: chartTokens.isDark ? "dark" : "light",
+      },
     }),
-    [computed.statusCounts]
+    [computed.statusCounts, chartTokens, liveCampaigns.length]
   );
 
   const progressOptions: any = useMemo(
     () => ({
-      chart: { fontFamily: "inherit" },
+      chart: {
+        fontFamily: "inherit",
+        foreColor: chartTokens.mutedForeground,
+      },
       plotOptions: {
         radialBar: {
           hollow: { size: "68%" },
+          track: {
+            background: chartTokens.border,
+            opacity: chartTokens.isDark ? 0.35 : 0.45,
+          },
           dataLabels: {
-            name: { show: true, offsetY: 20 },
+            name: {
+              show: true,
+              offsetY: 20,
+              fontSize: "13px",
+              color: chartTokens.mutedForeground,
+            },
             value: {
-              fontSize: "26px",
+              fontSize: "28px",
               fontWeight: 700,
-              offsetY: -18,
+              offsetY: -16,
+              color: chartTokens.heading,
               formatter: (v: number) => `${Math.round(v)}%`,
             },
           },
         },
       },
+      stroke: { lineCap: "round" },
       labels: ["Funded"],
-      colors: ["#01A14B"],
+      colors: [chartTokens.primary],
     }),
-    []
+    [chartTokens]
   );
 
   return (
-    <div className="space-y-7 bg-[#f1f2f5] dark:bg-[#121621] min-h-screen pb-10">
-      {/* Modern Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4 mb-8">
+    <div className="min-h-screen space-y-6 pb-10 text-foreground">
+      {/* Header Bar */}
+      <div className="flex flex-col justify-between gap-4 border-b border-border pb-6 sm:flex-row sm:items-end">
         <div>
-          <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400 tracking-[0.15em] uppercase">
-            — FUNDRAISER PORTAL
-          </span>
-          <h3 className="text-3xl font-bold text-gray-900 dark:text-white mt-1 tracking-tight">
-            Welcome back, {name}
-          </h3>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Your campaign snapshot, recent net donations, and progress.
-            {isValidating && !loading && (
-              <span className="ml-2 text-xs text-primary animate-pulse">
-                Syncing...
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-heading sm:text-3xl">
+              Welcome back, {name}
+            </h1>
+            {isValidating && !loading ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-badge-primary px-2.5 py-0.5 text-xs font-semibold text-badge-primary-text">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-dot-success" />
+                Syncing
               </span>
-            )}
+            ) : null}
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Your campaign snapshot, net settlement totals, and goal progress for{" "}
+            <span className="font-semibold text-foreground">
+              {dateRange.label}
+            </span>
+            .
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {/* Date Filter Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button className="rounded-full bg-white dark:bg-dark text-gray-900 dark:text-white border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 shadow-sm text-sm h-10 px-5 transition-colors">
+              <Button
+                variant="outline"
+                className="h-10 rounded-full border-border bg-card px-5 text-sm font-medium text-foreground shadow-[0_1px_2px_var(--color-shadow-light)] transition-colors hover:bg-surface-subtle dark:hover:bg-dark/60"
+              >
                 <Icon
                   icon="solar:calendar-line-duotone"
                   className="mr-2 text-primary"
@@ -1516,19 +1868,17 @@ export default function FundraiserDashboard() {
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
-              className="w-[280px] bg-white dark:bg-dark border border-gray-100 dark:border-gray-800 p-2 shadow-lg rounded-xl"
+              className="w-[290px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-[0_12px_28px_var(--color-shadow-md)]"
             >
               <div className="max-h-60 overflow-y-auto">
-                {datePresets.map((preset) => (
+                {DATE_PRESETS.map((preset) => (
                   <DropdownMenuItem
                     key={preset}
-                    onClick={() =>
-                      setDateRange({ label: preset, ...getDates(preset) })
-                    }
-                    className={`cursor-pointer rounded-lg px-3 py-2 text-sm mb-1 transition-colors ${
+                    onClick={() => handleSelectPreset(preset)}
+                    className={`mb-1 cursor-pointer rounded-lg px-3 py-2 text-sm transition-colors ${
                       dateRange.label === preset
-                        ? "bg-primary/10 text-primary font-semibold"
-                        : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
+                        ? "bg-badge-primary font-semibold text-badge-primary-text"
+                        : "text-foreground hover:bg-surface-subtle dark:hover:bg-dark/50"
                     }`}
                   >
                     {preset}
@@ -1536,14 +1886,14 @@ export default function FundraiserDashboard() {
                 ))}
               </div>
 
-              <div className="px-3 py-3 mt-1 border-t border-gray-100 dark:border-gray-800">
-                <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2">
-                  Custom Range
+              <div className="mt-1 border-t border-border px-3 py-3">
+                <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                  Custom date range
                 </p>
-                <div className="flex items-center gap-2 mb-3">
+                <div className="mb-3 flex items-center gap-2">
                   <input
                     type="date"
-                    className="w-full rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-2 py-1.5 text-xs text-gray-900 dark:text-white outline-none focus:border-primary transition-colors"
+                    className="w-full rounded-md border border-border bg-surface-subtle px-2 py-1.5 text-base text-foreground outline-none transition-colors focus:border-primary sm:text-xs dark:bg-dark/60"
                     value={customDate.start}
                     onChange={(e) =>
                       setCustomDate((prev) => ({
@@ -1552,10 +1902,10 @@ export default function FundraiserDashboard() {
                       }))
                     }
                   />
-                  <span className="text-gray-400 text-xs">to</span>
+                  <span className="text-xs text-muted-foreground">to</span>
                   <input
                     type="date"
-                    className="w-full rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-2 py-1.5 text-xs text-gray-900 dark:text-white outline-none focus:border-primary transition-colors"
+                    className="w-full rounded-md border border-border bg-surface-subtle px-2 py-1.5 text-base text-foreground outline-none transition-colors focus:border-primary sm:text-xs dark:bg-dark/60"
                     value={customDate.end}
                     onChange={(e) =>
                       setCustomDate((prev) => ({
@@ -1567,23 +1917,11 @@ export default function FundraiserDashboard() {
                 </div>
                 <Button
                   size="sm"
-                  className="w-full h-8 text-xs bg-[#01A14B] hover:bg-[#018b41] text-white rounded-lg shadow-sm"
+                  className="h-8 w-full rounded-lg bg-primary text-xs font-semibold text-white hover:bg-primary-hover"
                   disabled={!customDate.start || !customDate.end}
-                  onClick={() => {
-                    if (customDate.start && customDate.end) {
-                      const [orderedStart, orderedEnd] =
-                        customDate.start <= customDate.end
-                          ? [customDate.start, customDate.end]
-                          : [customDate.end, customDate.start];
-                      setDateRange({
-                        label: `${orderedStart} to ${orderedEnd}`,
-                        start: orderedStart,
-                        end: orderedEnd,
-                      });
-                    }
-                  }}
+                  onClick={handleApplyCustomDate}
                 >
-                  Apply Custom Date
+                  Apply range
                 </Button>
               </div>
             </DropdownMenuContent>
@@ -1591,298 +1929,255 @@ export default function FundraiserDashboard() {
 
           <Button
             asChild
-            className="rounded-full bg-[#01A14B] hover:bg-[#018b41] text-white shadow-sm text-sm h-10 px-6"
+            className="h-10 rounded-full bg-primary px-6 text-sm font-semibold text-white shadow-[0_2px_8px_var(--color-shadow-light)] transition-colors hover:bg-primary-hover"
           >
             <Link href="/create-campaign">
               <Icon
                 icon="solar:add-circle-line-duotone"
                 className="mr-2"
                 height={18}
-              />{" "}
+              />
               New Campaign
             </Link>
           </Button>
         </div>
       </div>
 
-      {error && (
-        <div className="rounded-lg border border-error/30 bg-lighterror px-4 py-3 text-sm text-error mb-4">
+      {error ? (
+        <div className="rounded-xl border border-error/30 bg-badge-error px-4 py-3 text-sm font-medium text-badge-error-text">
           {error}
         </div>
-      )}
+      ) : null}
 
-      {/* Hero Stats */}
-      <div className="grid grid-cols-12 gap-6">
-        <CardBox className="relative col-span-12 overflow-hidden bg-primary lg:col-span-4 rounded-2xl shadow-sm border-0 h-full flex flex-col justify-center p-8">
-          <div className="relative z-10">
-            <h4 className="text-2xl font-bold text-white mb-2">
-              Campaign Impact
-            </h4>
-            <p className="text-sm font-medium text-white/90 mb-6">
-              Here is how your overall fundraising efforts are performing.
+      {/* Top Row: White Campaign Impact Card + 3 Chart-Free KPI Cards */}
+      <div className="grid grid-cols-12 gap-5">
+        {/* Card 1: Campaign Impact (White bg in light mode, clear graphic, token text & icons) */}
+        <CardBox className="relative col-span-12 flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] lg:col-span-5 xl:col-span-4">
+          {/* Soft brand accent stage behind graphic so artwork pops on white */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-10 -end-10 h-48 w-48 rounded-full bg-primary-soft dark:bg-lightprimary"
+          />
+
+          <div className="relative z-10 max-w-[62%] sm:max-w-[65%] lg:max-w-[60%]">
+            <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-lightprimary px-3 py-1 text-xs font-semibold text-primary">
+              <Icon icon="solar:flag-2-line-duotone" height={16} />
+              <span>Campaign Impact</span>
+            </div>
+            <h2 className="text-lg font-bold leading-snug text-heading sm:text-xl">
+              Portfolio snapshot
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+              Track total campaigns launched and live active fundraisers.
             </p>
-            <div className="flex w-fit items-center rounded-xl bg-white/10 backdrop-blur-sm border border-white/20 overflow-hidden">
-              <div className="px-6 py-4 text-center">
-                <h5 className="text-2xl font-bold text-white tabular-nums">
+          </div>
+
+          <div className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2.5 rounded-xl border border-border bg-surface-subtle/95 px-3.5 py-2.5 backdrop-blur-sm dark:bg-dark/65">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-lightprimary text-primary">
+                <Icon icon="solar:folder-with-files-line-duotone" height={18} />
+              </span>
+              <div>
+                <p className="text-lg font-bold leading-none text-heading tabular-nums">
                   {loading ? "…" : liveCampaigns.length}
-                </h5>
-                <small className="block text-xs font-semibold text-white/80 uppercase tracking-wider mt-1">
+                </p>
+                <span className="mt-1 block text-[11px] font-medium text-muted-foreground">
                   Campaigns
-                </small>
+                </span>
               </div>
-              <div className="border-s border-white/20 px-6 py-4 text-center bg-black/5">
-                <h5 className="text-2xl font-bold text-white tabular-nums">
-                  {loading ? "…" : computed.activeCount}
-                </h5>
-                <small className="block text-xs font-semibold text-white/80 uppercase tracking-wider mt-1">
+            </div>
+
+            <div className="flex items-center gap-2.5 rounded-xl border border-primary/20 bg-badge-primary/95 px-3.5 py-2.5 backdrop-blur-sm">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-badge-primary-text">
+                <Icon icon="solar:bolt-circle-line-duotone" height={18} />
+              </span>
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <p className="text-lg font-bold leading-none text-badge-primary-text tabular-nums">
+                    {loading ? "…" : computed.activeCount}
+                  </p>
+                  <span className="h-2 w-2 rounded-full bg-dot-success" />
+                </div>
+                <span className="mt-1 block text-[11px] font-semibold text-badge-primary-text">
                   Active
-                </small>
+                </span>
               </div>
             </div>
           </div>
+
           <Image
             src="/images/backgrounds/make-social-media.png"
-            alt=""
-            width={294}
-            height={206}
-            className="absolute -bottom-10 -end-10 opacity-30 w-fit sm:block pointer-events-none"
+            alt="Fundraising impact illustration"
+            width={240}
+            height={168}
+            className="pointer-events-none absolute end-2 bottom-2 z-[1] h-auto w-[124px] object-contain opacity-95 sm:end-4 sm:bottom-3 sm:w-[164px] lg:w-[126px] xl:w-[138px] 2xl:w-[162px] dark:opacity-90"
           />
         </CardBox>
 
-        <div className="col-span-12 grid grid-cols-12 gap-6 lg:col-span-8">
-          {/* Card 1: Net Raised (Selected Period) */}
-          <CardBox className="col-span-12 md:col-span-4 border-0 shadow-sm rounded-2xl bg-white dark:bg-dark p-0 overflow-hidden flex flex-col justify-between h-full">
-            <div className="flex justify-between p-5 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1">
-                  Net Raised
-                </p>
-                <h5 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight tabular-nums">
-                  {loading ? "…" : formatMicro5(computed.periodNetMicro5, code)}
-                </h5>
-              </div>
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightsuccess dark:bg-darksuccess text-success">
+        {/* Cards 2–4: Clean Chart-Free KPI Cards (Matching Admin Dashboard Pattern) */}
+        <div className="col-span-12 grid grid-cols-1 gap-5 sm:grid-cols-3 lg:col-span-7 xl:col-span-8">
+          {/* KPI 1: Net Raised (Selected Period) */}
+          <CardBox className="flex h-full flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-xs font-semibold text-muted-foreground">
+                Net Raised
+              </p>
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-badge-primary text-badge-primary-text">
                 <Icon icon="solar:wallet-money-line-duotone" height={22} />
               </span>
             </div>
-            {!loading && (
-              <div className="mt-auto">
-                <Chart
-                  options={{
-                    chart: {
-                      type: "area",
-                      fontFamily: "inherit",
-                      sparkline: { enabled: true },
-                    },
-                    colors: ["#01A14B"],
-                    stroke: { curve: "smooth", width: 2 },
-                    fill: {
-                      type: "gradient",
-                      gradient: {
-                        shadeIntensity: 1,
-                        opacityFrom: 0.3,
-                        opacityTo: 0.05,
-                        stops: [0, 100],
-                      },
-                    },
-                    tooltip: {
-                      theme: "dark",
-                      x: { show: false },
-                      y: {
-                        formatter: (v: number) =>
-                          formatMicro5(dollarsToMicro5(v), code),
-                        title: { formatter: () => "Net:" },
-                      },
-                    },
-                  }}
-                  series={[{ name: "Net Raised", data: computed.chartNetSeries }]}
-                  type="area"
-                  height="70px"
-                  width="100%"
-                />
-              </div>
-            )}
+
+            <div className="my-3">
+              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums xl:text-[22px] 2xl:text-[26px]">
+                {loading ? "…" : formatMicro5(computed.periodNetMicro5, code)}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+              <span>Lifetime net</span>
+              <strong className="font-semibold text-foreground tabular-nums">
+                {loading
+                  ? "…"
+                  : formatMicro5(computed.totalLifetimeNetMicro5, code)}
+              </strong>
+            </div>
           </CardBox>
 
-          {/* Card 2: Donations Count (Selected Period) */}
-          <CardBox className="col-span-12 md:col-span-4 border-0 shadow-sm rounded-2xl bg-white dark:bg-dark p-0 overflow-hidden flex flex-col justify-between h-full">
-            <div className="flex justify-between p-5 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1">
-                  Donations
-                </p>
-                <h5 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight tabular-nums">
-                  {loading
-                    ? "…"
-                    : computed.periodDonationsCount.toLocaleString()}
-                </h5>
-              </div>
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightinfo dark:bg-darkinfo text-info">
+          {/* KPI 2: Completed Donations (Selected Period) */}
+          <CardBox className="flex h-full flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-xs font-semibold text-muted-foreground">
+                Donations
+              </p>
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-badge-info text-badge-info-text">
                 <Icon icon="solar:hand-money-line-duotone" height={22} />
               </span>
             </div>
-            {!loading && (
-              <div className="mt-auto px-4 pb-2">
-                <Chart
-                  options={{
-                    chart: {
-                      type: "bar",
-                      fontFamily: "inherit",
-                      sparkline: { enabled: true },
-                    },
-                    colors: ["#539bff"],
-                    plotOptions: {
-                      bar: { borderRadius: 3, columnWidth: "50%" },
-                    },
-                    tooltip: {
-                      theme: "dark",
-                      x: { show: false },
-                      y: { title: { formatter: () => "Donations:" } },
-                    },
-                  }}
-                  series={[
-                    { name: "Donations", data: computed.countByBucket },
-                  ]}
-                  type="bar"
-                  height="60px"
-                  width="100%"
-                />
-              </div>
-            )}
+
+            <div className="my-3">
+              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums xl:text-[22px] 2xl:text-[26px]">
+                {loading
+                  ? "…"
+                  : computed.periodDonationsCount.toLocaleString()}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+              <span>Unique donors</span>
+              <strong className="font-semibold text-foreground tabular-nums">
+                {loading ? "…" : computed.periodDonorsCount.toLocaleString()}
+              </strong>
+            </div>
           </CardBox>
 
-          {/* Card 3: Goal Progress */}
-          <CardBox className="col-span-12 md:col-span-4 border-0 shadow-sm rounded-2xl bg-white dark:bg-dark p-0 overflow-hidden flex flex-col justify-between h-full">
-            <div className="flex justify-between p-5 pb-2 items-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1">
-                  Goal Progress
-                </p>
-                <h5 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight tabular-nums">
-                  {loading ? "…" : `${computed.overallProgress.toFixed(1)}%`}
-                </h5>
-              </div>
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-lightwarning dark:bg-darkwarning text-warning">
+          {/* KPI 3: Goal Progress */}
+          <CardBox className="flex h-full flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-xs font-semibold text-muted-foreground">
+                Goal Progress
+              </p>
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-badge-warning text-badge-warning-text">
                 <Icon icon="solar:chart-2-line-duotone" height={22} />
               </span>
             </div>
-            {!loading && (
-              <div className="mt-auto px-5 pb-6">
-                <div className="flex justify-between items-end mb-2">
-                  <span className="text-xs text-gray-400 font-medium">0%</span>
-                  <span className="text-xs text-gray-400 font-medium">
-                    100%
-                  </span>
-                </div>
-                <Progress
-                  value={computed.overallProgress}
-                  variant="warning"
-                  className="h-2 bg-gray-100 dark:bg-gray-800"
-                />
-              </div>
-            )}
+
+            <div className="my-3">
+              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums xl:text-[22px] 2xl:text-[26px]">
+                {loading ? "…" : `${computed.overallProgress.toFixed(1)}%`}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+              <span>Combined goal</span>
+              <strong className="font-semibold text-foreground tabular-nums">
+                {loading
+                  ? "…"
+                  : computed.totalGoalAmount > 0
+                    ? formatGoalMoney(computed.totalGoalAmount, code)
+                    : "Open goal"}
+              </strong>
+            </div>
           </CardBox>
         </div>
       </div>
 
-      {/* Full Width Net Donations Line Chart */}
-      <CardBox className="border-0 shadow-sm rounded-2xl p-7 mt-6">
-        <div className="mb-6 flex justify-between items-center">
+      {/* Main Net Donations Area Chart */}
+      <CardBox className="rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] sm:p-7">
+        <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h4 className="text-xl font-bold text-gray-900 dark:text-white">
+            <h2 className="text-lg font-bold text-heading sm:text-xl">
               Donations Overview
-            </h4>
-            <h3 className="text-3xl font-bold text-gray-900 dark:text-white mt-1 tracking-tight tabular-nums">
-              {loading ? "…" : formatMicro5(computed.periodNetMicro5, code)}
-            </h3>
-            <span className="text-sm text-gray-500 mt-1">
-              Total net raised across your campaigns in period
+            </h2>
+            <div className="mt-1 flex flex-wrap items-baseline gap-3">
+              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums sm:text-3xl">
+                {loading ? "…" : formatMicro5(computed.periodNetMicro5, code)}
+              </p>
+              <span className="text-sm text-muted-foreground">
+                Net raised across your campaigns ({dateRange.label})
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1.5 text-xs font-medium text-muted-foreground dark:bg-dark/50">
+              <span className="h-2 w-2 rounded-full bg-primary" />
+              <strong className="font-semibold text-foreground tabular-nums">
+                {loading
+                  ? "…"
+                  : computed.periodDonationsCount.toLocaleString()}
+              </strong>{" "}
+              completed
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1.5 text-xs font-medium text-muted-foreground dark:bg-dark/50">
+              <Icon
+                icon="solar:users-group-rounded-line-duotone"
+                className="text-primary"
+                height={15}
+              />
+              <strong className="font-semibold text-foreground tabular-nums">
+                {loading ? "…" : computed.periodDonorsCount.toLocaleString()}
+              </strong>{" "}
+              donors
             </span>
           </div>
         </div>
 
-        {!loading && (
-          <div className="-ml-3">
-            <Chart
-              options={{
-                chart: {
-                  fontFamily: "inherit",
-                  foreColor: "#9ca3af",
-                  toolbar: { show: false },
-                },
-                stroke: { width: 4, curve: "smooth" },
-                xaxis: {
-                  type: "category",
-                  categories: computed.chartLabels,
-                  axisBorder: { show: false },
-                  axisTicks: { show: false },
-                },
-                fill: {
-                  type: "gradient",
-                  gradient: {
-                    shade: "light",
-                    type: "vertical",
-                    opacityFrom: 0.4,
-                    opacityTo: 0.05,
-                    stops: [0, 100],
-                  },
-                },
-                colors: ["#13deb9"],
-                markers: {
-                  size: 5,
-                  strokeColors: "#fff",
-                  strokeWidth: 2,
-                  hover: { size: 7 },
-                },
-                yaxis: {
-                  min: 0,
-                  labels: {
-                    formatter: (val: number) =>
-                      `${getCurrencyPrefix(code)}${val.toLocaleString("en-US", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}`,
-                  },
-                },
-                grid: {
-                  borderColor: "#f3f4f6",
-                  strokeDashArray: 4,
-                  yaxis: { lines: { show: true } },
-                },
-                tooltip: {
-                  theme: "light",
-                  y: {
-                    formatter: (val: number) =>
-                      formatMicro5(dollarsToMicro5(val), code),
-                  },
-                },
-              }}
-              series={[{ name: "Net Raised", data: computed.chartNetSeries }]}
-              type="area"
-              height="320px"
-              width="100%"
-            />
-          </div>
-        )}
+        <div className="min-h-[320px]">
+          {loading ? (
+            <div className="flex h-[320px] items-center justify-center rounded-xl bg-surface-subtle text-sm text-muted-foreground dark:bg-dark/35">
+              Loading donations chart…
+            </div>
+          ) : (
+            <div className="-ml-3">
+              <Chart
+                options={mainAreaOptions}
+                series={[{ name: "Net Raised", data: computed.chartNetSeries }]}
+                type="area"
+                height="320px"
+                width="100%"
+              />
+            </div>
+          )}
+        </div>
       </CardBox>
 
-      {/* Mid Section: Funding by Campaign Table & Overall Progress */}
-      <div className="grid grid-cols-12 gap-6 mt-6">
-        <CardBox className="col-span-12 lg:col-span-8 p-0 border-0 shadow-sm rounded-2xl h-full flex flex-col overflow-hidden">
-          <div className="p-7 pb-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3">
+      {/* Mid Section: Funding by Campaign Table & Overall Progress Radial */}
+      <div className="grid grid-cols-12 gap-6">
+        <CardBox className="col-span-12 flex h-full flex-col overflow-hidden rounded-2xl border border-border bg-card p-0 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] lg:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-5 sm:px-7">
             <div>
-              <h5 className="text-xl font-bold text-gray-900 dark:text-white">
-                Funding by campaign
-              </h5>
-              <p className="mt-1 text-sm text-gray-500">
-                Completed donations, raised totals, and unique donors per
-                funded campaign.
+              <h2 className="text-lg font-bold text-heading sm:text-xl">
+                Funding by Campaign
+              </h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                Total donations (before fees), lifetime net donations, completed
+                count, and unique donors per funded campaign.
               </p>
             </div>
             <Button
               asChild
               variant="outline"
-              className="rounded-full h-9 shrink-0"
+              className="h-9 shrink-0 rounded-full border-border bg-card text-foreground hover:bg-surface-subtle dark:hover:bg-dark/60"
             >
               <Link href="/dashboard/campaigns">View All</Link>
             </Button>
@@ -1891,40 +2186,43 @@ export default function FundraiserDashboard() {
           <SimpleBar className="max-h-[430px] flex-grow">
             <div className="overflow-x-auto">
               <Table>
-                <TableHeader className="bg-gray-50/60 dark:bg-gray-800/50">
-                  <TableRow className="border-b border-gray-100 dark:border-gray-800">
-                    <TableHead className="py-4 px-7 text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                      Campaign name
+                <TableHeader className="bg-surface-subtle dark:bg-dark/50">
+                  <TableRow className="border-b border-border">
+                    <TableHead className="px-6 py-3.5 text-xs font-semibold text-muted-foreground sm:px-7">
+                      Campaign
                     </TableHead>
-                    <TableHead className="py-4 px-4 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
-                      Raised amount
+                    <TableHead className="px-4 py-3.5 text-right text-xs font-semibold whitespace-nowrap text-muted-foreground">
+                      Total donations
                     </TableHead>
-                    <TableHead className="py-4 px-4 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
+                    <TableHead className="px-4 py-3.5 text-right text-xs font-semibold whitespace-nowrap text-muted-foreground">
+                      Net donations
+                    </TableHead>
+                    <TableHead className="px-4 py-3.5 text-right text-xs font-semibold text-muted-foreground">
                       Donations
                     </TableHead>
-                    <TableHead className="py-4 px-7 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
+                    <TableHead className="px-6 py-3.5 text-right text-xs font-semibold text-muted-foreground sm:px-7">
                       Donors
                     </TableHead>
                   </TableRow>
                 </TableHeader>
 
-                <TableBody className="divide-y divide-gray-100 dark:divide-gray-800">
+                <TableBody className="divide-y divide-border">
                   {loading && computed.fundedCampaigns.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={4}
-                        className="py-12 text-center text-sm text-gray-500"
+                        colSpan={5}
+                        className="py-12 text-center text-sm text-muted-foreground"
                       >
-                        Loading campaign funding...
+                        Loading campaign funding…
                       </TableCell>
                     </TableRow>
                   ) : computed.fundedCampaigns.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={4}
-                        className="py-14 text-center text-sm text-gray-500"
+                        colSpan={5}
+                        className="py-14 text-center text-sm text-muted-foreground"
                       >
-                        No campaigns with completed donations yet.
+                        No campaigns have received completed donations yet.
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -1934,27 +2232,27 @@ export default function FundraiserDashboard() {
                         return (
                           <TableRow
                             key={c.id || index}
-                            className="hover:bg-gray-50/50 dark:hover:bg-gray-800/20 transition-colors border-0"
+                            className="border-0 transition-colors hover:bg-surface-subtle/70 dark:hover:bg-dark/35"
                           >
-                            <TableCell className="px-7 py-4">
-                              <div className="flex items-center gap-3.5 min-w-[200px]">
+                            <TableCell className="px-6 py-4 sm:px-7">
+                              <div className="flex min-w-[190px] items-center gap-3.5">
                                 {imgUrl ? (
                                   <img
                                     src={imgUrl}
                                     alt=""
-                                    className="h-10 w-10 rounded-lg object-cover shadow-xs shrink-0"
+                                    className="h-10 w-10 shrink-0 rounded-lg border border-border object-cover"
                                   />
                                 ) : (
-                                  <div className="h-10 w-10 rounded-lg bg-gray-100 dark:bg-gray-800 flex items-center justify-center shrink-0">
+                                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-subtle text-muted-foreground dark:bg-dark/60">
                                     <Icon
                                       icon="solar:gallery-bold"
-                                      className="text-gray-400 text-lg"
+                                      className="text-lg"
                                     />
                                   </div>
                                 )}
                                 <Link
                                   href={`/dashboard/campaigns/${c.id}/overview`}
-                                  className="font-semibold text-sm text-gray-900 dark:text-white hover:text-primary transition-colors line-clamp-1"
+                                  className="line-clamp-1 text-sm font-semibold text-foreground transition-colors hover:text-link"
                                   title={String(c.title || `Campaign #${c.id}`)}
                                 >
                                   {c.title || `Campaign #${c.id}`}
@@ -1962,32 +2260,47 @@ export default function FundraiserDashboard() {
                               </div>
                             </TableCell>
 
-                            <TableCell className="px-4 py-4 text-right font-semibold text-sm text-gray-900 dark:text-white tabular-nums whitespace-nowrap">
+                            <TableCell className="px-4 py-4 text-right text-sm font-medium whitespace-nowrap text-foreground tabular-nums">
+                              {formatMicro5(c.__lifetimeGrossMicro5, code)}
+                            </TableCell>
+
+                            <TableCell className="px-4 py-4 text-right text-sm font-semibold whitespace-nowrap text-foreground tabular-nums">
                               {formatMicro5(c.__lifetimeNetMicro5, code)}
                             </TableCell>
 
-                            <TableCell className="px-4 py-4 text-right text-sm text-gray-700 dark:text-gray-300 tabular-nums">
+                            <TableCell className="px-4 py-4 text-right text-sm text-muted-foreground tabular-nums">
                               {c.__lifetimeCount.toLocaleString()}
                             </TableCell>
 
-                            <TableCell className="px-7 py-4 text-right text-sm text-gray-700 dark:text-gray-300 tabular-nums">
+                            <TableCell className="px-6 py-4 text-right text-sm text-muted-foreground tabular-nums sm:px-7">
                               {c.__lifetimeDonors.toLocaleString()}
                             </TableCell>
                           </TableRow>
                         );
                       })}
 
-                      {/* Totals Row (Skips Campaign Name Column) */}
-                      <TableRow className="bg-gray-50/90 dark:bg-gray-800/60 border-t-2 border-gray-200 dark:border-gray-700 hover:bg-gray-50/90 dark:hover:bg-gray-800/60">
-                        <TableCell className="px-7 py-4" />
-                        <TableCell className="px-4 py-4 text-right font-bold text-sm text-success tabular-nums whitespace-nowrap">
+                      {/* Totals Summary Row */}
+                      <TableRow className="border-t-2 border-border bg-surface-subtle hover:bg-surface-subtle dark:bg-dark/60 dark:hover:bg-dark/60">
+                        <TableCell className="px-6 py-4 text-xs font-semibold text-muted-foreground sm:px-7">
+                          Total ({computed.fundedCampaigns.length} funded)
+                        </TableCell>
+                        <TableCell
+                          className="px-4 py-4 text-right text-sm font-bold whitespace-nowrap text-heading tabular-nums"
+                          title="Gross donations total before fees"
+                        >
+                          {formatMicro5(computed.fundedTotals.grossMicro5, code)}
+                        </TableCell>
+                        <TableCell
+                          className="px-4 py-4 text-right text-sm font-bold whitespace-nowrap text-link tabular-nums"
+                          title="Net donations total after fees"
+                        >
                           {formatMicro5(computed.fundedTotals.netMicro5, code)}
                         </TableCell>
-                        <TableCell className="px-4 py-4 text-right font-bold text-sm text-gray-900 dark:text-white tabular-nums">
+                        <TableCell className="px-4 py-4 text-right text-sm font-bold text-heading tabular-nums">
                           {computed.fundedTotals.donations.toLocaleString()}
                         </TableCell>
                         <TableCell
-                          className="px-7 py-4 text-right font-bold text-sm text-gray-900 dark:text-white tabular-nums"
+                          className="px-6 py-4 text-right text-sm font-bold text-heading tabular-nums sm:px-7"
                           title="Unique donors across all completed donations"
                         >
                           {computed.fundedTotals.donors.toLocaleString()}
@@ -2001,37 +2314,47 @@ export default function FundraiserDashboard() {
           </SimpleBar>
         </CardBox>
 
-        <CardBox className="col-span-12 lg:col-span-4 border-0 shadow-sm rounded-2xl p-7 flex flex-col justify-between">
+        <CardBox className="col-span-12 flex flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] sm:p-7 lg:col-span-4">
           <div>
-            <h5 className="text-xl font-bold text-gray-900 dark:text-white">
-              Overall progress
-            </h5>
-            <p className="mt-1 text-sm text-gray-500">
-              Net Raised vs Combined Goal across your campaigns.
+            <h2 className="text-lg font-bold text-heading sm:text-xl">
+              Overall Progress
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Lifetime net raised compared against your combined campaign goals.
             </p>
           </div>
-          <div className="my-6">
-            <Chart
-              options={progressOptions}
-              series={[Number(computed.overallProgress.toFixed(1))]}
-              type="radialBar"
-              height={280}
-            />
+
+          <div className="my-4 min-h-[260px]">
+            {loading ? (
+              <div className="flex h-[260px] items-center justify-center text-sm text-muted-foreground">
+                Calculating progress…
+              </div>
+            ) : (
+              <Chart
+                options={progressOptions}
+                series={[Number(computed.overallProgress.toFixed(1))]}
+                type="radialBar"
+                height={265}
+              />
+            )}
           </div>
-          <div className="mt-auto space-y-4 pt-4 border-t border-gray-100 dark:border-gray-800">
-            <div className="flex justify-between text-sm">
-              <span className="text-gray-500 font-medium">
+
+          <div className="mt-auto space-y-2.5 border-t border-border pt-4">
+            <div className="flex items-center justify-between rounded-xl bg-surface-subtle px-3.5 py-2.5 text-sm dark:bg-dark/50">
+              <span className="font-medium text-muted-foreground">
                 Total Net Raised
               </span>
-              <strong className="text-gray-900 dark:text-white text-base tabular-nums">
+              <strong className="text-sm font-bold text-heading tabular-nums sm:text-base">
                 {loading
                   ? "…"
                   : formatMicro5(computed.totalLifetimeNetMicro5, code)}
               </strong>
             </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-gray-500 font-medium">Combined Goal</span>
-              <strong className="text-gray-900 dark:text-white text-base tabular-nums">
+            <div className="flex items-center justify-between rounded-xl bg-surface-subtle px-3.5 py-2.5 text-sm dark:bg-dark/50">
+              <span className="font-medium text-muted-foreground">
+                Combined Goal
+              </span>
+              <strong className="text-sm font-bold text-heading tabular-nums sm:text-base">
                 {loading
                   ? "…"
                   : formatGoalMoney(computed.totalGoalAmount, code)}
@@ -2041,75 +2364,116 @@ export default function FundraiserDashboard() {
         </CardBox>
       </div>
 
-      {/* Bottom Section - Status & Campaign Performance Table */}
-      <div className="grid grid-cols-12 gap-6 mt-6">
-        <CardBox className="col-span-12 lg:col-span-4 border-0 shadow-sm rounded-2xl p-7">
-          <h5 className="text-xl font-bold text-gray-900 dark:text-white">
-            Campaign status
-          </h5>
-          <p className="mt-1 text-sm text-gray-500 mb-6">
-            Current lifecycle distribution.
-          </p>
-          {computed.statusCounts.length ? (
-            <Chart
-              options={statusOptions}
-              series={computed.statusCounts.map(([, count]) => count)}
-              type="donut"
-              height={320}
-            />
-          ) : (
-            <p className="py-14 text-center text-sm text-gray-500">
-              No status data yet.
+      {/* Bottom Section: Campaign Status Breakdown & Campaign Performance Table */}
+      <div className="grid grid-cols-12 gap-6">
+        <CardBox className="col-span-12 flex flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] sm:p-7 lg:col-span-4">
+          <div>
+            <h2 className="text-lg font-bold text-heading sm:text-xl">
+              Campaign Status
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Lifecycle distribution across your campaigns.
             </p>
+          </div>
+
+          {computed.statusCounts.length > 0 ? (
+            <>
+              <div className="my-4">
+                <Chart
+                  options={statusOptions}
+                  series={computed.statusCounts.map(([, count]) => count)}
+                  type="donut"
+                  height={250}
+                />
+              </div>
+
+              <div className="mt-auto space-y-2 border-t border-border pt-4">
+                {computed.statusCounts.map(([st, count]) => {
+                  const badge = getCampaignStatusBadge(st);
+                  return (
+                    <div
+                      key={st}
+                      className="flex items-center justify-between text-sm"
+                    >
+                      <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                        <span
+                          className={`h-2.5 w-2.5 shrink-0 rounded-full ${badge.dotClass}`}
+                        />
+                        {badge.label}
+                      </span>
+                      <span className="font-bold text-heading tabular-nums">
+                        {count}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="my-auto py-14 text-center text-sm text-muted-foreground">
+              {loading ? "Loading status breakdown…" : "No campaigns yet."}
+            </div>
           )}
         </CardBox>
 
-        <CardBox className="col-span-12 lg:col-span-8 p-0 border-0 shadow-sm rounded-2xl h-full flex flex-col overflow-hidden">
-          <div className="p-7 pb-4 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center">
+        <CardBox className="col-span-12 flex h-full flex-col overflow-hidden rounded-2xl border border-border bg-card p-0 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] lg:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-5 sm:px-7">
             <div>
-              <h5 className="text-xl font-bold text-gray-900 dark:text-white">
+              <h2 className="text-lg font-bold text-heading sm:text-xl">
                 Campaign Performance
-              </h5>
-              <p className="text-sm text-gray-500 mt-1">
-                Net raised, goal progress and completed donation totals.
+              </h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                Individual goal progress, net settlement amounts, and current
+                approval state.
               </p>
             </div>
+            <span className="rounded-full border border-border bg-surface-subtle px-3 py-1 text-xs font-semibold text-muted-foreground dark:bg-dark/50">
+              {liveCampaigns.length}{" "}
+              {liveCampaigns.length === 1 ? "campaign" : "campaigns"}
+            </span>
           </div>
 
-          <SimpleBar className="max-h-[450px] flex-grow">
+          <SimpleBar className="max-h-[460px] flex-grow">
             <div className="overflow-x-auto">
               <Table>
-                <TableHeader className="bg-gray-50/50 dark:bg-gray-800/50">
-                  <TableRow className="border-b-0">
-                    <TableHead className="py-4 px-7 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                <TableHeader className="bg-surface-subtle dark:bg-dark/50">
+                  <TableRow className="border-b border-border">
+                    <TableHead className="px-6 py-3.5 text-xs font-semibold text-muted-foreground sm:px-7">
                       Campaign
                     </TableHead>
-                    <TableHead className="py-4 px-4 text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                      Goal Progress
+                    <TableHead className="px-4 py-3.5 text-xs font-semibold text-muted-foreground">
+                      Goal progress
                     </TableHead>
-                    <TableHead className="py-4 px-7 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">
+                    <TableHead className="px-6 py-3.5 text-right text-xs font-semibold text-muted-foreground sm:px-7">
                       Status
                     </TableHead>
                   </TableRow>
                 </TableHeader>
 
-                <TableBody className="divide-y divide-gray-100 dark:divide-gray-800">
+                <TableBody className="divide-y divide-border">
                   {loading && computed.performanceCampaigns.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={3}
-                        className="text-center py-10 text-gray-500"
+                        className="py-12 text-center text-sm text-muted-foreground"
                       >
-                        Loading campaigns...
+                        Loading campaigns…
                       </TableCell>
                     </TableRow>
                   ) : computed.performanceCampaigns.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={3}
-                        className="text-center py-10 text-gray-500"
+                        className="py-14 text-center text-sm text-muted-foreground"
                       >
-                        No campaigns found.
+                        No campaigns found. Click{" "}
+                        <Link
+                          href="/create-campaign"
+                          className="font-semibold text-link hover:underline"
+                        >
+                          New Campaign
+                        </Link>{" "}
+                        to get started.
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -2133,34 +2497,33 @@ export default function FundraiserDashboard() {
                       return (
                         <TableRow
                           key={c.id || index}
-                          className="hover:bg-gray-50/50 dark:hover:bg-gray-800/20 transition-colors border-0"
+                          className="border-0 transition-colors hover:bg-surface-subtle/70 dark:hover:bg-dark/35"
                         >
-                          <TableCell className="px-7 py-4">
-                            <div className="flex gap-4 items-center">
+                          <TableCell className="px-6 py-4 sm:px-7">
+                            <div className="flex items-center gap-3.5">
                               {imgUrl ? (
                                 <img
                                   src={imgUrl}
                                   alt=""
-                                  className="h-12 w-12 rounded-xl object-cover shadow-sm shrink-0"
+                                  className="h-12 w-12 shrink-0 rounded-xl border border-border object-cover"
                                 />
                               ) : (
-                                <div className="h-12 w-12 rounded-xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center shrink-0">
+                                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-subtle text-muted-foreground dark:bg-dark/60">
                                   <Icon
                                     icon="solar:gallery-bold"
-                                    className="text-gray-400 text-xl"
+                                    className="text-xl"
                                   />
                                 </div>
                               )}
-                              <div className="truncate max-w-[240px]">
+                              <div className="max-w-[240px] min-w-0">
                                 <Link
                                   href={`/dashboard/campaigns/${c.id}/overview`}
-                                  className="hover:text-primary transition-colors"
+                                  className="block truncate text-sm font-bold text-heading transition-colors hover:text-link"
+                                  title={String(c.title || `Campaign #${c.id}`)}
                                 >
-                                  <h6 className="text-sm font-bold text-gray-900 dark:text-white truncate">
-                                    {c.title || `Campaign #${c.id}`}
-                                  </h6>
+                                  {c.title || `Campaign #${c.id}`}
                                 </Link>
-                                <p className="text-xs text-gray-500 mt-1 tabular-nums">
+                                <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                                   {c.__lifetimeCount.toLocaleString()} donation
                                   {c.__lifetimeCount === 1 ? "" : "s"}
                                   {c.__lifetimeDonors > 0
@@ -2173,27 +2536,32 @@ export default function FundraiserDashboard() {
                             </div>
                           </TableCell>
 
-                          <TableCell className="px-4 py-4 min-w-[200px]">
-                            <div className="flex justify-between items-end mb-2 gap-2">
-                              <h5 className="text-sm font-bold text-gray-900 dark:text-white tabular-nums">
+                          <TableCell className="min-w-[210px] px-4 py-4">
+                            <div className="mb-2 flex items-baseline justify-between gap-2">
+                              <span className="text-sm font-bold text-heading tabular-nums">
                                 {formatMicro5(netMicro5, code)}
-                              </h5>
-                              {hasGoal && g > 0 && (
-                                <span className="text-xs text-gray-500 tabular-nums">
-                                  of {formatGoalMoney(g, code)}
+                              </span>
+                              {hasGoal && g > 0 ? (
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                  of {formatGoalMoney(g, code)} (
+                                  {pct.toFixed(0)}%)
+                                </span>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  Open goal
                                 </span>
                               )}
                             </div>
                             <Progress
                               value={hasGoal && g > 0 ? pct : 100}
                               variant={progressColor as any}
-                              className="h-1.5"
+                              className="h-1.5 bg-surface-subtle dark:bg-dark/60"
                             />
                           </TableCell>
 
-                          <TableCell className="px-7 py-4 text-right">
+                          <TableCell className="px-6 py-4 text-right sm:px-7">
                             <span
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium shadow-sm ${badge.className}`}
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${badge.className}`}
                             >
                               <Icon
                                 icon={badge.icon}
