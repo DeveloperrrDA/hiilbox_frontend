@@ -43,8 +43,7 @@ export default function SocialButtons({
   }
 
  // Enable social authentication for local testing only
-const socialLoginEnabled =
-  process.env.NODE_ENV === "development";
+const socialLoginEnabled = true;
 
 if (!socialLoginEnabled) {
   return null;
