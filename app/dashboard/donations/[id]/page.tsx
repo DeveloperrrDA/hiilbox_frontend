@@ -1,9 +1,13 @@
 import type { Metadata } from "next";
-import AdminDonationDetail from "@/app/components/growfund/admin/AdminDonationDetail";
+import RoleDonationDetail from "@/app/components/growfund/role/RoleDonationDetail";
 
 export const metadata: Metadata = { title: "Donation Details | Hiilbox" };
 
-export default async function DonationDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function DonationDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
   const { id } = await params;
-  return <AdminDonationDetail donationId={Number(id)} />;
+  return <RoleDonationDetail donationId={Number(id)} />;
 }
