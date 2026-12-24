@@ -43,7 +43,7 @@ export default function SocialButtons({
   }
 
  // Enable social authentication for local testing only
-const socialLoginEnabled = true;
+const socialLoginEnabled = false;
 
 if (!socialLoginEnabled) {
   return null;
