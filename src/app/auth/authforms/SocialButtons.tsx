@@ -15,17 +15,18 @@ export default function SocialButtons({
   userType = "donor",
 }: SocialButtonsProps) {
   const providers = [
-    {
-      id: "google",
-      name: "Google",
-      icon: "/images/svgs/google-icon.svg",
-    },
-    {
-      id: "facebook",
-      name: "Facebook",
-      icon: "/images/svgs/facebook-icon.svg",
-    },
-  ] as const;
+  {
+    id: "google",
+    name: "Google",
+    icon: "/images/svgs/google-icon.svg",
+  },
+  // Facebook temporarily disabled
+  // {
+  //   id: "facebook",
+  //   name: "Facebook",
+  //   icon: "/images/svgs/facebook-icon.svg",
+  // },
+] as const;
 
   function handleSocialLogin(
     provider: "google" | "facebook"
@@ -41,13 +42,18 @@ export default function SocialButtons({
     );
   }
 
-   // Temporarily disable social authentication
-  const socialLoginEnabled = false;
+ // Enable social authentication for local testing only
+const socialLoginEnabled =
+  process.env.NODE_ENV === "development";
 
-  if (!socialLoginEnabled) {
-    return null;
-  }
+if (!socialLoginEnabled) {
+  return null;
+}
 
+// Fundraisers must use the existing registration form
+if (mode === "signup" && userType === "fundraiser") {
+  return null;
+}
   return (
     <div className="mb-6 space-y-4">
       <div className="grid grid-cols-1 gap-3">
