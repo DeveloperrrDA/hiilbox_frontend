@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { getCampaignUrl } from "@/lib/campaignUrl";
 import type { Campaign } from "@/lib/campaigns";
 
 
@@ -28,7 +29,7 @@ export default function CampaignCard({
 
   return (
     <Link
-      href={`/campaign/${campaign.id}`}
+    href={getCampaignUrl(campaign.id, campaign.title)}
       className="group block"
     >
       {/* =====================================================

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
+import { getCampaignUrl } from "@/lib/campaignUrl";
 
 const OPEN_SHARE_EVENT = "hiilbox:open-campaign-share";
 const HIILBOX_LOGO_URL =
@@ -1328,7 +1329,8 @@ export default function CampaignQuickShareModal({
     return () => window.removeEventListener(OPEN_SHARE_EVENT, handleOpen);
   }, []);
 
-  const shareUrl = `${origin}/campaign/${campaignId}`;
+  const shareUrl =
+  `${origin}${getCampaignUrl(campaignId, title)}`;
   const donateUrl = `${origin}/checkout?campaign=${campaignId}&title=${encodeURIComponent(title)}`;
   const activeMessage = customMessages[lang];
   const fullShareText = `${activeMessage}\n${shareUrl}`;
