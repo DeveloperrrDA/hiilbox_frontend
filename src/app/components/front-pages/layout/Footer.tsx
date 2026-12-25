@@ -22,26 +22,14 @@ const SOCIAL_LINKS = [
   {
     key: "facebook",
     label: "Facebook",
-    href: "https://facebook.com",
+    href: "https://www.facebook.com/HiilBox",
     icon: "tabler:brand-facebook",
   },
   {
-    key: "x",
-    label: "X (Twitter)",
-    href: "https://x.com",
-    icon: "tabler:brand-x",
-  },
-  {
-    key: "instagram",
-    label: "Instagram",
-    href: "https://instagram.com",
-    icon: "tabler:brand-instagram",
-  },
-  {
-    key: "youtube",
-    label: "YouTube",
-    href: "https://youtube.com",
-    icon: "tabler:brand-youtube",
+    key: "linkedin",
+    label: "LinkedIn",
+    href: "https://www.linkedin.com/company/hiilbox/",
+    icon: "tabler:brand-linkedin",
   },
 ];
 
@@ -354,15 +342,7 @@ export const Footer = () => {
             . All rights reserved.
           </p>
 
-          <p className="flex flex-wrap items-center justify-center gap-1">
-            <span>Produced by</span>
-            <Link
-              href="#"
-              className="font-semibold text-[#111c2d] transition-colors hover:text-[#01A14B] dark:text-white dark:hover:text-[#34D399]"
-            >
-              ABS Printing &amp; Software Solutions
-            </Link>
-          </p>
+          
         </div>
       </div>
     </footer>

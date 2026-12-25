@@ -127,9 +127,9 @@ const ContactForm = () => {
             <p className="text-base text-white leading-7">
               +252 61 4448509
               <br />
-              +252 61 4448509
+              +252 62 4448509
               <br />
-              +252 61 4448509
+              +252 63 4407015
             </p>
 
             <Separator className="my-5 bg-white/10" />
