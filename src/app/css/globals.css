@@ -116,7 +116,7 @@
 
 :root {
   --background: #fff;
-  --foreground: var(--color-link);
+  --foreground: #111C2D;
   --card: var(--color-white);
   --card-foreground: var(--color-link);
   --popover: var(--color-white);
