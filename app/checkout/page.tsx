@@ -747,9 +747,11 @@ const tipAmount = !TIPS_ENABLED
       });
 
       const confirmedPaid =
-        result.payment_status === "paid" ||
-        result.status === "processing" ||
-        result.status === "completed";
+  result.payment_status === "paid" &&
+  (
+    result.status === "processing" ||
+    result.status === "completed"
+  );
 
       const isOfflinePayment =
         paymentGroup === "bank" || ["bacs", "cod"].includes(paymentMethod);

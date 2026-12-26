@@ -47,10 +47,19 @@ function DonationSuccessContent() {
         );
         const data = (await response.json().catch(() => null)) as OrderState | null;
         if (!response.ok || !data) {
-          throw new Error((data as any)?.message ?? "Unable to load your receipt.");
-        }
+  throw new Error((data as any)?.message ?? "Unable to load your receipt.");
+}
 
-        let campaignTitle = remembered.campaignTitle || "Campaign";
+if (
+  data.payment_status !== "paid" ||
+  !["processing", "completed"].includes(data.status)
+) {
+  throw new Error(
+    "Your payment has not been confirmed. A donation receipt will only be available after successful payment."
+  );
+}
+
+let campaignTitle = remembered.campaignTitle || "Campaign";
         if (!remembered.campaignTitle && data.campaign_id) {
           try {
             const campaignResponse = await fetch(`/api/campaigns/${data.campaign_id}`, {
