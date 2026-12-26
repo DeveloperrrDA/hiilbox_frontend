@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import CardBox from "@/app/components/shared/CardBox";
 import { Button } from "@/components/ui/button";
-
 import { Icon } from "@iconify/react";
 import { dashboardRole, savedDashboardUser } from "@/lib/dashboard/roles";
 
@@ -33,31 +32,25 @@ type SuggestedOptionDraft = {
   is_default: boolean;
 };
 
+type EditorSection = "basics" | "goal" | "options";
+
 type FormState = {
   title: string;
   description: string;
   story: string;
-
   category: string;
   sub_category: string;
-
   start_date: string;
   end_date: string;
-
   location: string;
-
   goal_amount: string;
-
   min_donation_amount: string;
   max_donation_amount: string;
-
   confirmation_title: string;
   confirmation_description: string;
-
   reaching_action: string;
   suggested_option_type: string;
   allow_custom_donation: string;
-
   is_featured: string;
   show_collaborator_list: string;
 };
@@ -69,13 +62,105 @@ const DEFAULT_SUGGESTED_OPTIONS: SuggestedOptionDraft[] = [
   { amount: "100", description: "", is_default: false },
 ];
 
-function readId(value: any) {
-  return String(value?.id ?? value?.term_id ?? value ?? "");
+const EDITOR_SECTIONS: ReadonlyArray<{
+  key: EditorSection;
+  label: string;
+  icon: string;
+}> = [
+  { key: "basics", label: "Basic", icon: "solar:rocket-2-line-duotone" },
+  { key: "goal", label: "Goal", icon: "solar:dollar-minimalistic-line-duotone" },
+  { key: "options", label: "Options", icon: "solar:card-2-line-duotone" },
+];
+
+const BASICS_ERROR_KEYS = new Set([
+  "title",
+  "description",
+  "story",
+  "category",
+  "sub_category",
+  "start_date",
+  "end_date",
+  "location",
+  "images",
+  "video",
+  "video_url",
+  "collaborators",
+]);
+
+const GOAL_ERROR_KEYS = new Set([
+  "goal_amount",
+  "goal_type",
+  "reaching_action",
+  "suggested",
+  "suggested_options",
+  "suggested_option_type",
+  "min_donation_amount",
+  "max_donation_amount",
+  "allow_custom_donation",
+]);
+
+function resolveSectionForErrors(
+  errors: Record<string, string>
+): EditorSection | null {
+  const keys = Object.keys(errors);
+  if (keys.length === 0) return null;
+
+  if (
+    keys.some(
+      (k) =>
+        BASICS_ERROR_KEYS.has(k) ||
+        k.startsWith("images.") ||
+        k.startsWith("video.")
+    )
+  ) {
+    return "basics";
+  }
+
+  if (
+    keys.some(
+      (k) => GOAL_ERROR_KEYS.has(k) || k.startsWith("suggested_options.")
+    )
+  ) {
+    return "goal";
+  }
+
+  if (
+    keys.some(
+      (k) =>
+        k === "faqs" ||
+        k.startsWith("faqs.") ||
+        k === "confirmation_title" ||
+        k === "confirmation_description"
+    )
+  ) {
+    return "options";
+  }
+
+  return null;
 }
 
-function readDate(value: any) {
+function readPositiveId(value: any): string {
+  const raw = value?.id ?? value?.term_id ?? value;
+  if (raw === null || raw === undefined || raw === "") return "";
+  const num = Number(raw);
+  if (Number.isFinite(num)) {
+    return num > 0 ? String(Math.trunc(num)) : "";
+  }
+  const str = String(raw).trim();
+  return str && str !== "0" ? str : "";
+}
+
+function readPositiveAmount(value: any, fallback = ""): string {
+  if (value === null || value === undefined || value === "") return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return String(num);
+}
+
+function readDate(value: any): string {
   if (!value) return "";
-  const text = String(value);
+  const text = String(value).trim();
+  if (!text || text.startsWith("0000-00-00")) return "";
   return text.length >= 10 ? text.slice(0, 10) : text;
 }
 
@@ -159,7 +244,6 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
 }
 
 async function optimizeImageFile(file: File): Promise<File> {
-  // Skip non-images, SVGs (vector), and GIFs (preserve animation)
   if (
     !file.type.startsWith("image/") ||
     file.type === "image/svg+xml" ||
@@ -180,17 +264,13 @@ async function optimizeImageFile(file: File): Promise<File> {
     let targetWidth = origWidth;
     let targetHeight = origHeight;
 
-    // Landscape (or square) > 1080px wide -> 1080px width, auto height
     if (origWidth >= origHeight && origWidth > MAX_IMAGE_DIMENSION) {
       targetWidth = MAX_IMAGE_DIMENSION;
       targetHeight = Math.round((origHeight * MAX_IMAGE_DIMENSION) / origWidth);
-    }
-    // Portrait > 1080px tall -> 1080px height, auto width
-    else if (origHeight > origWidth && origHeight > MAX_IMAGE_DIMENSION) {
+    } else if (origHeight > origWidth && origHeight > MAX_IMAGE_DIMENSION) {
       targetHeight = MAX_IMAGE_DIMENSION;
       targetWidth = Math.round((origWidth * MAX_IMAGE_DIMENSION) / origHeight);
     } else {
-      // Already <= 1080px on both sides; keep original untouched
       return file;
     }
 
@@ -205,7 +285,6 @@ async function optimizeImageFile(file: File): Promise<File> {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
-    // Keep WebP/JPEG as-is; encode PNG as WebP (preserves transparency at a fraction of PNG size)
     const outputMime =
       file.type === "image/jpeg" || file.type === "image/jpg"
         ? "image/jpeg"
@@ -217,7 +296,6 @@ async function optimizeImageFile(file: File): Promise<File> {
 
     if (!blob) return file;
 
-    // Update extension to match output MIME so WordPress media validation accepts it cleanly
     const ext = outputMime === "image/jpeg" ? ".jpg" : ".webp";
     const baseName = file.name.replace(/\.[^/.]+$/, "") || "campaign-image";
     const optimizedFile = new File([blob], `${baseName}${ext}`, {
@@ -225,21 +303,20 @@ async function optimizeImageFile(file: File): Promise<File> {
       lastModified: Date.now(),
     });
 
-    // Safety check: if re-encoding somehow produced a larger file and dimensions didn't shrink much, keep the smaller one
     return optimizedFile.size < file.size ||
       origWidth > MAX_IMAGE_DIMENSION ||
       origHeight > MAX_IMAGE_DIMENSION
       ? optimizedFile
       : file;
   } catch {
-    // Fallback safely to original file if browser canvas decoding fails (e.g., unsupported HEIC)
     return file;
   }
 }
 
 export default function CampaignEditor({ id }: { id: string }) {
   const router = useRouter();
-  const isAdmin = dashboardRole(savedDashboardUser()) === "admin";
+  const [isAdmin, setIsAdmin] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -252,9 +329,8 @@ export default function CampaignEditor({ id }: { id: string }) {
   const [isEnded, setIsEnded] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [selectedAction, setSelectedAction] = useState("");
-  const [section, setSection] = useState<"basics" | "goal" | "options">(
-    "basics"
-  );
+  const [section, setSection] = useState<EditorSection>("basics");
+
   const [faqs, setFaqs] = useState<Array<{ question: string; answer: string }>>(
     []
   );
@@ -263,10 +339,10 @@ export default function CampaignEditor({ id }: { id: string }) {
   const [imageUploadProgress, setImageUploadProgress] = useState<number | null>(
     null
   );
-
   const [optimizingImages, setOptimizingImages] = useState(false);
 
   const [video, setVideo] = useState<any | null>(null);
+  const [hadInitialVideo, setHadInitialVideo] = useState(false);
   const [videoUrl, setVideoUrl] = useState("");
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(
@@ -274,7 +350,6 @@ export default function CampaignEditor({ id }: { id: string }) {
   );
 
   const [fundraiser, setFundraiser] = useState<PersonOption | null>(null);
-
   const [collaboratorOptions, setCollaboratorOptions] = useState<
     PersonOption[]
   >([]);
@@ -283,7 +358,6 @@ export default function CampaignEditor({ id }: { id: string }) {
   >([]);
   const [collaboratorSearch, setCollaboratorSearch] = useState("");
 
-  // Editable Suggested Options state + currently opened option index
   const [suggestedOptions, setSuggestedOptions] = useState<
     SuggestedOptionDraft[]
   >(DEFAULT_SUGGESTED_OPTIONS);
@@ -295,27 +369,19 @@ export default function CampaignEditor({ id }: { id: string }) {
     title: "",
     description: "",
     story: "",
-
     category: "",
     sub_category: "",
-
     start_date: "",
     end_date: "",
-
     location: "",
-
     goal_amount: "",
-
     min_donation_amount: "1",
     max_donation_amount: "10000",
-
     confirmation_title: "",
     confirmation_description: "",
-
     reaching_action: "continue",
     suggested_option_type: "amount-only",
     allow_custom_donation: "true",
-
     is_featured: "false",
     show_collaborator_list: "false",
   });
@@ -401,40 +467,48 @@ export default function CampaignEditor({ id }: { id: string }) {
       return;
     }
 
-    const headers = { Authorization: `Bearer ${accessToken}` };
     const isAdminUser = dashboardRole(savedDashboardUser()) === "admin";
+    setIsAdmin(isAdminUser);
+
+    const headers = { Authorization: `Bearer ${accessToken}` };
     const campaignEndpoint = isAdminUser
       ? `/api/admin/growfund/campaigns/${id}`
       : `/api/dashboard/campaigns/${id}`;
+
+    let cancelled = false;
 
     Promise.all([
       fetch(campaignEndpoint, {
         headers,
         cache: "no-store",
       }).then(async (response) => {
-        const data: any = await response.json();
-
+        const data: any = await response.json().catch(() => null);
         if (!response.ok) {
           throw new Error(data?.message || "Unable to load campaign.");
         }
-
         return data;
       }),
 
       fetch("/api/campaigns/categories", {
         headers,
         cache: "no-store",
-      }).then((response) => response.json()),
+      })
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null),
 
       fetch("/api/campaigns/locations?include_rest_of_the_world=true", {
         headers,
         cache: "no-store",
-      }).then((response) => response.json()),
+      })
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null),
 
       fetch("/api/campaigns/collaborators?page=1&per_page=100", {
         headers,
         cache: "no-store",
-      }).then((response) => response.json()),
+      })
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null),
     ])
       .then(
         ([
@@ -443,6 +517,8 @@ export default function CampaignEditor({ id }: { id: string }) {
           locationResponse,
           collaboratorResponse,
         ]: any[]) => {
+          if (cancelled) return;
+
           const campaign = campaignResponse?.data || {};
 
           setCampaignStatus(String(campaign.status ?? ""));
@@ -450,31 +526,22 @@ export default function CampaignEditor({ id }: { id: string }) {
           setIsHidden(isTruthyFlag(campaign.is_hidden));
           setIsEnded(isTruthyFlag(campaign.is_ended));
 
-          /*
-           * CATEGORIES + SUBCATEGORIES
-           */
           const rawCategories = Array.isArray(categoryResponse?.data)
             ? categoryResponse.data
             : [];
-
           const normalizedCategories: Category[] = [];
 
           const addCategory = (item: any, fallbackParent = 0) => {
-            if (!item || typeof item !== "object") {
-              return;
-            }
+            if (!item || typeof item !== "object") return;
 
             const categoryId = Number(
               item.id ?? item.term_id ?? item.value ?? 0
             );
-
             const categoryName = String(
               item.name ?? item.label ?? item.title ?? ""
             ).trim();
 
-            if (!categoryId || !categoryName) {
-              return;
-            }
+            if (!categoryId || !categoryName) return;
 
             const parentId = Number(
               item.parent ??
@@ -484,11 +551,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                 0
             );
 
-            if (
-              !normalizedCategories.some(
-                (category) => category.id === categoryId
-              )
-            ) {
+            if (!normalizedCategories.some((cat) => cat.id === categoryId)) {
               normalizedCategories.push({
                 id: categoryId,
                 name: categoryName,
@@ -512,35 +575,23 @@ export default function CampaignEditor({ id }: { id: string }) {
           for (const category of rawCategories) {
             addCategory(category);
           }
-
           setCategories(normalizedCategories);
 
-          /*
-           * LOCATIONS
-           */
           const countries = Array.isArray(locationResponse?.data)
             ? locationResponse.data
             : [];
-
           const locationOptions: LocationOption[] = [];
 
           for (const country of countries) {
             const countryCode = String(country?.value ?? "").trim();
             const countryName = String(country?.label ?? "").trim();
-
-            if (!countryCode || !countryName) {
-              continue;
-            }
+            if (!countryCode || !countryName) continue;
 
             const states = Array.isArray(country?.states) ? country.states : [];
-
             for (const state of states) {
               const stateId = String(state?.value ?? "").trim();
               const stateName = String(state?.label ?? "").trim();
-
-              if (!stateId || !stateName) {
-                continue;
-              }
+              if (!stateId || !stateName) continue;
 
               locationOptions.push({
                 value: `${countryCode}:${stateId}`,
@@ -623,31 +674,38 @@ export default function CampaignEditor({ id }: { id: string }) {
             collaboratorResponse?.items ??
             [];
 
-          const normalizedCollaborators = Array.isArray(collaboratorRows)
-            ? collaboratorRows
-                .map(personFrom)
-                .filter((person: PersonOption) => person.id > 0)
-            : [];
+          setCollaboratorOptions(
+            Array.isArray(collaboratorRows)
+              ? collaboratorRows
+                  .map(personFrom)
+                  .filter((person: PersonOption) => person.id > 0)
+              : []
+          );
 
-          setCollaboratorOptions(normalizedCollaborators);
-
-          const campaignCollaborators = Array.isArray(campaign.collaborators)
-            ? campaign.collaborators
-                .map(personFrom)
-                .filter((person: PersonOption) => person.id > 0)
-            : [];
-
-          setSelectedCollaborators(campaignCollaborators);
+          setSelectedCollaborators(
+            Array.isArray(campaign.collaborators)
+              ? campaign.collaborators
+                  .map(personFrom)
+                  .filter((person: PersonOption) => person.id > 0)
+              : []
+          );
 
           const rawVideo = Array.isArray(campaign.video)
             ? campaign.video[0]
             : campaign.video;
+          const initialAttachmentId = readPositiveId(
+            rawVideo?.id ?? rawVideo?.media_id ?? rawVideo?.attachment_id
+          );
 
-          if (rawVideo && typeof rawVideo === "object") {
+          if (rawVideo && typeof rawVideo === "object" && initialAttachmentId) {
             setVideo(rawVideo);
+            setHadInitialVideo(true);
+            setVideoUrl(String(campaign.video_url ?? ""));
+          } else {
+            setVideo(null);
+            setHadInitialVideo(false);
+            setVideoUrl(String(campaign.video_url ?? rawVideo?.url ?? ""));
           }
-
-          setVideoUrl(String(campaign.video_url ?? rawVideo?.url ?? ""));
 
           const parsedSuggested: SuggestedOptionDraft[] = Array.isArray(
             campaign.suggested_options
@@ -691,39 +749,47 @@ export default function CampaignEditor({ id }: { id: string }) {
           }
           setEditingSuggestedIndex(null);
 
+          const hydratedGoal = readPositiveAmount(
+            campaign.goal_amount ?? campaign.goal,
+            ""
+          );
+          const hydratedMin = readPositiveAmount(
+            campaign.min_donation_amount,
+            "1"
+          );
+          const hydratedMax = readPositiveAmount(
+            campaign.max_donation_amount,
+            hydratedGoal || "10000"
+          );
+
           setForm({
             title: String(campaign.title ?? ""),
             description: String(campaign.description ?? ""),
             story: String(campaign.story ?? campaign.description ?? ""),
-            category: readId(campaign.category ?? campaign.category_id),
-            sub_category: readId(
+            category: readPositiveId(campaign.category ?? campaign.category_id),
+            sub_category: readPositiveId(
               campaign.sub_category ?? campaign.sub_category_id
             ),
             start_date: readDate(campaign.start_date ?? campaign.launch_date),
             end_date: readDate(campaign.end_date ?? campaign.deadline),
             location: String(campaign.location ?? ""),
-            goal_amount: String(campaign.goal_amount ?? campaign.goal ?? ""),
-            min_donation_amount: String(campaign.min_donation_amount ?? "1"),
-            max_donation_amount: String(
-              campaign.max_donation_amount ??
-                campaign.goal_amount ??
-                campaign.goal ??
-                ""
-            ),
+            goal_amount: hydratedGoal,
+            min_donation_amount: hydratedMin,
+            max_donation_amount: hydratedMax,
             confirmation_title: String(campaign.confirmation_title ?? ""),
             confirmation_description: String(
               campaign.confirmation_description ?? ""
             ),
-            reaching_action: String(campaign.reaching_action ?? "continue"),
+            reaching_action: String(campaign.reaching_action || "continue"),
             suggested_option_type: String(
-              campaign.suggested_option_type ?? "amount-only"
+              campaign.suggested_option_type || "amount-only"
             ),
             allow_custom_donation: String(
               campaign.allow_custom_donation ?? true
             ),
-            is_featured: String(campaign.is_featured ?? false),
+            is_featured: String(isTruthyFlag(campaign.is_featured)),
             show_collaborator_list: String(
-              campaign.show_collaborator_list ?? false
+              isTruthyFlag(campaign.show_collaborator_list)
             ),
           });
 
@@ -743,12 +809,24 @@ export default function CampaignEditor({ id }: { id: string }) {
           );
         }
       )
-      .catch((reason) =>
-        setError(
-          reason instanceof Error ? reason.message : "Unable to load campaign."
-        )
-      )
-      .finally(() => setLoading(false));
+      .catch((reason) => {
+        if (!cancelled) {
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : "Unable to load campaign."
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   const parents = useMemo(
@@ -784,10 +862,7 @@ export default function CampaignEditor({ id }: { id: string }) {
     }
 
     try {
-      const rawFiles =
-        kind === "video" ? [files[0]] : Array.from(files);
-
-      // Resize landscape >1080w or portrait >1080h images while maintaining aspect ratio
+      const rawFiles = kind === "video" ? [files[0]] : Array.from(files);
       const preparedFiles =
         kind === "images"
           ? await Promise.all(rawFiles.map((file) => optimizeImageFile(file)))
@@ -837,8 +912,10 @@ export default function CampaignEditor({ id }: { id: string }) {
       if (kind === "video") {
         setVideo(uploaded[0]);
         setVideoUrl("");
+        clearFieldError("video");
       } else {
         setImages((current) => [...current, ...uploaded]);
+        clearFieldError("images");
       }
     } catch (reason) {
       setError(
@@ -903,26 +980,22 @@ export default function CampaignEditor({ id }: { id: string }) {
       };
     }
 
-    if (mode === "publish") {
-      if (!form.title.trim()) {
-        errors.title = "Campaign title is required.";
-      }
+    if (
+      form.start_date &&
+      form.end_date &&
+      form.end_date <= form.start_date
+    ) {
+      errors.end_date = "End date must be after the launch date.";
+    }
 
+    if (mode === "publish") {
+      if (!form.title.trim()) errors.title = "Campaign title is required.";
       if (!form.description.trim()) {
         errors.description = "Short description is required.";
       }
-
-      if (!form.story.trim()) {
-        errors.story = "Campaign story is required.";
-      }
-
-      if (!form.category) {
-        errors.category = "Select a category.";
-      }
-
-      if (!form.location) {
-        errors.location = "Select a location.";
-      }
+      if (!form.story.trim()) errors.story = "Campaign story is required.";
+      if (!form.category) errors.category = "Select a category.";
+      if (!form.location) errors.location = "Select a location.";
 
       if (
         !Number.isFinite(Number(form.goal_amount)) ||
@@ -931,7 +1004,7 @@ export default function CampaignEditor({ id }: { id: string }) {
         errors.goal_amount = "Enter a goal greater than zero.";
       }
 
-      if (!form.end_date) {
+      if (!form.end_date && !errors.end_date) {
         errors.end_date = "Select an end date.";
       }
 
@@ -940,6 +1013,8 @@ export default function CampaignEditor({ id }: { id: string }) {
       }
     }
 
+    const hasGoalEntered =
+      form.goal_amount.trim() !== "" && Number(form.goal_amount) > 0;
     const min = Number(form.min_donation_amount);
     const max = Number(form.max_donation_amount);
 
@@ -947,14 +1022,39 @@ export default function CampaignEditor({ id }: { id: string }) {
       errors.min_donation_amount = "Minimum donation must be at least $1.";
     }
 
-    if (form.max_donation_amount && (!Number.isFinite(max) || max <= 0)) {
-      errors.max_donation_amount = "Enter a valid maximum donation.";
+    if (mode === "publish" || hasGoalEntered) {
+      if (form.max_donation_amount && (!Number.isFinite(max) || max <= 0)) {
+        errors.max_donation_amount = "Enter a valid maximum donation.";
+      }
+
+      if (
+        Number.isFinite(min) &&
+        Number.isFinite(max) &&
+        max > 0 &&
+        max <= min
+      ) {
+        errors.max_donation_amount =
+          "Maximum donation (matched to Target Goal) must be greater than Min Amount.";
+      }
     }
 
-    if (Number.isFinite(min) && Number.isFinite(max) && max < min) {
-      errors.max_donation_amount =
-        "Maximum donation must be at least the minimum.";
-    }
+    const cleanedFaqs: Array<{ question: string; answer: string }> = [];
+    faqs.forEach((faq, idx) => {
+      const q = faq.question.trim();
+      const a = faq.answer.trim();
+      if (!q && !a) return;
+
+      if (mode === "publish") {
+        if (!q) {
+          errors[`faqs.${idx}.question`] =
+            "Enter a question or remove this FAQ.";
+        }
+        if (!a) {
+          errors[`faqs.${idx}.answer`] = "Enter an answer or remove this FAQ.";
+        }
+      }
+      cleanedFaqs.push({ question: q, answer: a });
+    });
 
     setFieldErrors(errors);
 
@@ -962,28 +1062,25 @@ export default function CampaignEditor({ id }: { id: string }) {
       valid: Object.keys(errors).length === 0,
       errors,
       suggestedOptionsPayload: cleanedSuggested,
+      cleanedFaqs,
     };
   }
 
   async function saveCampaign(mode: "draft" | "publish") {
     const accessToken = localStorage.getItem("access_token") || "";
-
     if (!accessToken) {
       setError("Please sign in to edit this campaign.");
       return;
     }
 
     const result = validate(mode);
-
     if (!result.valid) {
-      if (
-        result.errors.goal_amount ||
-        result.errors.suggested ||
-        result.errors.min_donation_amount ||
-        result.errors.max_donation_amount
-      ) {
-        setSection("goal");
-      }
+      const targetTab = resolveSectionForErrors(result.errors);
+      if (targetTab) setSection(targetTab);
+      const firstError = Object.values(result.errors)[0];
+      setError(
+        firstError || "Please review the highlighted fields before saving."
+      );
       return;
     }
 
@@ -991,49 +1088,53 @@ export default function CampaignEditor({ id }: { id: string }) {
     setError("");
 
     try {
-      const nonEmptyFaqs = faqs.filter(
-        (faq) => faq.question.trim() || faq.answer.trim()
-      );
       const parsedGoal = Number(form.goal_amount);
+      const parsedMin = Number(form.min_donation_amount);
+      const safeMin =
+        Number.isFinite(parsedMin) && parsedMin >= 1 ? parsedMin : 1;
+
+      const parsedMax = Number(form.max_donation_amount);
+      const safeMax =
+        Number.isFinite(parsedMax) && parsedMax > safeMin
+          ? parsedMax
+          : Number.isFinite(parsedGoal) && parsedGoal > safeMin
+            ? parsedGoal
+            : Math.max(safeMin + 1, 10000);
 
       const payload: Record<string, any> = {
         title: form.title.trim() || "Untitled",
         description: form.description.trim(),
         story: form.story.trim(),
         location: form.location,
-
         has_goal: true,
         goal_type: "raised-amount",
         reaching_action: form.reaching_action,
-
         allow_custom_donation: form.allow_custom_donation === "true",
-        min_donation_amount: form.min_donation_amount,
-        max_donation_amount: form.max_donation_amount,
-
+        min_donation_amount: String(safeMin),
+        max_donation_amount: String(safeMax),
         suggested_option_type: form.suggested_option_type,
         suggested_options: result.suggestedOptionsPayload,
-
         images: images
           .map((image: any) => Number(image?.id ?? image?.media_id ?? image))
           .filter((value: number) => Number.isFinite(value) && value > 0),
-
         is_featured: form.is_featured === "true",
         collaborators: selectedCollaborators.map((person) => person.id),
         show_collaborator_list: form.show_collaborator_list === "true",
-
         confirmation_title: form.confirmation_title.trim(),
         confirmation_description: form.confirmation_description.trim(),
-
+        faqs: result.cleanedFaqs,
         status:
-          mode === "draft"
-            ? "draft"
-            : isAdmin
-              ? "published"
-              : "pending",
+          mode === "draft" ? "draft" : isAdmin ? "published" : "pending",
       };
 
-      if (form.category && Number(form.category) > 0) {
-        payload.category = Number(form.category);
+      const parsedCategory = Number(form.category);
+      if (Number.isInteger(parsedCategory) && parsedCategory >= 1) {
+        payload.category = parsedCategory;
+      }
+
+      const parsedSubCategory = Number(form.sub_category);
+      if (Number.isInteger(parsedSubCategory) && parsedSubCategory >= 1) {
+        payload.sub_category = parsedSubCategory;
       }
 
       if (Number.isFinite(parsedGoal) && parsedGoal >= 1) {
@@ -1048,25 +1149,29 @@ export default function CampaignEditor({ id }: { id: string }) {
         payload.end_date = `${form.end_date} 23:59:59`;
       }
 
-      if (nonEmptyFaqs.length > 0) {
-        payload.faqs = nonEmptyFaqs;
-      }
-
-      if (form.sub_category) {
-        payload.sub_category = Number(form.sub_category);
-      }
-
       if (fundraiser?.id) {
         payload.fundraiser_id = String(fundraiser.id);
       }
 
-      if (video?.id) {
+      const resolvedVideoId = readPositiveId(
+        video?.id ?? video?.media_id ?? video?.attachment_id
+      );
+
+      if (resolvedVideoId) {
+        const resolvedPoster =
+          typeof video?.poster === "object"
+            ? (video?.poster?.id ?? video?.poster?.url ?? "")
+            : (video?.poster ?? "");
+
         payload.video = {
-          id: Number(video.id),
+          id: resolvedVideoId,
+          poster: String(resolvedPoster),
         };
+      } else if (hadInitialVideo) {
+        payload.video = [];
       }
 
-      if (videoUrl.trim() && !video?.id) {
+      if (videoUrl.trim() && !resolvedVideoId) {
         payload.video_url = videoUrl.trim();
       }
 
@@ -1079,19 +1184,22 @@ export default function CampaignEditor({ id }: { id: string }) {
         body: JSON.stringify(payload),
       });
 
-      const data: any = await response.json();
+      const data: any = await response.json().catch(() => null);
 
       if (!response.ok) {
-        if (data?.details && typeof data.details === "object") {
-          const normalized: Record<string, string> = {};
+        const rawDetails =
+          data?.details ?? data?.data?.details ?? data?.data?.params;
 
-          for (const [key, value] of Object.entries(data.details)) {
+        if (rawDetails && typeof rawDetails === "object") {
+          const normalized: Record<string, string> = {};
+          for (const [key, value] of Object.entries(rawDetails)) {
             normalized[key] = Array.isArray(value)
               ? value.join(" ")
               : String(value);
           }
-
           setFieldErrors(normalized);
+          const targetTab = resolveSectionForErrors(normalized);
+          if (targetTab) setSection(targetTab);
         }
 
         throw new Error(data?.message || "Unable to update campaign.");
@@ -1129,9 +1237,7 @@ export default function CampaignEditor({ id }: { id: string }) {
             Authorization: `Bearer ${accessToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            status: action,
-          }),
+          body: JSON.stringify({ status: action }),
         }
       );
 
@@ -1163,25 +1269,24 @@ export default function CampaignEditor({ id }: { id: string }) {
     const accessToken = localStorage.getItem("access_token") || "";
     if (!accessToken || actionBusy) return;
 
-    if (!window.confirm("Move this campaign to trash?")) {
-      return;
-    }
+    if (!window.confirm("Move this campaign to trash?")) return;
 
     setActionBusy(true);
     setError("");
 
     try {
-      const response = await fetch(
-        `/api/admin/growfund/campaign/${id}/delete`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({}),
-        }
-      );
+      const deleteEndpoint = isAdmin
+        ? `/api/admin/growfund/campaign/${id}/delete`
+        : `/api/dashboard/campaigns/${id}/delete`;
+
+      const response = await fetch(deleteEndpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
 
       const data: any = await response.json().catch(() => null);
 
@@ -1222,8 +1327,8 @@ export default function CampaignEditor({ id }: { id: string }) {
 
   if (loading) {
     return (
-      <CardBox>
-        <div className="py-12 text-center text-darklink">
+      <CardBox className="rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+        <div className="py-12 text-center text-sm text-muted-foreground">
           Loading campaign…
         </div>
       </CardBox>
@@ -1244,47 +1349,61 @@ export default function CampaignEditor({ id }: { id: string }) {
     fieldErrors.suggested || fieldErrors.suggested_options;
 
   return (
-    <form onSubmit={submit} className="min-h-screen bg-lightgray/40">
-      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-4 border-b border-ld bg-white px-5 py-4 dark:bg-darkgray">
-        <div className="flex items-center gap-3">
+    <form
+      onSubmit={submit}
+      className="min-h-screen bg-surface-subtle text-foreground dark:bg-background"
+    >
+      {/* Sticky Editor Top Bar */}
+      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-3.5 text-card-foreground shadow-[0_1px_3px_var(--color-shadow-light)] sm:px-5 sm:py-4">
+        <div className="flex items-center gap-2.5">
           <Button
             type="button"
             variant="ghost"
             size="sm"
+            aria-label="Back to campaigns"
             onClick={() => router.push("/dashboard/campaigns")}
+            className="text-foreground hover:bg-surface-subtle hover:text-heading dark:hover:bg-dark/60"
           >
-            <Icon icon="solar:arrow-left-linear" />
+            <Icon icon="solar:arrow-left-linear" height={19} />
           </Button>
-          <h2 className="text-xl font-semibold">Edit Campaign</h2>
+          <h2 className="text-lg font-bold text-heading sm:text-xl">
+            Edit Campaign
+          </h2>
         </div>
 
-        <div className="flex items-center gap-2">
-          {[
-            ["basics", "Basic", "solar:rocket-2-line-duotone"],
-            ["goal", "Goal", "solar:dollar-minimalistic-line-duotone"],
-            ["options", "Options", "solar:card-2-line-duotone"],
-          ].map(([key, label, icon]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setSection(key as any)}
-              className={`flex items-center gap-2 rounded-xl px-5 py-3 ${
-                section === key
-                  ? "bg-white text-success shadow-sm dark:bg-dark"
-                  : "text-dark dark:text-white"
-              }`}
-            >
-              <Icon icon={icon} />
-              {label}
-            </button>
-          ))}
+        {/* Section Switcher */}
+        <div className="flex items-center gap-1.5 rounded-xl border border-border bg-surface-subtle p-1 dark:bg-dark/55">
+          {EDITOR_SECTIONS.map((tab) => {
+            const active = section === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setSection(tab.key)}
+                className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+                  active
+                    ? "bg-card text-link shadow-[0_1px_3px_var(--color-shadow-light)]"
+                    : "text-muted-foreground hover:text-heading"
+                }`}
+              >
+                <Icon icon={tab.icon} height={17} className="shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" asChild>
+        {/* Save / Preview Actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            asChild
+            className="border-border bg-card text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
+          >
             <Link href={`/campaign/${id}`}>
-              Preview
-              <Icon icon="solar:square-arrow-right-up-linear" />
+              <span>Preview</span>
+              <Icon icon="solar:square-arrow-right-up-linear" height={16} />
             </Link>
           </Button>
 
@@ -1295,6 +1414,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                 variant="outline"
                 disabled={saving || uploadingImages || uploadingVideo}
                 onClick={() => void saveCampaign("draft")}
+                className="border-border bg-card text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
               >
                 {saving ? "Saving…" : "Save as Draft"}
               </Button>
@@ -1303,6 +1423,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                 type="button"
                 disabled={saving || uploadingImages || uploadingVideo}
                 onClick={() => void saveCampaign("publish")}
+                className="bg-primary font-semibold text-white hover:bg-primary-hover"
               >
                 {saving
                   ? "Saving…"
@@ -1316,6 +1437,7 @@ export default function CampaignEditor({ id }: { id: string }) {
               type="button"
               disabled={saving || uploadingImages || uploadingVideo}
               onClick={() => void saveCampaign("publish")}
+              className="bg-primary font-semibold text-white hover:bg-primary-hover"
             >
               {saving ? "Saving…" : "Save Changes"}
             </Button>
@@ -1323,20 +1445,37 @@ export default function CampaignEditor({ id }: { id: string }) {
         </div>
       </div>
 
-      <div className="mx-auto max-w-6xl p-5 lg:p-8">
-        {error && (
-          <div className="mb-5 rounded-md border border-error/30 bg-lighterror px-4 py-3 text-sm text-error">
-            {error}
+      <div className="mx-auto max-w-6xl p-4 sm:p-5 lg:p-8">
+        {error ? (
+          <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-error/30 bg-badge-error px-4 py-3 text-sm font-medium text-badge-error-text">
+            <Icon
+              icon="solar:danger-circle-line-duotone"
+              height={18}
+              className="shrink-0"
+            />
+            <span>{error}</span>
           </div>
-        )}
-        <div className="mb-5 rounded-md border border-warning/30 bg-lightwarning px-4 py-3 text-sm text-warning">
-          Saving campaign edits sends supported GrowFund changes for review.
-          Current status: <strong>{campaignStatus || "unknown"}</strong>.
+        ) : null}
+
+        <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-warning/30 bg-badge-warning px-4 py-3 text-sm text-badge-warning-text">
+          <Icon
+            icon="solar:info-circle-line-duotone"
+            height={18}
+            className="shrink-0"
+          />
+          <span>
+            Saving campaign edits sends supported GrowFund changes for review.
+            Current status:{" "}
+            <strong className="font-bold capitalize">
+              {campaignStatus || "unknown"}
+            </strong>
+            .
+          </span>
         </div>
 
         {section === "basics" && (
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
-            <CardBox>
+            <CardBox className="rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
               <div className="space-y-5">
                 <Field
                   label="Title"
@@ -1355,24 +1494,27 @@ export default function CampaignEditor({ id }: { id: string }) {
 
                 <div>
                   <div className="mb-2 flex items-center justify-between gap-3">
-                    <span className="text-sm font-medium text-dark dark:text-white">
+                    <span className="text-sm font-medium text-heading">
                       Story
                     </span>
 
                     <label
-                      className={`rounded-md border border-ld px-3 py-2 text-xs font-medium ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-semibold text-foreground transition-colors dark:bg-dark/45 ${
                         uploadingImages
                           ? "cursor-not-allowed opacity-60"
-                          : "cursor-pointer hover:bg-lightgray"
+                          : "cursor-pointer hover:border-primary/40 hover:bg-lightprimary hover:text-link"
                       }`}
                     >
                       <Icon
                         icon="solar:gallery-add-linear"
-                        className="mr-1 inline"
+                        height={16}
+                        className="shrink-0"
                       />
-                      {uploadingImages && imageUploadProgress !== null
-                        ? `Uploading (${imageUploadProgress}%)`
-                        : "Add media"}
+                      <span>
+                        {uploadingImages && imageUploadProgress !== null
+                          ? `Uploading (${imageUploadProgress}%)`
+                          : "Add media"}
+                      </span>
                       <input
                         type="file"
                         accept="image/*"
@@ -1391,40 +1533,49 @@ export default function CampaignEditor({ id }: { id: string }) {
                     rows={12}
                     value={form.story}
                     onChange={(event) => set("story", event.target.value)}
-                    className={`w-full rounded-md border bg-transparent px-3 py-2.5 outline-none focus:border-primary ${
-                      fieldErrors.story ? "border-error" : "border-ld"
+                    className={`w-full rounded-lg border bg-card px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 sm:text-sm dark:bg-dark/45 ${
+                      fieldErrors.story ? "border-error" : "border-border"
                     }`}
                   />
 
                   {fieldErrors.story && (
-                    <span className="mt-1 block text-xs text-error">
+                    <span className="mt-1 block text-xs font-medium text-badge-error-text">
                       {fieldErrors.story}
                     </span>
                   )}
                 </div>
 
-                <div className="border-t border-ld pt-5">
-                  <div className="mb-2 flex items-center justify-between">
+                <div className="border-t border-border pt-5">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="font-medium">Campaign Images</div>
-                      <div className="text-xs text-darklink">
+                      <div className="font-semibold text-heading">
+                        Campaign Images
+                      </div>
+                      <div className="text-xs text-muted-foreground">
                         The first image is used as the campaign cover.
                       </div>
                     </div>
 
                     <label
-                      className={`rounded-md border border-ld px-3 py-2 text-sm font-medium ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-semibold text-foreground transition-colors dark:bg-dark/45 ${
                         uploadingImages
                           ? "cursor-not-allowed opacity-60"
-                          : "cursor-pointer hover:bg-lightgray"
+                          : "cursor-pointer hover:border-primary/40 hover:bg-lightprimary hover:text-link"
                       }`}
                     >
-                      {uploadingImages
-                        ? imageUploadProgress !== null &&
-                          imageUploadProgress < 100
-                          ? `Uploading… ${imageUploadProgress}%`
-                          : "Processing…"
-                        : "Upload images"}
+                      <Icon
+                        icon="solar:upload-minimalistic-linear"
+                        height={17}
+                        className="shrink-0"
+                      />
+                      <span>
+                        {uploadingImages
+                          ? imageUploadProgress !== null &&
+                            imageUploadProgress < 100
+                            ? `Uploading… ${imageUploadProgress}%`
+                            : "Processing…"
+                          : "Upload images"}
+                      </span>
                       <input
                         type="file"
                         multiple
@@ -1442,8 +1593,18 @@ export default function CampaignEditor({ id }: { id: string }) {
                   {uploadingImages && imageUploadProgress !== null && (
                     <UploadProgressBar
                       progress={imageUploadProgress}
-                      label={optimizingImages ? "Optimizing images" : "Uploading images"}
+                      label={
+                        optimizingImages
+                          ? "Optimizing images"
+                          : "Uploading images"
+                      }
                     />
+                  )}
+
+                  {fieldErrors.images && (
+                    <span className="mt-2 block text-xs font-medium text-badge-error-text">
+                      {fieldErrors.images}
+                    </span>
                   )}
 
                   <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -1453,7 +1614,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                       return (
                         <div
                           key={String(image?.id ?? index)}
-                          className="relative overflow-hidden rounded-lg border border-ld"
+                          className="relative overflow-hidden rounded-xl border border-border bg-surface-subtle dark:bg-dark/50"
                         >
                           {url ? (
                             <img
@@ -1462,7 +1623,12 @@ export default function CampaignEditor({ id }: { id: string }) {
                               className="aspect-square w-full object-cover"
                             />
                           ) : (
-                            <div className="aspect-square bg-lightgray" />
+                            <div className="flex aspect-square items-center justify-center text-muted-foreground">
+                              <Icon
+                                icon="solar:gallery-wide-line-duotone"
+                                height={26}
+                              />
+                            </div>
                           )}
 
                           <button
@@ -1474,13 +1640,13 @@ export default function CampaignEditor({ id }: { id: string }) {
                                 )
                               )
                             }
-                            className="absolute right-2 top-2 rounded bg-black/70 px-2 py-1 text-xs text-white"
+                            className="absolute right-2 top-2 rounded-md bg-dark/80 px-2 py-1 text-xs font-semibold text-white transition-opacity hover:opacity-90"
                           >
                             Remove
                           </button>
 
                           {index === 0 && (
-                            <span className="absolute bottom-2 right-2 rounded bg-black/70 px-2 py-1 text-xs text-white">
+                            <span className="absolute bottom-2 right-2 rounded-md bg-primary px-2 py-1 text-xs font-semibold text-white">
                               Featured
                             </span>
                           )}
@@ -1494,13 +1660,13 @@ export default function CampaignEditor({ id }: { id: string }) {
 
             <div className="space-y-5">
               {campaignStatus.trim().toLowerCase() === "published" && (
-                <CardBox>
-                  <div className="mb-5 flex items-center gap-2 text-sm text-darklink">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-lightsuccess">
-                      <span className="h-2 w-2 rounded-full bg-success" />
+                <CardBox className="rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+                  <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-badge-success">
+                      <span className="h-2 w-2 rounded-full bg-dot-success" />
                     </span>
 
-                    <span>
+                    <span className="font-medium text-foreground">
                       {isEnded
                         ? "Campaign has ended"
                         : isPaused
@@ -1511,32 +1677,71 @@ export default function CampaignEditor({ id }: { id: string }) {
                     </span>
                   </div>
 
-                  <div className="mb-2 font-medium">Take an Action</div>
+                  <div className="mb-2 text-sm font-semibold text-heading">
+                    Take an Action
+                  </div>
 
                   <select
                     value={selectedAction}
                     onChange={(event) => setSelectedAction(event.target.value)}
                     disabled={actionBusy}
-                    className="w-full rounded-md border border-ld bg-transparent px-3 py-3 outline-none focus:border-primary disabled:opacity-60"
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-base text-foreground outline-none transition-colors focus:border-primary disabled:opacity-60 sm:text-sm dark:bg-dark/45"
                   >
-                    <option value="">Select an Action</option>
+                    <option
+                      value=""
+                      className="bg-popover text-popover-foreground"
+                    >
+                      Select an Action
+                    </option>
                     {isPaused ? (
-                      <option value="resume">Resume Campaign</option>
+                      <option
+                        value="resume"
+                        className="bg-popover text-popover-foreground"
+                      >
+                        Resume Campaign
+                      </option>
                     ) : (
-                      <option value="pause">Pause Campaign</option>
+                      <option
+                        value="pause"
+                        className="bg-popover text-popover-foreground"
+                      >
+                        Pause Campaign
+                      </option>
                     )}
-                    {!isEnded && <option value="ended">End Campaign</option>}
+                    {!isEnded && (
+                      <option
+                        value="ended"
+                        className="bg-popover text-popover-foreground"
+                      >
+                        End Campaign
+                      </option>
+                    )}
                     {isHidden ? (
-                      <option value="visible">Show Campaign</option>
+                      <option
+                        value="visible"
+                        className="bg-popover text-popover-foreground"
+                      >
+                        Show Campaign
+                      </option>
                     ) : (
-                      <option value="hidden">Hide Campaign</option>
+                      <option
+                        value="hidden"
+                        className="bg-popover text-popover-foreground"
+                      >
+                        Hide Campaign
+                      </option>
                     )}
-                    <option value="delete">Delete Campaign</option>
+                    <option
+                      value="delete"
+                      className="bg-popover text-popover-foreground"
+                    >
+                      Delete Campaign
+                    </option>
                   </select>
 
                   <Button
                     type="button"
-                    className="mt-4 w-full"
+                    className="mt-4 w-full bg-primary font-semibold text-white hover:bg-primary-hover"
                     disabled={!selectedAction || actionBusy}
                     onClick={() => void applyCampaignAction()}
                   >
@@ -1545,10 +1750,10 @@ export default function CampaignEditor({ id }: { id: string }) {
                 </CardBox>
               )}
 
-              <CardBox>
+              <CardBox className="rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
                 <div>
-                  <div className="mb-2 font-medium">Video</div>
-                  <div className="text-xs text-darklink">
+                  <div className="mb-1 font-semibold text-heading">Video</div>
+                  <div className="text-xs text-muted-foreground">
                     Upload a campaign video or add a video/YouTube URL.
                   </div>
 
@@ -1556,25 +1761,32 @@ export default function CampaignEditor({ id }: { id: string }) {
                     <video
                       controls
                       src={video.url}
-                      className="mt-3 aspect-video w-full rounded-lg bg-black"
+                      className="mt-3 aspect-video w-full rounded-xl border border-border bg-dark"
                     />
                   )}
 
                   <label
-                    className={`mt-3 block rounded-md border border-ld px-3 py-2.5 text-center text-sm font-medium ${
+                    className={`mt-3 flex items-center justify-center gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-center text-sm font-semibold text-foreground transition-colors dark:bg-dark/45 ${
                       uploadingVideo
                         ? "cursor-not-allowed opacity-60"
-                        : "cursor-pointer hover:bg-lightgray"
+                        : "cursor-pointer hover:border-primary/40 hover:bg-lightprimary hover:text-link"
                     }`}
                   >
-                    {uploadingVideo
-                      ? videoUploadProgress !== null &&
-                        videoUploadProgress < 100
-                        ? `Uploading video… ${videoUploadProgress}%`
-                        : "Processing video…"
-                      : video
-                        ? "Replace video"
-                        : "Upload video"}
+                    <Icon
+                      icon="solar:videocamera-record-line-duotone"
+                      height={18}
+                      className="shrink-0"
+                    />
+                    <span>
+                      {uploadingVideo
+                        ? videoUploadProgress !== null &&
+                          videoUploadProgress < 100
+                          ? `Uploading video… ${videoUploadProgress}%`
+                          : "Processing video…"
+                        : video
+                          ? "Replace video"
+                          : "Upload video"}
+                    </span>
                     <input
                       type="file"
                       accept="video/*"
@@ -1594,20 +1806,33 @@ export default function CampaignEditor({ id }: { id: string }) {
                     />
                   )}
 
+                  {fieldErrors.video && (
+                    <span className="mt-2 block text-xs font-medium text-badge-error-text">
+                      {fieldErrors.video}
+                    </span>
+                  )}
+
                   {video && !uploadingVideo && (
                     <button
                       type="button"
-                      onClick={() => setVideo(null)}
-                      className="mt-2 text-xs font-medium text-error"
+                      onClick={() => {
+                        if (video?.url && videoUrl === video.url) {
+                          setVideoUrl("");
+                        }
+                        setVideo(null);
+                      }}
+                      className="mt-2 text-xs font-semibold text-badge-error-text hover:underline"
                     >
                       Remove uploaded video
                     </button>
                   )}
 
                   <div className="my-4 flex items-center gap-3">
-                    <div className="h-px flex-1 bg-ld" />
-                    <span className="text-xs text-darklink">OR</span>
-                    <div className="h-px flex-1 bg-ld" />
+                    <div className="h-px flex-1 bg-border" />
+                    <span className="text-xs font-medium text-muted-foreground">
+                      OR
+                    </span>
+                    <div className="h-px flex-1 bg-border" />
                   </div>
 
                   <Field
@@ -1624,14 +1849,14 @@ export default function CampaignEditor({ id }: { id: string }) {
                   />
                 </div>
 
-                <div className="my-5 border-t border-ld" />
+                <div className="my-5 border-t border-border" />
 
-                <label className="flex items-center justify-between gap-4">
+                <label className="flex cursor-pointer items-center justify-between gap-4">
                   <span>
-                    <span className="block font-medium">
+                    <span className="block text-sm font-semibold text-heading">
                       Feature this campaign
                     </span>
-                    <span className="text-xs text-darklink">
+                    <span className="text-xs text-muted-foreground">
                       Appears prominently on lists &amp; pages.
                     </span>
                   </span>
@@ -1642,7 +1867,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                     onChange={(event) =>
                       set("is_featured", String(event.target.checked))
                     }
-                    className="h-5 w-5"
+                    className="h-5 w-5 accent-primary"
                   />
                 </label>
 
@@ -1656,9 +1881,18 @@ export default function CampaignEditor({ id }: { id: string }) {
                     }}
                     error={fieldErrors.category}
                   >
-                    <option value="">Select category</option>
+                    <option
+                      value=""
+                      className="bg-popover text-popover-foreground"
+                    >
+                      Select category
+                    </option>
                     {parents.map((category) => (
-                      <option key={category.id} value={category.id}>
+                      <option
+                        key={category.id}
+                        value={category.id}
+                        className="bg-popover text-popover-foreground"
+                      >
                         {category.name}
                       </option>
                     ))}
@@ -1672,16 +1906,25 @@ export default function CampaignEditor({ id }: { id: string }) {
                     onChange={(value: string) => set("sub_category", value)}
                     disabled={!form.category || !children.length}
                   >
-                    <option value="">No sub-category</option>
+                    <option
+                      value=""
+                      className="bg-popover text-popover-foreground"
+                    >
+                      No sub-category
+                    </option>
                     {children.map((category) => (
-                      <option key={category.id} value={category.id}>
+                      <option
+                        key={category.id}
+                        value={category.id}
+                        className="bg-popover text-popover-foreground"
+                      >
                         {category.name}
                       </option>
                     ))}
                   </SelectField>
                 </div>
 
-                <div className="mt-4 grid grid-cols-2 gap-3">
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Field
                     label="Launch Date"
                     type="date"
@@ -1692,6 +1935,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                   <Field
                     label="End Date"
                     type="date"
+                    min={form.start_date || undefined}
                     value={form.end_date}
                     onChange={(value: string) => set("end_date", value)}
                     error={fieldErrors.end_date}
@@ -1708,59 +1952,63 @@ export default function CampaignEditor({ id }: { id: string }) {
                   />
                 </div>
 
-                <div className="mt-5 border-t border-ld pt-5">
-                  <div className="mb-2 text-sm font-medium">Fundraiser</div>
+                <div className="mt-5 border-t border-border pt-5">
+                  <div className="mb-2 text-sm font-semibold text-heading">
+                    Fundraiser
+                  </div>
 
                   {fundraiser ? (
-                    <div className="flex items-center gap-3 rounded-lg border border-ld p-3">
+                    <div className="flex items-center gap-3 rounded-xl border border-border bg-surface-subtle p-3 dark:bg-dark/45">
                       {fundraiser.image ? (
                         <img
                           src={fundraiser.image}
                           alt=""
-                          className="h-10 w-10 rounded-full object-cover"
+                          className="h-10 w-10 shrink-0 rounded-full border border-border object-cover"
                         />
                       ) : (
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-lightgray">
-                          <Icon icon="solar:user-circle-linear" />
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-badge-primary text-badge-primary-text">
+                          <Icon icon="solar:user-circle-linear" height={20} />
                         </div>
                       )}
 
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-medium">
+                        <div className="truncate text-sm font-semibold text-heading">
                           {fundraiser.name || `Fundraiser #${fundraiser.id}`}
                         </div>
                         {fundraiser.email && (
-                          <div className="truncate text-xs text-darklink">
+                          <div className="truncate text-xs text-muted-foreground">
                             {fundraiser.email}
                           </div>
                         )}
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-lg border border-ld p-3 text-sm text-darklink">
+                    <div className="rounded-xl border border-border bg-surface-subtle p-3 text-sm text-muted-foreground dark:bg-dark/45">
                       Assigned to the campaign fundraiser.
                     </div>
                   )}
 
-                  <div className="mt-2 text-xs text-darklink">
+                  <div className="mt-2 text-xs text-muted-foreground">
                     Fundraisers cannot reassign campaign ownership.
                   </div>
                 </div>
 
-                <div className="mt-5 border-t border-ld pt-5">
-                  <div className="mb-2 text-sm font-medium">Collaborators</div>
+                <div className="mt-5 border-t border-border pt-5">
+                  <div className="mb-2 text-sm font-semibold text-heading">
+                    Collaborators
+                  </div>
 
                   <input
                     value={collaboratorSearch}
                     onChange={(event) =>
                       setCollaboratorSearch(event.target.value)
                     }
-                    placeholder="Search collaborators..."
-                    className="w-full rounded-md border border-ld bg-transparent px-3 py-2.5 outline-none focus:border-primary"
+                    placeholder="Search collaborators…"
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 sm:text-sm dark:bg-dark/45"
                   />
 
                   {collaboratorSearch.trim() && (
-                    <div className="mt-2 max-h-52 overflow-y-auto rounded-lg border border-ld">
+                    <div className="mt-2 max-h-52 overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-[0_8px_20px_var(--color-shadow-light)]">
                       {collaboratorOptions
                         .filter((person) => {
                           const query = collaboratorSearch.trim().toLowerCase();
@@ -1788,15 +2036,19 @@ export default function CampaignEditor({ id }: { id: string }) {
                               ]);
                               setCollaboratorSearch("");
                             }}
-                            className="flex w-full items-center gap-3 border-b border-ld px-3 py-3 text-left last:border-b-0 hover:bg-lightgray"
+                            className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-surface-subtle dark:hover:bg-dark/60"
                           >
-                            <Icon icon="solar:user-plus-linear" />
+                            <Icon
+                              icon="solar:user-plus-linear"
+                              className="shrink-0 text-link"
+                              height={18}
+                            />
                             <span className="min-w-0">
-                              <span className="block truncate text-sm font-medium">
+                              <span className="block truncate text-sm font-medium text-heading">
                                 {person.name || `User #${person.id}`}
                               </span>
                               {person.email && (
-                                <span className="block truncate text-xs text-darklink">
+                                <span className="block truncate text-xs text-muted-foreground">
                                   {person.email}
                                 </span>
                               )}
@@ -1811,22 +2063,26 @@ export default function CampaignEditor({ id }: { id: string }) {
                       {selectedCollaborators.map((person) => (
                         <div
                           key={person.id}
-                          className="flex items-center gap-3 rounded-lg border border-ld p-3"
+                          className="flex items-center gap-3 rounded-xl border border-border bg-surface-subtle p-3 dark:bg-dark/45"
                         >
-                          <Icon icon="solar:user-check-linear" />
+                          <Icon
+                            icon="solar:user-check-linear"
+                            className="shrink-0 text-link"
+                            height={18}
+                          />
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium">
+                            <div className="truncate text-sm font-semibold text-heading">
                               {person.name || `User #${person.id}`}
                             </div>
                             {person.email && (
-                              <div className="truncate text-xs text-darklink">
+                              <div className="truncate text-xs text-muted-foreground">
                                 {person.email}
                               </div>
                             )}
                           </div>
                           <button
                             type="button"
-                            className="text-xs font-medium text-error"
+                            className="text-xs font-semibold text-badge-error-text hover:underline"
                             onClick={() =>
                               setSelectedCollaborators((current) =>
                                 current.filter((item) => item.id !== person.id)
@@ -1840,7 +2096,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                     </div>
                   )}
 
-                  <label className="mt-4 flex items-center gap-2 text-sm">
+                  <label className="mt-4 flex cursor-pointer items-center gap-2 text-sm text-foreground">
                     <input
                       type="checkbox"
                       checked={form.show_collaborator_list === "true"}
@@ -1850,8 +2106,9 @@ export default function CampaignEditor({ id }: { id: string }) {
                           String(event.target.checked)
                         )
                       }
+                      className="h-4 w-4 accent-primary"
                     />
-                    Show collaborator list on campaign
+                    <span>Show collaborator list on campaign</span>
                   </label>
                 </div>
               </CardBox>
@@ -1860,13 +2117,15 @@ export default function CampaignEditor({ id }: { id: string }) {
         )}
 
         {section === "goal" && (
-          <CardBox className="mx-auto max-w-3xl">
-            <h3 className="mb-5 text-xl font-semibold">Goal</h3>
+          <CardBox className="mx-auto max-w-3xl rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+            <h3 className="mb-5 text-xl font-bold text-heading">Goal</h3>
 
-            <div className="rounded-xl border border-ld p-5">
+            <div className="rounded-xl border border-border p-5">
               <div className="mb-5 flex items-center justify-between">
-                <span className="font-medium">Campaign Goal</span>
-                <span className="h-6 w-11 rounded-full bg-success p-1">
+                <span className="font-semibold text-heading">
+                  Campaign Goal
+                </span>
+                <span className="h-6 w-11 rounded-full bg-primary p-1">
                   <span className="ml-auto block h-4 w-4 rounded-full bg-white" />
                 </span>
               </div>
@@ -1877,7 +2136,12 @@ export default function CampaignEditor({ id }: { id: string }) {
                   value="raised-amount"
                   onChange={() => {}}
                 >
-                  <option value="raised-amount">Raised Amount</option>
+                  <option
+                    value="raised-amount"
+                    className="bg-popover text-popover-foreground"
+                  >
+                    Raised Amount
+                  </option>
                 </SelectField>
 
                 <Field
@@ -1895,54 +2159,59 @@ export default function CampaignEditor({ id }: { id: string }) {
               </div>
 
               <div className="mt-5">
-                <div className="mb-2 font-medium">
-                  When donation is reached the goal
+                <div className="mb-2 text-sm font-semibold text-heading">
+                  When donation reaches the goal
                 </div>
-                <div className="flex flex-wrap gap-6">
-                  <label className="inline-flex items-center gap-2">
+                <div className="flex flex-wrap gap-6 text-sm text-foreground">
+                  <label className="inline-flex cursor-pointer items-center gap-2">
                     <input
                       type="radio"
                       checked={form.reaching_action === "close"}
                       onChange={() => set("reaching_action", "close")}
+                      className="accent-primary"
                     />
-                    Auto close campaign
+                    <span>Auto close campaign</span>
                   </label>
-                  <label className="inline-flex items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2">
                     <input
                       type="radio"
                       checked={form.reaching_action === "continue"}
                       onChange={() => set("reaching_action", "continue")}
+                      className="accent-primary"
                     />
-                    Keep receiving donations
+                    <span>Keep receiving donations</span>
                   </label>
                 </div>
               </div>
             </div>
 
             {/* Editable Suggested Options */}
-            <div className="mt-5 rounded-xl border border-ld p-5">
+            <div className="mt-5 rounded-xl border border-border p-5">
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div>
-                  <h4 className="font-medium">Suggested Options</h4>
-                  <p className="text-xs text-darklink">
+                  <h4 className="font-semibold text-heading">
+                    Suggested Options
+                  </h4>
+                  <p className="text-xs text-muted-foreground">
                     Click any suggested amount to open and edit it, or add a new
                     preset amount.
                   </p>
                 </div>
               </div>
 
-              <div className="mb-4 flex flex-wrap gap-6">
-                <label className="inline-flex items-center gap-2 text-sm">
+              <div className="mb-4 flex flex-wrap gap-6 text-sm text-foreground">
+                <label className="inline-flex cursor-pointer items-center gap-2">
                   <input
                     type="radio"
                     checked={form.suggested_option_type === "amount-only"}
                     onChange={() =>
                       set("suggested_option_type", "amount-only")
                     }
+                    className="accent-primary"
                   />
-                  Amount Only
+                  <span>Amount Only</span>
                 </label>
-                <label className="inline-flex items-center gap-2 text-sm">
+                <label className="inline-flex cursor-pointer items-center gap-2">
                   <input
                     type="radio"
                     checked={
@@ -1951,8 +2220,9 @@ export default function CampaignEditor({ id }: { id: string }) {
                     onChange={() =>
                       set("suggested_option_type", "amount-description")
                     }
+                    className="accent-primary"
                   />
-                  Amount &amp; Description
+                  <span>Amount &amp; Description</span>
                 </label>
               </div>
 
@@ -1970,8 +2240,8 @@ export default function CampaignEditor({ id }: { id: string }) {
                       key={index}
                       className={`rounded-xl border transition-colors ${
                         isOpen
-                          ? "border-primary bg-primary/[0.03] dark:bg-primary/10"
-                          : "border-ld hover:border-primary/40"
+                          ? "border-primary bg-lightprimary/40"
+                          : "border-border hover:border-primary/40"
                       }`}
                     >
                       <div
@@ -1994,7 +2264,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                       >
                         <Icon
                           icon="solar:hamburger-menu-linear"
-                          className="shrink-0 text-darklink"
+                          className="shrink-0 text-muted-foreground"
                         />
 
                         <div className="min-w-0 flex-1">
@@ -2002,8 +2272,8 @@ export default function CampaignEditor({ id }: { id: string }) {
                             <span
                               className={`font-semibold tabular-nums ${
                                 hasValidNum
-                                  ? "text-dark dark:text-white"
-                                  : "text-darklink italic"
+                                  ? "text-heading"
+                                  : "text-muted-foreground italic"
                               }`}
                             >
                               {hasValidNum
@@ -2012,7 +2282,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                             </span>
 
                             {option.is_default && (
-                              <span className="rounded-full bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold text-success">
+                              <span className="rounded-full bg-badge-success px-2.5 py-0.5 text-[11px] font-semibold text-badge-success-text">
                                 Default
                               </span>
                             )}
@@ -2021,7 +2291,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                           {form.suggested_option_type ===
                             "amount-description" &&
                             option.description.trim() && (
-                              <p className="mt-0.5 truncate text-xs text-darklink">
+                              <p className="mt-0.5 truncate text-xs text-muted-foreground">
                                 {option.description}
                               </p>
                             )}
@@ -2038,7 +2308,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                                 curr === index ? null : index
                               )
                             }
-                            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-link hover:underline"
                           >
                             <Icon
                               icon={
@@ -2048,12 +2318,12 @@ export default function CampaignEditor({ id }: { id: string }) {
                               }
                               className="text-sm"
                             />
-                            {isOpen ? "Done" : "Edit"}
+                            <span>{isOpen ? "Done" : "Edit"}</span>
                           </button>
 
                           <button
                             type="button"
-                            className="text-xs font-medium text-error hover:underline"
+                            className="text-xs font-semibold text-badge-error-text hover:underline"
                             onClick={() => removeSuggestedOption(index)}
                           >
                             Remove
@@ -2062,14 +2332,14 @@ export default function CampaignEditor({ id }: { id: string }) {
                       </div>
 
                       {isOpen && (
-                        <div className="space-y-3 border-t border-ld px-4 py-4">
+                        <div className="space-y-3 border-t border-border px-4 py-4">
                           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
                             <label className="block">
-                              <span className="mb-1.5 block text-xs font-medium text-dark dark:text-white">
+                              <span className="mb-1.5 block text-xs font-medium text-heading">
                                 Amount (USD)
                               </span>
-                              <div className="flex items-center rounded-md border border-ld bg-white px-3 focus-within:border-primary dark:bg-darkgray">
-                                <span className="mr-1.5 text-sm font-semibold text-darklink">
+                              <div className="flex items-center rounded-lg border border-border bg-card px-3 focus-within:border-primary dark:bg-dark/60">
+                                <span className="mr-1.5 text-sm font-semibold text-muted-foreground">
                                   $
                                 </span>
                                 <input
@@ -2090,12 +2360,12 @@ export default function CampaignEditor({ id }: { id: string }) {
                                       setEditingSuggestedIndex(null);
                                     }
                                   }}
-                                  className="w-full bg-transparent py-2 text-sm font-medium outline-none"
+                                  className="w-full bg-transparent py-2 text-base font-medium text-foreground outline-none sm:text-sm"
                                 />
                               </div>
                             </label>
 
-                            <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-md border border-ld bg-white px-3.5 text-xs font-medium dark:bg-darkgray">
+                            <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground dark:bg-dark/60">
                               <input
                                 type="radio"
                                 name="default_suggested_option"
@@ -2105,15 +2375,16 @@ export default function CampaignEditor({ id }: { id: string }) {
                                     is_default: true,
                                   })
                                 }
+                                className="accent-primary"
                               />
-                              Set as default suggested
+                              <span>Set as default suggested</span>
                             </label>
                           </div>
 
                           {form.suggested_option_type ===
                             "amount-description" && (
                             <label className="block">
-                              <span className="mb-1.5 block text-xs font-medium text-dark dark:text-white">
+                              <span className="mb-1.5 block text-xs font-medium text-heading">
                                 Description (optional)
                               </span>
                               <input
@@ -2125,7 +2396,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                                     description: e.target.value,
                                   })
                                 }
-                                className="w-full rounded-md border border-ld bg-white px-3 py-2 text-sm outline-none focus:border-primary dark:bg-darkgray"
+                                className="w-full rounded-lg border border-border bg-card px-3 py-2 text-base text-foreground placeholder:text-muted-foreground outline-none focus:border-primary sm:text-sm dark:bg-dark/60"
                               />
                             </label>
                           )}
@@ -2139,27 +2410,29 @@ export default function CampaignEditor({ id }: { id: string }) {
               <Button
                 type="button"
                 variant="outline"
-                className="mt-3 w-full"
+                className="mt-3 w-full border-border bg-card text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
                 onClick={addSuggestedOption}
               >
-                <Icon icon="solar:add-circle-linear" /> Add Amount
+                <Icon icon="solar:add-circle-linear" height={17} />
+                <span>Add Amount</span>
               </Button>
 
               {suggestedErrorMsg && (
-                <div className="mt-2 text-xs text-error">
+                <div className="mt-2 text-xs font-medium text-badge-error-text">
                   {suggestedErrorMsg}
                 </div>
               )}
 
-              <label className="mt-5 flex items-center gap-2 text-sm">
+              <label className="mt-5 flex cursor-pointer items-center gap-2 text-sm text-foreground">
                 <input
                   type="checkbox"
                   checked={form.allow_custom_donation === "true"}
                   onChange={(e) =>
                     set("allow_custom_donation", String(e.target.checked))
                   }
+                  className="h-4 w-4 accent-primary"
                 />
-                Allow custom donation amount
+                <span>Allow custom donation amount</span>
               </label>
 
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -2180,6 +2453,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                   value={form.max_donation_amount}
                   onChange={() => {}}
                   readOnly
+                  hint="Synced automatically with Target Goal"
                   error={fieldErrors.max_donation_amount}
                 />
               </div>
@@ -2189,78 +2463,106 @@ export default function CampaignEditor({ id }: { id: string }) {
 
         {section === "options" && (
           <div className="mx-auto max-w-3xl space-y-5">
-            <CardBox>
-              <h3 className="mb-5 text-lg font-semibold">
+            <CardBox className="rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+              <h3 className="mb-5 text-lg font-bold text-heading">
                 Donation Confirmation Message
               </h3>
               <Field
                 label="Title"
                 value={form.confirmation_title}
                 onChange={(v: string) => set("confirmation_title", v)}
+                error={fieldErrors.confirmation_title}
               />
               <div className="mt-4">
                 <TextArea
                   label="Description"
                   value={form.confirmation_description}
                   onChange={(v: string) => set("confirmation_description", v)}
+                  error={fieldErrors.confirmation_description}
                   rows={5}
                 />
               </div>
             </CardBox>
 
-            <CardBox>
-              <h3 className="mb-5 text-lg font-semibold">
-                Frequently Asked Questions
-              </h3>
+            <CardBox className="rounded-2xl border border-border bg-card text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+              <div className="mb-5">
+                <h3 className="text-lg font-bold text-heading">
+                  Frequently Asked Questions
+                </h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Optional — add common supporter questions or leave empty.
+                </p>
+              </div>
+
+              {fieldErrors.faqs && (
+                <div className="mb-3 text-xs font-medium text-badge-error-text">
+                  {fieldErrors.faqs}
+                </div>
+              )}
+
               <div className="space-y-3">
                 {faqs.map((faq, index) => (
-                  <div key={index} className="rounded-xl border border-ld p-4">
+                  <div
+                    key={index}
+                    className="rounded-xl border border-border bg-surface-subtle/50 p-4 dark:bg-dark/35"
+                  >
                     <Field
                       label="Question"
                       value={faq.question}
-                      onChange={(v: string) =>
+                      error={fieldErrors[`faqs.${index}.question`]}
+                      onChange={(v: string) => {
                         setFaqs((x) =>
                           x.map((f, i) =>
                             i === index ? { ...f, question: v } : f
                           )
-                        )
-                      }
+                        );
+                        clearFieldError(`faqs.${index}.question`);
+                        clearFieldError("faqs");
+                      }}
                     />
                     <div className="mt-3">
                       <TextArea
                         label="Answer"
                         value={faq.answer}
-                        onChange={(v: string) =>
+                        error={fieldErrors[`faqs.${index}.answer`]}
+                        onChange={(v: string) => {
                           setFaqs((x) =>
                             x.map((f, i) =>
                               i === index ? { ...f, answer: v } : f
                             )
-                          )
-                        }
+                          );
+                          clearFieldError(`faqs.${index}.answer`);
+                          clearFieldError("faqs");
+                        }}
                         rows={3}
                       />
                     </div>
                     <button
                       type="button"
-                      className="mt-2 text-sm text-error"
-                      onClick={() =>
-                        setFaqs((x) => x.filter((_, i) => i !== index))
-                      }
+                      className="mt-2.5 text-xs font-semibold text-badge-error-text hover:underline"
+                      onClick={() => {
+                        setFaqs((x) => x.filter((_, i) => i !== index));
+                        clearFieldError(`faqs.${index}.question`);
+                        clearFieldError(`faqs.${index}.answer`);
+                        clearFieldError("faqs");
+                      }}
                     >
                       Remove FAQ
                     </button>
                   </div>
                 ))}
               </div>
+
               <Button
                 type="button"
                 variant="outline"
-                className="mt-4 w-full"
+                className="mt-4 w-full border-border bg-card text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
                 onClick={() =>
                   setFaqs((x) => [...x, { question: "", answer: "" }])
                 }
               >
-                <Icon icon="solar:add-circle-linear" /> Add FAQ
+                <Icon icon="solar:add-circle-linear" height={17} />
+                <span>Add FAQ</span>
               </Button>
             </CardBox>
           </div>
@@ -2281,20 +2583,20 @@ function UploadProgressBar({
   const isProcessing = clamped >= 100;
 
   return (
-    <div className="mt-3 rounded-lg border border-ld bg-lightgray/40 p-3 dark:bg-dark/40">
+    <div className="mt-3 rounded-xl border border-border bg-surface-subtle p-3 dark:bg-dark/50">
       <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-        <span className="inline-flex items-center gap-1.5 font-medium text-dark dark:text-white">
+        <span className="inline-flex items-center gap-1.5 font-medium text-heading">
           <Icon
             icon="solar:refresh-line-duotone"
-            className="h-3.5 w-3.5 animate-spin text-primary"
+            className="h-3.5 w-3.5 animate-spin text-link"
           />
-          {isProcessing ? "Processing media on server…" : `${label}…`}
+          <span>
+            {isProcessing ? "Processing media on server…" : `${label}…`}
+          </span>
         </span>
-        <span className="font-semibold tabular-nums text-primary">
-          {clamped}%
-        </span>
+        <span className="font-semibold text-link tabular-nums">{clamped}%</span>
       </div>
-      <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+      <div className="h-2 w-full overflow-hidden rounded-full border border-border/60 bg-card dark:bg-dark/70">
         <div
           className={`h-full rounded-full bg-primary transition-all duration-150 ${
             isProcessing ? "animate-pulse" : ""
@@ -2317,23 +2619,25 @@ function Field({
   ...inputProps
 }: any) {
   return (
-    <label className={className}>
-      <span className="mb-1.5 block text-sm font-medium text-dark dark:text-white">
+    <label className={`block ${className}`}>
+      <span className="mb-1.5 block text-sm font-medium text-heading">
         {label}
       </span>
       <input
         type={type}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className={`w-full rounded-md border bg-transparent px-3 py-2.5 outline-none focus:border-primary ${
-          error ? "border-error" : "border-ld"
+        className={`w-full rounded-lg border bg-card px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 read-only:bg-surface-subtle read-only:text-muted-foreground sm:text-sm dark:bg-dark/45 dark:read-only:bg-dark/70 ${
+          error ? "border-error" : "border-border"
         }`}
         {...inputProps}
       />
       {error ? (
-        <span className="mt-1 block text-xs text-error">{error}</span>
+        <span className="mt-1 block text-xs font-medium text-badge-error-text">
+          {error}
+        </span>
       ) : hint ? (
-        <span className="mt-1 block text-xs text-darklink">{hint}</span>
+        <span className="mt-1 block text-xs text-muted-foreground">{hint}</span>
       ) : null}
     </label>
   );
@@ -2348,19 +2652,23 @@ function TextArea({
   rows = 5,
 }: any) {
   return (
-    <label className={className}>
-      <span className="mb-1.5 block text-sm font-medium text-dark dark:text-white">
+    <label className={`block ${className}`}>
+      <span className="mb-1.5 block text-sm font-medium text-heading">
         {label}
       </span>
       <textarea
         rows={rows}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className={`w-full rounded-md border bg-transparent px-3 py-2.5 outline-none focus:border-primary ${
-          error ? "border-error" : "border-ld"
+        className={`w-full rounded-lg border bg-card px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 sm:text-sm dark:bg-dark/45 ${
+          error ? "border-error" : "border-border"
         }`}
       />
-      {error && <span className="mt-1 block text-xs text-error">{error}</span>}
+      {error && (
+        <span className="mt-1 block text-xs font-medium text-badge-error-text">
+          {error}
+        </span>
+      )}
     </label>
   );
 }
@@ -2375,21 +2683,25 @@ function SelectField({
   disabled = false,
 }: any) {
   return (
-    <label className={className}>
-      <span className="mb-1.5 block text-sm font-medium text-dark dark:text-white">
+    <label className={`block ${className}`}>
+      <span className="mb-1.5 block text-sm font-medium text-heading">
         {label}
       </span>
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
         disabled={disabled}
-        className={`w-full rounded-md border bg-transparent px-3 py-2.5 outline-none focus:border-primary disabled:opacity-60 ${
-          error ? "border-error" : "border-ld"
+        className={`w-full rounded-lg border bg-card px-3 py-2.5 text-base text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:opacity-60 sm:text-sm dark:bg-dark/45 ${
+          error ? "border-error" : "border-border"
         }`}
       >
         {children}
       </select>
-      {error && <span className="mt-1 block text-xs text-error">{error}</span>}
+      {error && (
+        <span className="mt-1 block text-xs font-medium text-badge-error-text">
+          {error}
+        </span>
+      )}
     </label>
   );
 }
@@ -2424,7 +2736,6 @@ function LocationCombobox({
     [options, value]
   );
 
-  // Split "Country — State" nicely for clean badge/subtitle rendering
   const splitLocationLabel = (rawLabel: string) => {
     const parts = rawLabel.split(" — ");
     if (parts.length >= 2) {
@@ -2439,7 +2750,6 @@ function LocationCombobox({
   const { filtered, totalMatches } = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) {
-      // Keep initial open instant even with 3,000+ country/state entries
       const initialSlice = options.slice(0, 80);
       if (
         selectedOption &&
@@ -2483,7 +2793,6 @@ function LocationCombobox({
     setHighlightedIndex(0);
   }, [query, open]);
 
-  // Close dropdown when clicking outside
   useEffect(() => {
     if (!open) return;
 
@@ -2501,7 +2810,6 @@ function LocationCombobox({
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [open]);
 
-  // Focus the search box immediately when opened
   useEffect(() => {
     if (open) {
       requestAnimationFrame(() => {
@@ -2510,7 +2818,6 @@ function LocationCombobox({
     }
   }, [open]);
 
-  // Keep keyboard-highlighted option scrolled into view
   useEffect(() => {
     if (!open || !listRef.current) return;
     const activeEl = listRef.current.querySelector<HTMLElement>(
@@ -2547,9 +2854,7 @@ function LocationCombobox({
     } else if (event.key === "Enter" && open) {
       event.preventDefault();
       const target = filtered[highlightedIndex];
-      if (target) {
-        selectItem(target.value);
-      }
+      if (target) selectItem(target.value);
     } else if (event.key === "Escape" && open) {
       event.preventDefault();
       setOpen(false);
@@ -2563,11 +2868,10 @@ function LocationCombobox({
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
-      <span className="mb-1.5 block text-sm font-medium text-dark dark:text-white">
+      <span className="mb-1.5 block text-sm font-medium text-heading">
         {label}
       </span>
 
-      {/* Trigger Button */}
       <div
         role="combobox"
         aria-expanded={open}
@@ -2576,7 +2880,7 @@ function LocationCombobox({
           if (!disabled) setOpen((prev) => !prev);
         }}
         onKeyDown={handleKeyDown}
-        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-md border bg-transparent px-3 py-2 text-left text-sm transition-colors outline-none ${
+        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-left text-sm transition-colors outline-none dark:bg-dark/45 ${
           disabled
             ? "cursor-not-allowed opacity-60"
             : "cursor-pointer focus:border-primary"
@@ -2584,34 +2888,32 @@ function LocationCombobox({
           error
             ? "border-error"
             : open
-              ? "border-primary ring-1 ring-primary/20"
-              : "border-ld hover:border-primary/50"
+              ? "border-primary ring-2 ring-primary/20"
+              : "border-border hover:border-primary/50"
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Icon
             icon="solar:map-point-line-duotone"
             className={`h-4 w-4 shrink-0 ${
-              selectedOption ? "text-primary" : "text-darklink"
+              selectedOption ? "text-link" : "text-muted-foreground"
             }`}
           />
 
           {selectedParts ? (
-            <span className="truncate text-dark dark:text-white">
+            <span className="truncate text-heading">
               <span className="font-medium">{selectedParts.country}</span>
               {selectedParts.region && (
-                <span className="text-darklink">
+                <span className="text-muted-foreground">
                   {" "}
                   — {selectedParts.region}
                 </span>
               )}
             </span>
           ) : value ? (
-            <span className="truncate font-medium text-dark dark:text-white">
-              {value}
-            </span>
+            <span className="truncate font-medium text-heading">{value}</span>
           ) : (
-            <span className="truncate text-darklink">
+            <span className="truncate text-muted-foreground">
               Search country or region…
             </span>
           )}
@@ -2627,27 +2929,26 @@ function LocationCombobox({
                 onChange("");
                 setQuery("");
               }}
-              className="rounded p-0.5 text-darklink hover:bg-lightgray hover:text-dark dark:hover:bg-white/10 dark:hover:text-white"
+              className="rounded p-0.5 text-muted-foreground hover:bg-surface-subtle hover:text-heading dark:hover:bg-dark/70"
             >
               <Icon icon="solar:close-circle-linear" className="h-4 w-4" />
             </button>
           )}
           <Icon
             icon="solar:alt-arrow-down-linear"
-            className={`h-4 w-4 text-darklink transition-transform duration-150 ${
+            className={`h-4 w-4 text-muted-foreground transition-transform duration-150 ${
               open ? "rotate-180" : ""
             }`}
           />
         </div>
       </div>
 
-      {/* Popover Panel with Search Input & Virtual-Capped Results */}
       {open && (
-        <div className="absolute left-0 right-0 z-30 mt-1.5 overflow-hidden rounded-xl border border-ld bg-white shadow-lg dark:bg-darkgray">
-          <div className="flex items-center gap-2 border-b border-ld px-3 py-2.5">
+        <div className="absolute left-0 right-0 z-30 mt-1.5 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-[0_12px_28px_var(--color-shadow-md)]">
+          <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
             <Icon
               icon="solar:magnifer-linear"
-              className="h-4 w-4 shrink-0 text-darklink"
+              className="h-4 w-4 shrink-0 text-muted-foreground"
             />
             <input
               ref={searchInputRef}
@@ -2656,7 +2957,7 @@ function LocationCombobox({
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Type country, city, or region…"
-              className="w-full bg-transparent text-sm text-dark outline-none placeholder:text-darklink dark:text-white"
+              className="w-full bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-sm"
             />
             {query && (
               <button
@@ -2665,7 +2966,7 @@ function LocationCombobox({
                   setQuery("");
                   searchInputRef.current?.focus();
                 }}
-                className="text-xs font-medium text-darklink hover:text-dark dark:hover:text-white"
+                className="text-xs font-medium text-muted-foreground hover:text-heading"
               >
                 Clear
               </button>
@@ -2678,7 +2979,7 @@ function LocationCombobox({
             className="max-h-60 overflow-y-auto overscroll-contain p-1.5"
           >
             {filtered.length === 0 ? (
-              <div className="px-3 py-6 text-center text-xs text-darklink">
+              <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                 No matching locations for &ldquo;{query.trim()}&rdquo;
               </div>
             ) : (
@@ -2699,10 +3000,10 @@ function LocationCombobox({
                     onClick={() => selectItem(option.value)}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
                       isSelected
-                        ? "bg-primary/10 font-medium text-primary dark:bg-primary/20"
+                        ? "bg-badge-primary font-semibold text-badge-primary-text"
                         : isHighlighted
-                          ? "bg-lightgray/80 text-dark dark:bg-white/10 dark:text-white"
-                          : "text-dark hover:bg-lightgray/60 dark:text-white dark:hover:bg-white/5"
+                          ? "bg-surface-subtle text-heading dark:bg-dark/65"
+                          : "text-popover-foreground hover:bg-surface-subtle dark:hover:bg-dark/50"
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -2711,7 +3012,9 @@ function LocationCombobox({
                         {parts.region && (
                           <span
                             className={
-                              isSelected ? "text-primary/80" : "text-darklink"
+                              isSelected
+                                ? "text-badge-primary-text/85"
+                                : "text-muted-foreground"
                             }
                           >
                             {" "}
@@ -2723,14 +3026,14 @@ function LocationCombobox({
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       {countryCode && (
-                        <span className="rounded bg-lightgray px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-darklink dark:bg-white/10">
+                        <span className="rounded border border-border bg-surface-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground dark:bg-dark/60">
                           {countryCode}
                         </span>
                       )}
                       {isSelected && (
                         <Icon
                           icon="solar:check-circle-bold"
-                          className="h-4 w-4 text-primary"
+                          className="h-4 w-4 text-badge-primary-text"
                         />
                       )}
                     </div>
@@ -2741,7 +3044,7 @@ function LocationCombobox({
           </div>
 
           {totalMatches > filtered.length && (
-            <div className="border-t border-ld bg-lightgray/30 px-3 py-1.5 text-[11px] text-darklink dark:bg-dark/40">
+            <div className="border-t border-border bg-surface-subtle px-3 py-1.5 text-[11px] text-muted-foreground dark:bg-dark/55">
               Showing top {filtered.length} of {totalMatches.toLocaleString()}{" "}
               locations — keep typing to narrow results
             </div>
@@ -2749,7 +3052,11 @@ function LocationCombobox({
         </div>
       )}
 
-      {error && <span className="mt-1 block text-xs text-error">{error}</span>}
+      {error && (
+        <span className="mt-1 block text-xs font-medium text-badge-error-text">
+          {error}
+        </span>
+      )}
     </div>
   );
 }
