@@ -33,6 +33,7 @@ type SuggestedOptionDraft = {
 };
 
 type EditorSection = "basics" | "goal" | "options";
+type SaveSuccessVariant = "review" | "draft" | "published";
 
 type FormState = {
   title: string;
@@ -98,6 +99,62 @@ const GOAL_ERROR_KEYS = new Set([
   "max_donation_amount",
   "allow_custom_donation",
 ]);
+
+const MODAL_CLOSE_SVG = (
+  <svg
+    viewBox="0 0 20 20"
+    fill="none"
+    aria-hidden="true"
+    className="h-4 w-4 stroke-current"
+  >
+    <path
+      d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+const MODAL_RAYS_SVG = (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+    className="pointer-events-none absolute left-2 top-2 h-5 w-5 text-primary-400"
+  >
+    <path
+      d="M11 4V1.5M5.5 6.5L3.5 4.5M4 12H1.5"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+const MODAL_MEGAPHONE_SVG = (
+  <svg
+    viewBox="0 0 36 36"
+    fill="none"
+    aria-hidden="true"
+    className="h-9 w-9 text-primary"
+  >
+    <path
+      d="M26.8 7.4C27.5 7.05 28.35 7.56 28.35 8.35V24.15C28.35 24.94 27.5 25.45 26.8 25.1L16.4 19.9H10.75C8.96 19.9 7.5 18.44 7.5 16.65V15.85C7.5 14.06 8.96 12.6 10.75 12.6H16.4L26.8 7.4Z"
+      fill="currentColor"
+    />
+    <path
+      d="M11.6 20.4L13.35 26.35C13.62 27.27 14.58 27.79 15.5 27.52C16.42 27.25 16.94 26.29 16.67 25.37L15.15 20.2"
+      fill="currentColor"
+      fillOpacity="0.72"
+    />
+    <path
+      d="M30.75 13.5C31.65 14.45 31.65 18.05 30.75 19"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+    />
+  </svg>
+);
 
 function resolveSectionForErrors(
   errors: Record<string, string>
@@ -315,10 +372,18 @@ async function optimizeImageFile(file: File): Promise<File> {
 
 export default function CampaignEditor({ id }: { id: string }) {
   const router = useRouter();
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(() =>
+    typeof window !== "undefined"
+      ? dashboardRole(savedDashboardUser()) === "admin"
+      : false
+  );
 
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [savingMode, setSavingMode] = useState<"draft" | "publish" | null>(null);
+  const saving = savingMode !== null;
+  const [successModal, setSuccessModal] = useState<SaveSuccessVariant | null>(
+    null
+  );
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [categories, setCategories] = useState<Category[]>([]);
@@ -1084,7 +1149,7 @@ export default function CampaignEditor({ id }: { id: string }) {
       return;
     }
 
-    setSaving(true);
+    setSavingMode(mode);
     setError("");
 
     try {
@@ -1206,7 +1271,13 @@ export default function CampaignEditor({ id }: { id: string }) {
       }
 
       sessionStorage.setItem("growfund_campaign_updated", id);
-      router.push(`/dashboard/campaigns/${id}/overview`);
+      setCampaignStatus(String(payload.status));
+      setHadInitialVideo(Boolean(resolvedVideoId));
+
+      const nextModalVariant: SaveSuccessVariant =
+        mode === "draft" ? "draft" : isAdmin ? "published" : "review";
+
+      setSuccessModal(nextModalVariant);
       router.refresh();
     } catch (reason) {
       setError(
@@ -1215,7 +1286,7 @@ export default function CampaignEditor({ id }: { id: string }) {
           : "Unable to update campaign."
       );
     } finally {
-      setSaving(false);
+      setSavingMode(null);
     }
   }
 
@@ -1347,8 +1418,7 @@ export default function CampaignEditor({ id }: { id: string }) {
 
   const suggestedErrorMsg =
     fieldErrors.suggested || fieldErrors.suggested_options;
-
-  return (
+    return (
     <form
       onSubmit={submit}
       className="min-h-screen bg-surface-subtle text-foreground dark:bg-background"
@@ -1407,7 +1477,7 @@ export default function CampaignEditor({ id }: { id: string }) {
             </Link>
           </Button>
 
-          {campaignStatus.toLowerCase() === "draft" ? (
+          {!isAdmin ? (
             <>
               <Button
                 type="button"
@@ -1416,7 +1486,18 @@ export default function CampaignEditor({ id }: { id: string }) {
                 onClick={() => void saveCampaign("draft")}
                 className="border-border bg-card text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
               >
-                {saving ? "Saving…" : "Save as Draft"}
+                {savingMode === "draft" ? (
+                  <>
+                    <Icon
+                      icon="solar:refresh-line-duotone"
+                      height={16}
+                      className="animate-spin text-link"
+                    />
+                    <span>Saving draft…</span>
+                  </>
+                ) : (
+                  <span>Save Draft</span>
+                )}
               </Button>
 
               <Button
@@ -1425,11 +1506,39 @@ export default function CampaignEditor({ id }: { id: string }) {
                 onClick={() => void saveCampaign("publish")}
                 className="bg-primary font-semibold text-white hover:bg-primary-hover"
               >
-                {saving
-                  ? "Saving…"
-                  : isAdmin
-                    ? "Publish"
-                    : "Submit for Review"}
+                {savingMode === "publish" ? (
+                  <>
+                    <Icon
+                      icon="solar:refresh-line-duotone"
+                      height={16}
+                      className="animate-spin"
+                    />
+                    <span>Submitting…</span>
+                  </>
+                ) : (
+                  <span>Submit for Review</span>
+                )}
+              </Button>
+            </>
+          ) : campaignStatus.toLowerCase() === "draft" ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={saving || uploadingImages || uploadingVideo}
+                onClick={() => void saveCampaign("draft")}
+                className="border-border bg-card text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
+              >
+                {savingMode === "draft" ? "Saving draft…" : "Save Draft"}
+              </Button>
+
+              <Button
+                type="button"
+                disabled={saving || uploadingImages || uploadingVideo}
+                onClick={() => void saveCampaign("publish")}
+                className="bg-primary font-semibold text-white hover:bg-primary-hover"
+              >
+                {savingMode === "publish" ? "Publishing…" : "Publish"}
               </Button>
             </>
           ) : (
@@ -1439,7 +1548,7 @@ export default function CampaignEditor({ id }: { id: string }) {
               onClick={() => void saveCampaign("publish")}
               className="bg-primary font-semibold text-white hover:bg-primary-hover"
             >
-              {saving ? "Saving…" : "Save Changes"}
+              {savingMode === "publish" ? "Saving…" : "Save Changes"}
             </Button>
           )}
         </div>
@@ -1687,54 +1796,33 @@ export default function CampaignEditor({ id }: { id: string }) {
                     disabled={actionBusy}
                     className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-base text-foreground outline-none transition-colors focus:border-primary disabled:opacity-60 sm:text-sm dark:bg-dark/45"
                   >
-                    <option
-                      value=""
-                      className="bg-popover text-popover-foreground"
-                    >
+                    <option value="" className="bg-popover text-popover-foreground">
                       Select an Action
                     </option>
                     {isPaused ? (
-                      <option
-                        value="resume"
-                        className="bg-popover text-popover-foreground"
-                      >
+                      <option value="resume" className="bg-popover text-popover-foreground">
                         Resume Campaign
                       </option>
                     ) : (
-                      <option
-                        value="pause"
-                        className="bg-popover text-popover-foreground"
-                      >
+                      <option value="pause" className="bg-popover text-popover-foreground">
                         Pause Campaign
                       </option>
                     )}
                     {!isEnded && (
-                      <option
-                        value="ended"
-                        className="bg-popover text-popover-foreground"
-                      >
+                      <option value="ended" className="bg-popover text-popover-foreground">
                         End Campaign
                       </option>
                     )}
                     {isHidden ? (
-                      <option
-                        value="visible"
-                        className="bg-popover text-popover-foreground"
-                      >
+                      <option value="visible" className="bg-popover text-popover-foreground">
                         Show Campaign
                       </option>
                     ) : (
-                      <option
-                        value="hidden"
-                        className="bg-popover text-popover-foreground"
-                      >
+                      <option value="hidden" className="bg-popover text-popover-foreground">
                         Hide Campaign
                       </option>
                     )}
-                    <option
-                      value="delete"
-                      className="bg-popover text-popover-foreground"
-                    >
+                    <option value="delete" className="bg-popover text-popover-foreground">
                       Delete Campaign
                     </option>
                   </select>
@@ -1881,10 +1969,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                     }}
                     error={fieldErrors.category}
                   >
-                    <option
-                      value=""
-                      className="bg-popover text-popover-foreground"
-                    >
+                    <option value="" className="bg-popover text-popover-foreground">
                       Select category
                     </option>
                     {parents.map((category) => (
@@ -1906,10 +1991,7 @@ export default function CampaignEditor({ id }: { id: string }) {
                     onChange={(value: string) => set("sub_category", value)}
                     disabled={!form.category || !children.length}
                   >
-                    <option
-                      value=""
-                      className="bg-popover text-popover-foreground"
-                    >
+                    <option value="" className="bg-popover text-popover-foreground">
                       No sub-category
                     </option>
                     {children.map((category) => (
@@ -2568,7 +2650,175 @@ export default function CampaignEditor({ id }: { id: string }) {
           </div>
         )}
       </div>
+
+      {successModal !== null && (
+        <CampaignSaveSuccessModal
+          variant={successModal}
+          onClose={() => setSuccessModal(null)}
+          onPrimaryAction={() => {
+            const currentVariant = successModal;
+            setSuccessModal(null);
+            if (currentVariant === "review" || currentVariant === "published") {
+              router.push(`/dashboard/campaigns/${id}/overview`);
+            }
+          }}
+          onSecondaryAction={() => {
+            const currentVariant = successModal;
+            setSuccessModal(null);
+            if (currentVariant === "draft") {
+              router.push("/dashboard/campaigns");
+            }
+          }}
+        />
+      )}
     </form>
+  );
+}
+
+function CampaignSaveSuccessModal({
+  variant,
+  onClose,
+  onPrimaryAction,
+  onSecondaryAction,
+}: {
+  variant: SaveSuccessVariant;
+  onClose: () => void;
+  onPrimaryAction: () => void;
+  onSecondaryAction: () => void;
+}) {
+  const primaryBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const focusFrame = requestAnimationFrame(() => {
+      primaryBtnRef.current?.focus();
+    });
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
+
+  const copy =
+    variant === "review"
+      ? {
+          title: "The campaign is submitted for review",
+          description:
+            "Thanks for submitting your campaign! You'll be notified when it's approved and live.",
+          primaryLabel: "View Overview",
+          secondaryLabel: "Stay in Editor",
+          pillBarClass: "bg-warning",
+          pillDotClass: "bg-primary",
+        }
+      : variant === "draft"
+        ? {
+            title: "Your campaign draft is saved",
+            description:
+              "Your progress has been saved as a draft. You can continue editing anytime and submit for review when ready.",
+            primaryLabel: "Continue Editing",
+            secondaryLabel: "My Campaigns",
+            pillBarClass: "bg-primary",
+            pillDotClass: "bg-dot-success",
+          }
+        : {
+            title: "Campaign updated successfully",
+            description:
+              "Your campaign changes have been saved and published.",
+            primaryLabel: "View Overview",
+            secondaryLabel: "Stay in Editor",
+            pillBarClass: "bg-dot-success",
+            pillDotClass: "bg-primary",
+          };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="hiilbox-campaign-save-title"
+      aria-describedby="hiilbox-campaign-save-desc"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-dark/60 p-4 backdrop-blur-sm"
+    >
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="relative w-full max-w-[440px] rounded-2xl border border-border bg-popover px-6 pt-10 pb-8 text-center text-popover-foreground shadow-[0_24px_48px_var(--color-shadow-lg)] sm:px-9 sm:pt-11 sm:pb-9"
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close notification"
+          className="absolute right-4 top-4 flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border/70 bg-surface-subtle text-muted-foreground transition-colors hover:border-primary/35 hover:bg-lightprimary hover:text-link focus:outline-none focus:ring-2 focus:ring-primary/25 dark:bg-dark/60"
+        >
+          {MODAL_CLOSE_SVG}
+        </button>
+
+        <div className="relative mx-auto mb-6 flex h-24 w-28 items-center justify-center select-none">
+          <div
+            aria-hidden="true"
+            className="absolute h-20 w-20 rounded-full bg-primary-soft dark:bg-lightprimary"
+          />
+          {MODAL_RAYS_SVG}
+
+          <div className="relative flex h-[76px] w-[64px] -rotate-12 items-center justify-center rounded-xl border border-primary/25 bg-badge-primary shadow-[0_8px_20px_var(--color-shadow-light)]">
+            {MODAL_MEGAPHONE_SVG}
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="absolute right-0.5 top-1.5 flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 shadow-[0_6px_16px_var(--color-shadow-light)]"
+          >
+            <span className={`h-2 w-6 rounded-full ${copy.pillBarClass}`} />
+            <span className={`h-2 w-2 rounded-full ${copy.pillDotClass}`} />
+          </div>
+        </div>
+
+        <h3
+          id="hiilbox-campaign-save-title"
+          className="text-lg font-bold tracking-tight text-heading sm:text-xl"
+        >
+          {copy.title}
+        </h3>
+
+        <p
+          id="hiilbox-campaign-save-desc"
+          className="mx-auto mt-2.5 max-w-[34ch] text-sm leading-relaxed text-muted-foreground"
+        >
+          {copy.description}
+        </p>
+
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onSecondaryAction}
+            className="h-10 rounded-xl border-border bg-card px-4 text-sm font-medium text-foreground hover:bg-surface-subtle hover:text-heading dark:bg-dark/45 dark:hover:bg-dark/75"
+          >
+            {copy.secondaryLabel}
+          </Button>
+
+          <Button
+            ref={primaryBtnRef}
+            type="button"
+            onClick={onPrimaryAction}
+            className="h-10 rounded-xl bg-primary px-5 text-sm font-semibold text-white shadow-[0_4px_12px_var(--color-shadow-light)] hover:bg-primary-hover"
+          >
+            {copy.primaryLabel}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 

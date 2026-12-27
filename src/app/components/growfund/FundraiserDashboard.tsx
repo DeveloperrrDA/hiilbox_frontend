@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import Image from "next/image";
 import { Icon } from "@iconify/react";
 import useSWR from "swr";
 import CardBox from "@/app/components/shared/CardBox";
@@ -1586,10 +1585,22 @@ export default function FundraiserDashboard() {
           totalGoalAmount += goal(c);
         }
 
+        const primaryStatus = String(c?.status ?? c?.campaign_status ?? "")
+          .trim()
+          .toLowerCase();
         if (
-          ["published", "active", "launched", "approved", "funded"].includes(
-            effectiveStatus
-          )
+          ["published", "active", "launched", "approved"].includes(
+            primaryStatus
+          ) &&
+          ![
+            "ended",
+            "paused",
+            "hidden",
+            "completed",
+            "cancelled",
+            "declined",
+            "trashed",
+          ].includes(effectiveStatus)
         ) {
           activeCount += 1;
         }
@@ -1825,6 +1836,53 @@ export default function FundraiserDashboard() {
     [chartTokens]
   );
 
+  const summaryCards: Array<{
+    label: string;
+    value: string;
+    icon: string;
+    badgeClass: string;
+    title?: string;
+  }> = [
+    {
+      label: "Campaigns",
+      value: liveCampaigns.length.toLocaleString(),
+      icon: "solar:flag-2-line-duotone",
+      badgeClass: "bg-badge-primary text-badge-primary-text",
+    },
+    {
+      label: "Active",
+      title: "Active published campaigns",
+      value: computed.activeCount.toLocaleString(),
+      icon: "solar:play-circle-line-duotone",
+      badgeClass: "bg-badge-success text-badge-success-text",
+    },
+    {
+      label: "Net Raised",
+      value: formatMicro5(computed.periodNetMicro5, code),
+      icon: "solar:wallet-money-line-duotone",
+      badgeClass: "bg-badge-primary text-badge-primary-text",
+    },
+    {
+      label: "Donations",
+      value: computed.periodDonationsCount.toLocaleString(),
+      icon: "solar:hand-money-line-duotone",
+      badgeClass: "bg-badge-warning text-badge-warning-text",
+    },
+    {
+      label: "Donors",
+      value: computed.periodDonorsCount.toLocaleString(),
+      icon: "solar:users-group-rounded-line-duotone",
+      badgeClass: "bg-badge-success text-badge-success-text",
+    },
+    {
+      label: "Goal Progress",
+      title: "Overall goal progress across all campaigns",
+      value: `${computed.overallProgress.toFixed(1)}%`,
+      icon: "solar:chart-2-line-duotone",
+      badgeClass: "bg-badge-info text-badge-info-text",
+    },
+  ];
+
   return (
     <div className="min-h-screen space-y-6 pb-10 text-foreground">
       {/* Header Bar */}
@@ -1949,156 +2007,33 @@ export default function FundraiserDashboard() {
         </div>
       ) : null}
 
-      {/* Top Row: White Campaign Impact Card + 3 Chart-Free KPI Cards */}
-      <div className="grid grid-cols-12 gap-5">
-        {/* Card 1: Campaign Impact (White bg in light mode, clear graphic, token text & icons) */}
-        <CardBox className="relative col-span-12 flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)] lg:col-span-5 xl:col-span-4">
-          {/* Soft brand accent stage behind graphic so artwork pops on white */}
+      {/* Summary Stats Grid (Admin Dashboard style with semantic HiilBox color tokens) */}
+      <div className="grid grid-cols-12 gap-6">
+        {summaryCards.map((card) => (
           <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -bottom-10 -end-10 h-48 w-48 rounded-full bg-primary-soft dark:bg-lightprimary"
-          />
-
-          <div className="relative z-10 max-w-[62%] sm:max-w-[65%] lg:max-w-[60%]">
-            <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-lightprimary px-3 py-1 text-xs font-semibold text-primary">
-              <Icon icon="solar:flag-2-line-duotone" height={16} />
-              <span>Campaign Impact</span>
-            </div>
-            <h2 className="text-lg font-bold leading-snug text-heading sm:text-xl">
-              Portfolio snapshot
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-              Track total campaigns launched and live active fundraisers.
-            </p>
-          </div>
-
-          <div className="relative z-10 mt-5 flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2.5 rounded-xl border border-border bg-surface-subtle/95 px-3.5 py-2.5 backdrop-blur-sm dark:bg-dark/65">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-lightprimary text-primary">
-                <Icon icon="solar:folder-with-files-line-duotone" height={18} />
-              </span>
-              <div>
-                <p className="text-lg font-bold leading-none text-heading tabular-nums">
-                  {loading ? "…" : liveCampaigns.length}
-                </p>
-                <span className="mt-1 block text-[11px] font-medium text-muted-foreground">
-                  Campaigns
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 rounded-xl border border-primary/20 bg-badge-primary/95 px-3.5 py-2.5 backdrop-blur-sm">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-badge-primary-text">
-                <Icon icon="solar:bolt-circle-line-duotone" height={18} />
-              </span>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <p className="text-lg font-bold leading-none text-badge-primary-text tabular-nums">
-                    {loading ? "…" : computed.activeCount}
+            key={card.label}
+            title={card.title}
+            className="col-span-12 sm:col-span-6 xl:col-span-2"
+          >
+            <CardBox className="h-full rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {card.label}
                   </p>
-                  <span className="h-2 w-2 rounded-full bg-dot-success" />
+                  <h5 className="text-2xl font-bold tracking-tight text-heading tabular-nums 2xl:text-3xl">
+                    {loading ? "…" : card.value}
+                  </h5>
                 </div>
-                <span className="mt-1 block text-[11px] font-semibold text-badge-primary-text">
-                  Active
+                <span
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${card.badgeClass}`}
+                >
+                  <Icon icon={card.icon} height={24} />
                 </span>
               </div>
-            </div>
+            </CardBox>
           </div>
-
-          <Image
-            src="/images/backgrounds/make-social-media.png"
-            alt="Fundraising impact illustration"
-            width={240}
-            height={168}
-            className="pointer-events-none absolute end-2 bottom-2 z-[1] h-auto w-[124px] object-contain opacity-95 sm:end-4 sm:bottom-3 sm:w-[164px] lg:w-[126px] xl:w-[138px] 2xl:w-[162px] dark:opacity-90"
-          />
-        </CardBox>
-
-        {/* Cards 2–4: Clean Chart-Free KPI Cards (Matching Admin Dashboard Pattern) */}
-        <div className="col-span-12 grid grid-cols-1 gap-5 sm:grid-cols-3 lg:col-span-7 xl:col-span-8">
-          {/* KPI 1: Net Raised (Selected Period) */}
-          <CardBox className="flex h-full flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
-            <div className="flex items-start justify-between gap-3">
-              <p className="text-xs font-semibold text-muted-foreground">
-                Net Raised
-              </p>
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-badge-primary text-badge-primary-text">
-                <Icon icon="solar:wallet-money-line-duotone" height={22} />
-              </span>
-            </div>
-
-            <div className="my-3">
-              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums xl:text-[22px] 2xl:text-[26px]">
-                {loading ? "…" : formatMicro5(computed.periodNetMicro5, code)}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-              <span>Lifetime net</span>
-              <strong className="font-semibold text-foreground tabular-nums">
-                {loading
-                  ? "…"
-                  : formatMicro5(computed.totalLifetimeNetMicro5, code)}
-              </strong>
-            </div>
-          </CardBox>
-
-          {/* KPI 2: Completed Donations (Selected Period) */}
-          <CardBox className="flex h-full flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
-            <div className="flex items-start justify-between gap-3">
-              <p className="text-xs font-semibold text-muted-foreground">
-                Donations
-              </p>
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-badge-info text-badge-info-text">
-                <Icon icon="solar:hand-money-line-duotone" height={22} />
-              </span>
-            </div>
-
-            <div className="my-3">
-              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums xl:text-[22px] 2xl:text-[26px]">
-                {loading
-                  ? "…"
-                  : computed.periodDonationsCount.toLocaleString()}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-              <span>Unique donors</span>
-              <strong className="font-semibold text-foreground tabular-nums">
-                {loading ? "…" : computed.periodDonorsCount.toLocaleString()}
-              </strong>
-            </div>
-          </CardBox>
-
-          {/* KPI 3: Goal Progress */}
-          <CardBox className="flex h-full flex-col justify-between rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-[0_2px_10px_var(--color-shadow-light)]">
-            <div className="flex items-start justify-between gap-3">
-              <p className="text-xs font-semibold text-muted-foreground">
-                Goal Progress
-              </p>
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-badge-warning text-badge-warning-text">
-                <Icon icon="solar:chart-2-line-duotone" height={22} />
-              </span>
-            </div>
-
-            <div className="my-3">
-              <p className="text-2xl font-bold tracking-tight text-heading tabular-nums xl:text-[22px] 2xl:text-[26px]">
-                {loading ? "…" : `${computed.overallProgress.toFixed(1)}%`}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-              <span>Combined goal</span>
-              <strong className="font-semibold text-foreground tabular-nums">
-                {loading
-                  ? "…"
-                  : computed.totalGoalAmount > 0
-                    ? formatGoalMoney(computed.totalGoalAmount, code)
-                    : "Open goal"}
-              </strong>
-            </div>
-          </CardBox>
-        </div>
+        ))}
       </div>
 
       {/* Main Net Donations Area Chart */}
