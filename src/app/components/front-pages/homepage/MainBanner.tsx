@@ -3,6 +3,7 @@ import { Icon } from "@iconify/react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import HeroRecentDonationsLoader from "@/app/components/front-pages/HeroRecentDonationsLoader";
+import StartCampaignButton from "@/app/components/front-pages/StartCampaignButton";
 
 
 const MainBanner = () => {
@@ -35,11 +36,13 @@ const MainBanner = () => {
 
             {/* Buttons */}
             <div className="flex w-full flex-col gap-4 sm:flex-row sm:justify-center lg:justify-start">
-              <Button asChild size="lg" className="h-14 rounded-full bg-primary px-8 text-base font-bold hover:bg-primary/80">
-                <Link href="/create-campaign">
-                  Start Your Campaign <Icon icon="solar:arrow-right-line-duotone" className="ml-2 text-xl" />
-                </Link>
-              </Button>
+              <StartCampaignButton
+                label="Start Your Campaign"
+                leadingIcon={null}
+                trailingIcon="solar:arrow-right-line-duotone"
+                trailingIconClassName="ml-2 shrink-0 text-xl transition-transform group-hover:translate-x-0.5"
+                className="group inline-flex h-14 cursor-pointer items-center justify-center rounded-full bg-primary px-8 text-base font-bold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-70"
+              />
               
               <Button asChild variant="outline" size="lg" className="h-14 rounded-full border-2 border-gray-200 px-8 text-base font-bold text-[#0F1F17] hover:border-primary hover:text-primary dark:border-gray-700 dark:text-white dark:hover:border-primary">
                 <Link href="/campaigns">

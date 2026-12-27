@@ -24,6 +24,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { savedDashboardUser } from "@/lib/dashboard/roles";
+import StartCampaignButton from "@/app/components/front-pages/StartCampaignButton";
 
 const Chart = dynamic(() => import("react-apexcharts"), { ssr: false });
 
@@ -1985,19 +1986,7 @@ export default function FundraiserDashboard() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button
-            asChild
-            className="h-10 rounded-full bg-primary px-6 text-sm font-semibold text-white shadow-[0_2px_8px_var(--color-shadow-light)] transition-colors hover:bg-primary-hover"
-          >
-            <Link href="/create-campaign">
-              <Icon
-                icon="solar:add-circle-line-duotone"
-                className="mr-2"
-                height={18}
-              />
-              New Campaign
-            </Link>
-          </Button>
+          <StartCampaignButton className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white shadow-[0_2px_8px_var(--color-shadow-light)] transition-colors hover:bg-primary-hover disabled:opacity-70" label="New Campaign" leadingIcon="solar:add-circle-line-duotone" trailingIcon="{null}"/>
         </div>
       </div>
 
