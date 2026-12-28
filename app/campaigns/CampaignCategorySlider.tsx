@@ -24,7 +24,10 @@ export default function CampaignCategorySlider({ items }: Props) {
   };
 
   return (
-    <div className="mb-8 flex min-w-0 items-center gap-2">
+    <nav
+      aria-label="Campaign categories"
+      className="mb-8 flex min-w-0 items-center gap-2"
+    >
       <button
         type="button"
         aria-label="Previous categories"
@@ -60,6 +63,6 @@ export default function CampaignCategorySlider({ items }: Props) {
       >
         →
       </button>
-    </div>
+    </nav>
   );
 }

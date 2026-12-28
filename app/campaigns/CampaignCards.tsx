@@ -1,6 +1,3 @@
-
-"use client";
-
 import CampaignCard from "@/app/components/front-pages/CampaignCard";
 import type { Campaign } from "@/lib/campaigns";
 

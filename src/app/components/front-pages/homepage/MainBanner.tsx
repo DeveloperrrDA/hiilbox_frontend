@@ -151,7 +151,7 @@ const MainBanner = () => {
                     className="object-cover" 
                     fill 
                     sizes="256px" 
-                    src="{placeholderImg}"
+                    src={placeholderImg}
                   />
                   <div className="absolute left-2 top-2 rounded-full bg-primary px-2 py-1 text-[10px] font-bold text-white flex items-center gap-1 shadow-sm">
                     <Icon icon="solar:drop-bold" /> Clean Water
@@ -182,7 +182,7 @@ const MainBanner = () => {
                     className="object-cover" 
                     fill 
                     sizes="256px" 
-                    src="{placeholderImg}"
+                    src={placeholderImg}
                   />
                   <div className="absolute left-2 top-2 rounded-full bg-primary px-2 py-1 text-[10px] font-bold text-white flex items-center gap-1 shadow-sm">
                     <Icon icon="solar:users-group-two-rounded-bold" /> Community
@@ -214,7 +214,7 @@ const MainBanner = () => {
                     fill 
                     priority 
                     sizes="340px" 
-                    src="{placeholderImg}"
+                    src={placeholderImg}
                   />
                   <div className="absolute left-3 top-3 rounded-full bg-primary px-3 py-1 text-xs font-bold text-white flex items-center gap-1 shadow-md">
                     <Icon icon="solar:diploma-bold" /> Education
