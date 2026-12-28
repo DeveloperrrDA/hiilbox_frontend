@@ -147,6 +147,7 @@ export default function MobileStickyCTA({
       <div className="flex flex-row gap-3">
         <Link
           href={`/checkout?campaign=${campaignId}&title=${encodeURIComponent(title)}`}
+          rel="nofollow"
           className="flex-1 rounded-full bg-primary py-3.5 text-center text-[15px] font-extrabold text-white transition-colors hover:bg-primary/90"
         >
           Donate

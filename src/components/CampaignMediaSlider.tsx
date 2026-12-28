@@ -685,6 +685,8 @@ export default function CampaignMediaSlider({
                   key={activeMedia.id}
                   src={activePoster}
                   alt={title}
+                  fetchPriority={safeIndex === 0 ? "high" : "auto"}
+                  decoding="async"
                   onLoad={(e) => handleImageLoad(activeMedia, e)}
                   onError={() => {
                     if (

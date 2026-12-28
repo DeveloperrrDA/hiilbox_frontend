@@ -657,6 +657,7 @@ export default function CampaignRecentDonations({
                           </p>
                           <Link
                             href={`/checkout?campaign=${campaignId}`}
+                            rel="nofollow"
                             className="shrink-0 rounded-full bg-primary px-4 py-1.5 text-[13px] font-bold text-white hover:bg-primary/80 transition-colors"
                           >
                             Donate
@@ -674,6 +675,7 @@ export default function CampaignRecentDonations({
           <div className="absolute bottom-0 left-0 right-0 p-4 bg-white/95 dark:bg-dark/95 backdrop-blur border-t border-gray-100 dark:border-gray-800">
             <Link
               href={`/checkout?campaign=${campaignId}`}
+              rel="nofollow"
               className="flex w-full items-center justify-center rounded-full bg-primary py-3.5 text-base font-bold text-white transition-colors hover:bg-primary/80"
             >
               Donate now

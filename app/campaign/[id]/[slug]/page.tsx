@@ -36,6 +36,92 @@ interface CampaignPageProps {
   >;
 }
 
+const SITE_URL = "https://hiilbox.com";
+const DEFAULT_SHARE_IMAGE =
+  "https://hiilbox.com/images/front-pages/Crowdfunding%203d%20box%20-%20Hiilbox.webp";
+
+const MAX_TITLE_LENGTH = 60;
+const TITLE_SUFFIX = " - Campaign | Hiilbox"; // 21 chars: campaign + site title
+
+const MAX_DESCRIPTION_LENGTH = 155;
+const DESCRIPTION_SUFFIX = " — Support this campaign on Hiilbox."; // 36 chars
+
+const INDEXABLE_STATUSES = new Set([
+  "published",
+  "launched",
+  "active",
+  "approved",
+  "funded",
+  "completed",
+]);
+
+function isTruthyFlag(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  if (typeof value === "string") {
+    return ["1", "true", "yes"].includes(value.trim().toLowerCase());
+  }
+  return false;
+}
+
+function cleanPlainText(raw: unknown): string {
+  return htmlToText(String(raw ?? ""))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateAtWordBoundary(text: string, maxChars: number): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  if (maxChars <= 1) return cleaned.slice(0, maxChars);
+
+  const budget = maxChars - 1; // Reserve 1 char for "…"
+  const probe = cleaned.slice(0, budget + 1);
+  const lastSpace = probe.lastIndexOf(" ");
+
+  const cut =
+    lastSpace >= Math.floor(budget * 0.6)
+      ? probe.slice(0, lastSpace)
+      : cleaned.slice(0, budget);
+
+  return `${cut.replace(/[\s,.;:\-–—|/!?]+$/, "")}…`;
+}
+
+function buildCampaignSeoTitle(rawTitle: unknown): string {
+  let base = cleanPlainText(rawTitle) || "Fundraiser";
+  if (base.toLowerCase().endsWith(" campaign") && base.length > 9) {
+    base = base.slice(0, -9).replace(/[\s,.;:\-–—|/]+$/, "");
+  }
+  const trimmedTitle = truncateAtWordBoundary(
+    base,
+    MAX_TITLE_LENGTH - TITLE_SUFFIX.length
+  );
+  return `${trimmedTitle}${TITLE_SUFFIX}`;
+}
+
+function buildCampaignSeoDescription(
+  rawTitle: unknown,
+  rawSummaryOrStory: unknown
+): string {
+  const cleanTitle = cleanPlainText(rawTitle) || "this fundraiser";
+  const cleanBody = cleanPlainText(rawSummaryOrStory);
+
+  if (cleanBody) {
+    const trimmedBody = truncateAtWordBoundary(
+      cleanBody,
+      MAX_DESCRIPTION_LENGTH - DESCRIPTION_SUFFIX.length
+    ).replace(/\.$/, "");
+    return `${trimmedBody}${DESCRIPTION_SUFFIX}`;
+  }
+
+  const prefix = "Support ";
+  const tail = " campaign on Hiilbox.";
+  const trimmedTitle = truncateAtWordBoundary(
+    cleanTitle,
+    MAX_DESCRIPTION_LENGTH - prefix.length - tail.length
+  );
+  return `${prefix}${trimmedTitle}${tail}`;
+}
+
 const getCachedCampaign = cache(getCampaign);
 
 export async function generateMetadata({
@@ -50,78 +136,95 @@ export async function generateMetadata({
     campaignId <= 0
   ) {
     return {
-      title: "Campaign not found",
+      title: { absolute: "Campaign Not Found | Hiilbox" },
       robots: { index: false, follow: false },
     };
   }
 
   const response = await getCachedCampaign(campaignId);
+  const campaign: any = response?.data;
 
   if (
-    !response.success ||
-    !response.data ||
-    response.data.is_hidden
+    !response?.success ||
+    !campaign ||
+    isTruthyFlag(campaign.is_hidden) ||
+    isTruthyFlag(campaign.is_trashed) ||
+    String(campaign.secondary_status ?? "").trim().toLowerCase() === "hidden"
   ) {
     return {
-      title: "Campaign not found",
+      title: { absolute: "Campaign Not Found | Hiilbox" },
       robots: { index: false, follow: false },
     };
   }
 
-  const campaign = response.data;
+  const plainTitle = cleanPlainText(campaign.title) || "Campaign";
+  const seoTitle = buildCampaignSeoTitle(campaign.title);
+  const seoDescription = buildCampaignSeoDescription(
+    campaign.title,
+    campaign.description || campaign.story
+  );
 
-  const title = htmlToText(campaign.title);
-
-  const description =
-    htmlToText(campaign.description || campaign.story)
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 160) ||
-    `Support ${title} and make a difference on Hiilbox.`;
-
-  const canonicalUrl =
-    "https://hiilbox.com" +
-    getCampaignUrl(campaign.id, campaign.title);
+  const canonicalUrl = `${SITE_URL}${getCampaignUrl(campaign.id, campaign.title)}`;
 
   const image =
     campaign.image_url ||
     campaign.images?.[0]?.url ||
+    campaign.images?.[0]?.sizes?.large?.url ||
     campaign.images?.[0]?.sizes?.medium?.url ||
-    "https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp";
+    DEFAULT_SHARE_IMAGE;
+
+  const primaryStatus = String(campaign.status ?? "").trim().toLowerCase();
+  const isIndexable = INDEXABLE_STATUSES.has(primaryStatus);
 
   return {
-    title,
-    description,
+    metadataBase: new URL(SITE_URL),
+    title: {
+      absolute: seoTitle,
+    },
+    description: seoDescription,
 
     alternates: {
       canonical: canonicalUrl,
     },
 
     openGraph: {
-      title,
-      description,
+      title: seoTitle,
+      description: seoDescription,
       url: canonicalUrl,
       siteName: "Hiilbox",
+      locale: "en_US",
       type: "website",
       images: [
         {
           url: image,
-          alt: title,
+          alt: `${plainTitle} — Campaign on Hiilbox`,
         },
       ],
     },
 
     twitter: {
       card: "summary_large_image",
-      title,
-      description,
+      title: seoTitle,
+      description: seoDescription,
       images: [image],
     },
 
-    robots: {
-      index: true,
-      follow: true,
-    },
+    robots: isIndexable
+      ? {
+          index: true,
+          follow: true,
+          googleBot: {
+            index: true,
+            follow: true,
+            "max-video-preview": -1,
+            "max-image-preview": "large",
+            "max-snippet": -1,
+          },
+        }
+      : {
+          index: false,
+          follow: false,
+        },
   };
 }
 
@@ -168,37 +271,19 @@ if (
     ReturnType<typeof getCampaignRecentDonations>
   > = [];
 
-  if (!response.success || !response.data) {
-    return (
-      <ThemeShell>
-        <main className="min-h-[60vh] w-full max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-darkgray transition-colors duration-300">
-          <div className="mx-auto max-w-[1218px] px-4 sm:px-6 py-10 dark:bg-darkgray">
-            <Link
-              href="/campaigns"
-              className="text-sm font-medium text-[#5a6a85] dark:text-gray-400 transition-colors hover:text-[#01A14B]"
-            >
-              ← Back to campaigns
-            </Link>
-            <div className="mt-10 rounded-[16px] bg-white dark:bg-dark p-6 sm:p-10 border border-gray-100 dark:border-gray-800">
-              <h1 className="text-2xl font-bold text-[#111c2d] dark:text-white">
-                Campaign not found
-              </h1>
-              <p className="mt-2 text-[#5a6a85] dark:text-gray-400">
-                This campaign could not be found.
-              </p>
-            </div>
-          </div>
-        </main>
-      </ThemeShell>
-    );
+  if (
+    !response.success ||
+    !response.data ||
+    isTruthyFlag((response.data as any).is_hidden) ||
+    isTruthyFlag((response.data as any).is_trashed) ||
+    String((response.data as any).secondary_status ?? "")
+      .trim()
+      .toLowerCase() === "hidden"
+  ) {
+    notFound();
   }
 
- 
-const campaign = response.data;
-
-if (campaign.is_hidden) {
-  notFound();
-}
+  const campaign = response.data;
 
 const canonicalSlug = createCampaignSlug(campaign.title);
 
@@ -239,9 +324,7 @@ const totalDonations = Number(
         (item) =>
           item.id !== campaign.id &&
           item.id > 0 &&
-          !item.is_hidden &&
-          !item.is_paused &&
-          !item.is_ended
+          !isTruthyFlag(item.is_hidden) && !isTruthyFlag(item.is_paused) && !isTruthyFlag(item.is_ended)
       );
 
       relatedCampaigns = eligible
@@ -298,9 +381,103 @@ const totalDonations = Number(
     campaign.images?.[0]?.sizes?.medium?.url ||
     "";
 
+  const canonicalUrl = `${SITE_URL}${getCampaignUrl(campaign.id, campaign.title)}`;
+  const plainTitle = cleanPlainText(campaign.title) || "Campaign";
+  const seoDescription = buildCampaignSeoDescription(
+    campaign.title,
+    campaign.description || campaign.story
+  );
+  const rawPublishedDate =
+    (campaign as any).created_at || (campaign as any).start_date || "";
+  const parsedPublished = rawPublishedDate ? new Date(rawPublishedDate) : null;
+  const isoPublished =
+    parsedPublished && !Number.isNaN(parsedPublished.getTime())
+      ? parsedPublished.toISOString()
+      : undefined;
+
+  const campaignJsonLd = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        "@id": `${canonicalUrl}#webpage`,
+        url: canonicalUrl,
+        name: buildCampaignSeoTitle(campaign.title),
+        headline: plainTitle,
+        description: seoDescription,
+        inLanguage: "en-US",
+        isPartOf: {
+          "@id": `${SITE_URL}/#website`,
+        },
+        publisher: {
+          "@id": `${SITE_URL}/#organization`,
+        },
+        ...(imageUrl
+          ? {
+              primaryImageOfPage: {
+                "@type": "ImageObject",
+                url: imageUrl,
+              },
+            }
+          : {}),
+        ...(isoPublished ? { datePublished: isoPublished } : {}),
+        ...(fundraiserName && fundraiserName !== "Anonymous fundraiser"
+          ? {
+              author: {
+                "@type": "Person",
+                name: fundraiserName,
+              },
+            }
+          : {}),
+        breadcrumb: {
+          "@id": `${canonicalUrl}#breadcrumb`,
+        },
+        potentialAction: {
+          "@type": "DonateAction",
+          name: `Donate to ${plainTitle}`,
+          target: canonicalUrl,
+          recipient: {
+            "@type": "Person",
+            name: fundraiserName,
+          },
+        },
+      },
+      {
+        "@type": "BreadcrumbList",
+        "@id": `${canonicalUrl}#breadcrumb`,
+        itemListElement: [
+          {
+            "@type": "ListItem",
+            position: 1,
+            name: "Home",
+            item: SITE_URL,
+          },
+          {
+            "@type": "ListItem",
+            position: 2,
+            name: "Campaigns",
+            item: `${SITE_URL}/campaigns`,
+          },
+          {
+            "@type": "ListItem",
+            position: 3,
+            name: plainTitle,
+            item: canonicalUrl,
+          },
+        ],
+      },
+    ],
+  };
+
   return (
     <ThemeShell>
       <main className="min-h-screen w-full max-w-full overflow-x-hidden lg:overflow-x-clip bg-white dark:bg-darkgray transition-colors duration-300">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(campaignJsonLd).replace(/</g, "\\u003c"),
+          }}
+        />
         {/* BACK BUTTON (Hidden on mobile so the immersive hero sits cleanly at top, visible on desktop) */}
         <div className="hidden lg:block bg-white dark:bg-darkgray">
           <div className="mx-auto max-w-[1218px] px-6 pt-5 pb-1">
@@ -318,9 +495,9 @@ const totalDonations = Number(
           <div className="grid w-full grid-cols-1 gap-8 lg:gap-10 xl:gap-12 lg:grid-cols-[minmax(0,1fr)_380px]">
             <div className="min-w-0 w-full max-w-full">
               {/* Desktop Authoritative Title (Mobile renders title over the immersive hero stage) */}
-              <h1 className="hidden lg:block mb-5 text-[30px] xl:text-[34px] font-extrabold leading-[1.18] tracking-tight text-[#111c2d] dark:text-white">
-                {campaign.title}
-              </h1>
+              <h1 className="sr-only lg:not-sr-only lg:block mb-5 text-[30px] xl:text-[34px] font-extrabold leading-[1.18] tracking-tight text-[#111c2d] dark:text-white">
+              {campaign.title}
+            </h1><br></br>
 
               {/* Full-Width Responsive Media Slider + Filmstrip Cards */}
               <div className="mb-3 w-full min-w-0 lg:mb-0">
@@ -450,6 +627,7 @@ const totalDonations = Number(
                   <div className="mb-6 flex gap-3">
                     <Link
                       href={`/checkout?campaign=${campaign.id}&title=${encodeURIComponent(campaign.title)}`}
+                      rel="nofollow"
                       className="flex-1 rounded-full bg-primary py-3.5 text-center text-[15px] font-extrabold text-white shadow-xs transition-colors hover:bg-primary/90"
                     >
                       Donate
@@ -539,6 +717,7 @@ const totalDonations = Number(
 
                   <Link
                     href={`/checkout?campaign=${campaign.id}&title=${encodeURIComponent(campaign.title)}`}
+                    rel="nofollow"
                     className="mt-6 block w-full rounded-full bg-primary px-6 py-3.5 text-center text-base font-extrabold text-white transition-colors hover:bg-primary/90"
                   >
                     Donate now
