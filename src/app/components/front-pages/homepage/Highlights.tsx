@@ -80,7 +80,7 @@ export const Highlights = () => {
       key: "feature9",
       icon: "tabler:leaf",
       title: "Environment",
-      description: "Faith-based causes",
+      description: "Protect nature & climate",
       urlSlug: "environment",
       iconBg: "bg-lightprimary dark:bg-primary/20",
       iconColor: "text-primary dark:text-[#8BD3A8]",
@@ -89,13 +89,13 @@ export const Highlights = () => {
       key: "feature10",
       icon: "tabler:moon",
       title: "Ramadan",
-      description: "Protect the future",
+      description: "Seasonal giving & zakat",
       urlSlug: "ramadan",
       iconBg: "bg-lightprimary dark:bg-primary/20",
       iconColor: "text-primary dark:text-[#8BD3A8]",
     },
   ];
-  
+
   return (
     <>
       <div className="dark:bg-dark">
@@ -104,22 +104,31 @@ export const Highlights = () => {
             <div className="flex w-full justify-center mb-12">
               <div className="text-center">
                 <h2 className="sm:text-44 text-3xl font-bold leading-48px! text-dark dark:text-white text-center">
-                  Explore Campaigns by <span className="text-primary">Category</span>
+                  Explore Campaigns by{" "}
+                  <span className="text-primary">Category</span>
                 </h2>
               </div>
             </div>
             <div className="marquee1-group flex gap-6 pb-6">
               {[0, 1, 2, 3].map((groupIndex) => {
+                const isClone = groupIndex > 0;
                 return (
-                  <div key={`group-${groupIndex}`} className="flex gap-6 mb-6">
+                  <div
+                    key={`group-${groupIndex}`}
+                    aria-hidden={isClone || undefined}
+                    className="flex gap-6 mb-6"
+                  >
                     {Categories.map((item) => {
                       return (
                         <Link
                           href={`/campaigns?category=${item.urlSlug}`}
                           key={`${groupIndex}-${item.key}`}
+                          tabIndex={isClone ? -1 : undefined}
                           className="group flex flex-col items-center gap-4 rounded-[20px] bg-white border border-gray-100 p-6 shadow-sm transition-all duration-300 hover:-translate-y-2 hover:shadow-xl dark:border-gray-800 dark:bg-darkgray w-48 shrink-0"
                         >
-                          <div className={`flex h-16 w-16 items-center justify-center rounded-2xl ${item.iconBg}`}>
+                          <div
+                            className={`flex h-16 w-16 items-center justify-center rounded-2xl ${item.iconBg}`}
+                          >
                             <Icon
                               icon={item.icon}
                               className={`text-[32px] ${item.iconColor}`}

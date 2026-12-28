@@ -1,20 +1,14 @@
-import ClientReviews from "@/app/components/front-pages/homepage/ClientReviews";
-import ContactBar from "@/app/components/front-pages/homepage/ContactBar";
-import { FAQ } from "@/app/components/front-pages/homepage/FAQ";
-import FeatureTabs from "@/app/components/front-pages/homepage/FeatureTabs";
 import { Highlights } from "@/app/components/front-pages/homepage/Highlights";
 import MakeADifferenceCTA from "@/app/components/front-pages/MakeADifferenceCTA";
 import CenteredCTA from "@/app/components/front-pages/CenteredCTA";
 import MainBanner from "@/app/components/front-pages/homepage/MainBanner";
-import OurClients from "@/app/components/front-pages/homepage/OurClients";
-import OurTeam from "@/app/components/front-pages/homepage/OurTeam";
-import { Packages } from "@/app/components/front-pages/homepage/Packages";
-import { PaymentOptions } from "@/app/components/front-pages/homepage/Payments";
-import PurchaseTemp from "@/app/components/front-pages/homepage/PurchaseTemp";
 import CampaignGrid from "@/app/components/front-pages/CampaignGrid";
 import CampaignGridFeatured from "@/app/components/front-pages/CampaignGridFeatured";
 import HomeLayout from "@/app/frontend-pages/layout";
 import type { Metadata } from "next";
+import { getPublicCampaigns } from "@/lib/server/public-campaigns";
+
+export const revalidate = 300;
 
 const SITE_URL = "https://hiilbox.com";
 const SHARE_IMAGE =
@@ -132,15 +126,79 @@ export const metadata: Metadata = {
   },
 };
 
-export default function Home() {
+const HOME_JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      name: "Hiilbox",
+      alternateName: ["HiilBox", "Hiilbox Crowdfunding"],
+      url: `${SITE_URL}/`,
+      description: HOME_DESCRIPTION,
+      inLanguage: "en-US",
+      publisher: {
+        "@id": `${SITE_URL}/#organization`,
+      },
+    },
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: "Hiilbox",
+      alternateName: "HiilBox",
+      url: SITE_URL,
+      logo: {
+        "@type": "ImageObject",
+        url: LOGO_URL,
+      },
+      image: SHARE_IMAGE,
+      description: HOME_DESCRIPTION,
+      areaServed: [
+        { "@type": "Country", name: "Somalia" },
+        { "@type": "Place", name: "Horn of Africa" },
+        { "@type": "Place", name: "East Africa" },
+        { "@type": "Place", name: "Worldwide" },
+      ],
+    },
+  ],
+};
+
+export default async function Home() {
+  const [featuredRes, latestRes] = await Promise.all([
+    getPublicCampaigns({
+      page: 1,
+      per_page: 15,
+      status: "launched-and-beyond",
+      is_featured: true,
+    } as any).catch(() => null),
+    getPublicCampaigns({
+      page: 1,
+      per_page: 9,
+      status: "launched-and-beyond",
+    }).catch(() => null),
+  ]);
+
+  const initialFeatured = Array.isArray(featuredRes?.data)
+    ? featuredRes.data
+    : undefined;
+  const initialLatest = Array.isArray(latestRes?.data)
+    ? latestRes.data
+    : undefined;
+
   return (
-   <HomeLayout>
-  <MainBanner />
-  <Highlights />
-  <CampaignGridFeatured />
-  <MakeADifferenceCTA />
-  <CampaignGrid />
-  <CenteredCTA />
-</HomeLayout>
+    <HomeLayout>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(HOME_JSON_LD).replace(/</g, "\\u003c"),
+        }}
+      />
+      <MainBanner />
+      <Highlights />
+      <CampaignGridFeatured initialCampaigns={initialFeatured} />
+      <MakeADifferenceCTA />
+      <CampaignGrid initialCampaigns={initialLatest} />
+      <CenteredCTA />
+    </HomeLayout>
   );
 }

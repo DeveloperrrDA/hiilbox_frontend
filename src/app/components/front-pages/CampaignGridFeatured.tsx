@@ -5,16 +5,19 @@ import CampaignCard from "@/app/components/front-pages/CampaignCard";
 import { getCampaigns, type Campaign } from "@/lib/campaigns";
 import { Icon } from "@iconify/react";
 
-export default function CampaignGridFeatured() {
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+export default function CampaignGridFeatured({
+  initialCampaigns,
+}: {
+  initialCampaigns?: Campaign[];
+}) {
+  const hasInitial = Array.isArray(initialCampaigns) && initialCampaigns.length > 0;
+  const [campaigns, setCampaigns] = useState<Campaign[]>(initialCampaigns ?? []);
+  const [isLoading, setIsLoading] = useState(!hasInitial);
   const [error, setError] = useState<string | null>(null);
-  
-  // State to track the current slide (chunk of 5)
   const [currentIndex, setCurrentIndex] = useState(0);
 
-  
   useEffect(() => {
+    if (hasInitial) return;
     let cancelled = false;
 
     async function loadFeaturedCampaigns() {

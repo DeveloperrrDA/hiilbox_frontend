@@ -6,14 +6,19 @@ import CampaignCard from "@/app/components/front-pages/CampaignCard";
 import { getCampaigns, type Campaign } from "@/lib/campaigns";
 import { Button } from "@/components/ui/button";
 
-export default function CampaignGrid() {
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+export default function CampaignGrid({
+  initialCampaigns,
+}: {
+  initialCampaigns?: Campaign[];
+}) {
+  const hasInitial = Array.isArray(initialCampaigns) && initialCampaigns.length > 0;
+  const [campaigns, setCampaigns] = useState<Campaign[]>(initialCampaigns ?? []);
+  const [isLoading, setIsLoading] = useState(!hasInitial);
   const [error, setError] = useState<string | null>(null);
 
-  
-useEffect(() => {
-  let cancelled = false;
+  useEffect(() => {
+    if (hasInitial) return;
+    let cancelled = false;
 
   async function loadCampaigns() {
     try {

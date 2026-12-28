@@ -14,7 +14,7 @@ export default function HomeLayout({
       {/* Header */}
     <FrontHeader />
       {/* Content */}
-      <section>{children}</section>
+      <main id="main-content">{children}</main>
       {/* Footer */}
       <Footer />
     </div>

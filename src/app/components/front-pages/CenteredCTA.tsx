@@ -20,6 +20,7 @@ export default function CenteredCTA() {
         viewBox="0 0 400 300"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
       >
         <path
           d="M-50,150 C50,250 150,50 250,250 C300,350 400,200 450,250"
@@ -35,6 +36,7 @@ export default function CenteredCTA() {
         viewBox="0 0 400 300"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
       >
         <path
           d="M300,-50 C250,100 400,150 250,250 C150,300 200,450 150,450"
@@ -61,6 +63,7 @@ export default function CenteredCTA() {
               strokeWidth="2.5"
               strokeLinecap="round"
               className="text-[#01A14B] dark:text-[#8BD3A8]"
+              aria-hidden="true"
             >
               <path d="M12 4 L11 8 M5 9 L8 11 M3 15 L7 14" />
             </svg>
