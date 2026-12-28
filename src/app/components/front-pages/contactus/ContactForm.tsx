@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 
 import CardBox from "../../shared/CardBox";
+import Link from "next/link";
 
 const ContactForm = () => {
   const [firstName, setFirstName] = useState("");
@@ -111,47 +112,58 @@ const ContactForm = () => {
       <div className="grid grid-cols-12 lg:gap-7 gap-6">
         <div className="lg:col-span-4 col-span-12">
           <div className="overflow-hidden rounded-xl bg-primary relative p-7 after:pointer-events-none after:absolute after:content-[''] after:bg-[url('/images/front-pages/background/contact-icon.png')] after:bg-no-repeat after:bg-right-top after:top-0 after:right-0 after:w-[325px] after:h-[325px]">
-            <h5 className="text-lg font-bold text-white pb-4">
+            <h2 className="text-lg font-bold text-white pb-4">
               Reach Out Today
-            </h5>
+            </h2>
             <p className="text-base text-white leading-7">
-              We are ready to assist donors, fundraisers, and partners at every
-              step of their journey.
+              We are ready to assist donors, fundraisers, and partners across
+              Somalia, Somaliland, Ethiopia, and the global diaspora.
             </p>
 
             <Separator className="my-5 bg-white/10" />
 
-            <h5 className="text-lg font-bold text-white pb-4">
-              Let&apos;s Talk
-            </h5>
-            <p className="text-base text-white leading-7">
-              +252 61 4448509
-              <br />
-              +252 62 4448509
-              <br />
-              +252 63 4407015
-            </p>
+            <address className="not-italic">
+              <h3 className="text-lg font-bold text-white pb-4">
+                Let&apos;s Talk
+              </h3>
+              <p className="relative z-10 text-base text-white leading-7">
+                <a href="tel:+252614448509" className="hover:underline">
+                  +252 61 4448509
+                </a>
+                <br />
+                <a href="tel:+252624448509" className="hover:underline">
+                  +252 62 4448509
+                </a>
+                <br />
+                <a href="tel:+252634407015" className="hover:underline">
+                  +252 63 4407015
+                </a>
+              </p>
 
-            <Separator className="my-5 bg-white/10" />
+              <Separator className="my-5 bg-white/10" />
 
-            <h5 className="text-lg font-bold text-white pb-4">Email Support</h5>
-            <p className="relative z-10 text-base text-white leading-7">
-              <a
-                href="mailto:support@hiilbox.com"
-                className="hover:underline"
-              >
-                support@hiilbox.com
-              </a>
-              <br />
-              <a href="mailto:info@hiilbox.com" className="hover:underline">
-                info@hiilbox.com
-              </a>
-            </p>
+              <h3 className="text-lg font-bold text-white pb-4">
+                Email Support
+              </h3>
+              <p className="relative z-10 text-base text-white leading-7">
+                <a
+                  href="mailto:support@hiilbox.com"
+                  className="hover:underline"
+                >
+                  support@hiilbox.com
+                </a>
+                <br />
+                <a href="mailto:info@hiilbox.com" className="hover:underline">
+                  info@hiilbox.com
+                </a>
+              </p>
+            </address>
           </div>
         </div>
 
         <div className="lg:col-span-8 col-span-12">
           <CardBox>
+            <h2 className="sr-only">Send a Message to Hiilbox Support</h2>
             <form onSubmit={handleSubmit} noValidate>
               {/* Hidden Honeypot Anti-Spam Input */}
               <input
@@ -346,6 +358,24 @@ const ContactForm = () => {
                 </div>
               </div>
             </form>
+            <p className="mt-5 text-xs text-muted-foreground">
+              Looking for quick answers on campaign verification, donations, or
+              withdrawals? Visit our{" "}
+              <Link
+                href="/help"
+                className="font-semibold text-primary underline-offset-4 hover:underline"
+              >
+                Help Center
+              </Link>{" "}
+              or learn{" "}
+              <Link
+                href="/how-it-works"
+                className="font-semibold text-primary underline-offset-4 hover:underline"
+              >
+                how Hiilbox works
+              </Link>
+              .
+            </p>
           </CardBox>
         </div>
       </div>

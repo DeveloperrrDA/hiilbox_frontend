@@ -23,18 +23,26 @@ const highlightedCountries = locations.map((loc) => loc.country);
 
 const ContactMap = () => {
   return (
-    <div className="container-1218 mx-auto">
+    <section
+      aria-labelledby="contact-region-heading"
+      className="container-1218 mx-auto"
+    >
       <div className="relative h-[500px] w-full overflow-hidden rounded-[24px] border border-gray-100 bg-[#Eefaf2] dark:border-gray-800 dark:bg-dark">
-        
         {/* Map Header Overlay */}
         <div className="absolute left-6 top-6 z-10 rounded-xl bg-white/80 p-4 shadow-sm backdrop-blur-md dark:bg-darkgray/80">
-          <h3 className="text-lg font-bold text-gray-900 dark:text-white">Our Region</h3>
+          <h2
+            id="contact-region-heading"
+            className="text-lg font-bold text-gray-900 dark:text-white"
+          >
+            Our Region
+          </h2>
           <p className="text-sm font-medium text-gray-500">
-            Somaliland, Somalia & Ethiopia
+            Somaliland, Somalia &amp; Ethiopia
           </p>
         </div>
 
         <ComposableMap
+          aria-hidden="true"
           projection="geoMercator"
           projectionConfig={{ scale: 1800 }}
           className="h-full w-full outline-none"
@@ -102,7 +110,7 @@ const ContactMap = () => {
           </ZoomableGroup>
         </ComposableMap>
       </div>
-    </div>
+    </section>
   );
 };
 
