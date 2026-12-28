@@ -286,6 +286,11 @@ for (const cat of FAQ_CATEGORIES) {
   );
 }
 
+const FAQ_CATEGORY_INDEX = new Map<string, number>();
+for (const list of FAQS_BY_CATEGORY.values()) {
+  list.forEach((entry, idx) => FAQ_CATEGORY_INDEX.set(entry.id, idx + 1));
+}
+
 const JOURNEY_STEPS_SUMMARY: readonly { num: string; label: string }[] = [
   { num: "01", label: "Create account" },
   { num: "02", label: "Tell your story" },
@@ -690,6 +695,135 @@ const FaqCategoryTabs = memo(function FaqCategoryTabs({
   );
 });
 
+
+
+ const SITE_URL = "https://hiilbox.com";
+const HOW_IT_WORKS_URL = `${SITE_URL}/how-it-works`;
+
+const HOW_IT_WORKS_JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": `${HOW_IT_WORKS_URL}#webpage`,
+      url: HOW_IT_WORKS_URL,
+      name: "How Hiilbox Works | Start a Verified Fundraiser in 6 Steps",
+      description:
+        "See how Hiilbox works in 6 steps: launch a free fundraiser, complete KYC, accept ZAAD, EVC Plus, eDahab, Sahal, or card donations, and withdraw payouts.",
+      inLanguage: "en-US",
+      isPartOf: {
+        "@id": `${SITE_URL}/#website`,
+      },
+      about: {
+        "@id": `${SITE_URL}/#organization`,
+      },
+      breadcrumb: {
+        "@id": `${HOW_IT_WORKS_URL}#breadcrumb`,
+      },
+      mainEntity: {
+        "@id": `${HOW_IT_WORKS_URL}#howto`,
+      },
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": `${HOW_IT_WORKS_URL}#breadcrumb`,
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          name: "Home",
+          item: SITE_URL,
+        },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "How It Works",
+          item: HOW_IT_WORKS_URL,
+        },
+      ],
+    },
+    {
+      "@type": "HowTo",
+      "@id": `${HOW_IT_WORKS_URL}#howto`,
+      name: "How to Start a Verified Fundraiser on Hiilbox",
+      description:
+        "Turn your cause into verified support in six steps—from account setup and KYC review to mobile money or card donations and local payouts.",
+      totalTime: "PT5M",
+      estimatedCost: {
+        "@type": "MonetaryAmount",
+        currency: "USD",
+        value: "0",
+      },
+      step: [
+        {
+          "@type": "HowToStep",
+          position: 1,
+          name: "Create your Hiilbox account",
+          text: "Register with your email and phone number to set up your organizer profile in under two minutes.",
+          url: `${HOW_IT_WORKS_URL}#step-01`,
+        },
+        {
+          "@type": "HowToStep",
+          position: 2,
+          name: "Tell your story",
+          text: "Set your target goal, upload photos or an MP4 story video, and explain clearly how every dollar helps.",
+          url: `${HOW_IT_WORKS_URL}#step-02`,
+        },
+        {
+          "@type": "HowToStep",
+          position: 3,
+          name: "Verification and review",
+          text: "Submit your government-issued ID and supporting documents for manual review before launch.",
+          url: `${HOW_IT_WORKS_URL}#step-03`,
+        },
+        {
+          "@type": "HowToStep",
+          position: 4,
+          name: "Share your campaign",
+          text: "Use built-in WhatsApp, Facebook, X, and direct link tools to reach family, diaspora networks, and global supporters.",
+          url: `${HOW_IT_WORKS_URL}#step-04`,
+        },
+        {
+          "@type": "HowToStep",
+          position: 5,
+          name: "Receive donations globally and locally",
+          text: "Accept contributions in USD and SLSH via ZAAD, EVC Plus, Sahal, eDahab, and international Visa or Mastercard cards.",
+          url: `${HOW_IT_WORKS_URL}#step-05`,
+        },
+        {
+          "@type": "HowToStep",
+          position: 6,
+          name: "Request your payout",
+          text: "Withdraw cleared net funds from your Hiilbox Wallet directly to your verified local bank account or mobile money wallet.",
+          url: `${HOW_IT_WORKS_URL}#step-06`,
+        },
+      ],
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${HOW_IT_WORKS_URL}#faq`,
+      url: `${HOW_IT_WORKS_URL}#faqs`,
+      isPartOf: {
+        "@id": `${HOW_IT_WORKS_URL}#webpage`,
+      },
+      mainEntity: RAW_FAQS.map((item) => ({
+        "@type": "Question",
+        name: item.q,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: item.a,
+        },
+      })),
+    },
+  ],
+  
+};
+
+const HOW_IT_WORKS_JSON_LD_HTML = JSON.stringify(HOW_IT_WORKS_JSON_LD).replace(
+  /</g,
+  "\\u003c"
+);
+
 export default function HowItWorksPage() {
   const [activeTab, setActiveTab] = useState<FaqCategoryId>("general");
   const [openFaqId, setOpenFaqId] = useState<string | null>("general-1");
@@ -730,9 +864,17 @@ export default function HowItWorksPage() {
     );
   }, [activeTab, normalizedQuery]);
 
+ 
+
   return (
     <ThemeShell>
       <main className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F6F9F7] dark:bg-[#0B1410] text-[#0F1F17] dark:text-white transition-colors duration-200">
+        <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: HOW_IT_WORKS_JSON_LD_HTML,
+        }}
+      />
         {/* =====================================================
             1. HERO & 6-STEP JOURNEY RAIL
         ===================================================== */}
@@ -753,12 +895,13 @@ export default function HowItWorksPage() {
                 Turn your cause into verified support in six clear steps
               </h1>
 
-              <p className="mt-4 sm:mx-auto max-w-[60ch] text-[15.5px] sm:text-[17px] leading-[1.65] text-[#4E5E54] dark:text-gray-300">
-                From setting up your profile and passing identity verification
-                to receiving mobile money or card donations and withdrawing
-                funds, every step is built for clarity and trust.
-              </p>
+              <p className="mt-4 sm:mx-auto max-w-[62ch] text-[15.5px] sm:text-[17px] leading-[1.65] text-[#4E5E54] dark:text-gray-300">
+              Built for fundraisers across Somalia, Somaliland, the Horn of
+              Africa, and the global diaspora—from KYC verification to
+              receiving ZAAD, EVC Plus, eDahab, Sahal, or card donations and
+              withdrawing payouts.
 
+            </p>
               {/* Primary Hero Actions */}
               <div className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center sm:justify-center gap-3">
                 <Link
@@ -1688,88 +1831,101 @@ export default function HowItWorksPage() {
             </div>
           )}
 
-          {/* Accordion List */}
+          {/* Accordion List (All 33 Q&As mounted in SSR DOM when not searching) */}
           <div className="mt-4 space-y-3">
-            {displayedFaqs.length > 0 ? (
-              displayedFaqs.map((faq, index) => {
+            {(isSearching ? displayedFaqs.length > 0 : INDEXED_FAQS.length > 0) ? (
+              (isSearching ? displayedFaqs : INDEXED_FAQS).map((faq, index) => {
+                const isVisibleInTab = isSearching || faq.category === activeTab;
                 const isOpen =
-                  openFaqId === faq.id ||
-                  (isSearching && displayedFaqs.length <= 2);
+                  isVisibleInTab &&
+                  (openFaqId === faq.id ||
+                    (isSearching && displayedFaqs.length <= 2));
+                const badgeNumber = isSearching
+                  ? index + 1
+                  : (FAQ_CATEGORY_INDEX.get(faq.id) ?? index + 1);
 
                 return (
                   <div
                     key={faq.id}
-                    className={`overflow-hidden rounded-2xl border transition-colors duration-150 ${
+                    hidden={!isVisibleInTab}
+                    className={`${
+                      isVisibleInTab ? "block" : "hidden"
+                    } overflow-hidden rounded-2xl border transition-colors duration-150 ${
                       isOpen
                         ? "border-[#01A14B]/45 bg-white dark:border-[#01A14B]/50 dark:bg-[#13231B]"
                         : "border-[#E1E9E3] bg-white hover:border-[#BFD6C8] dark:border-[#1E3127] dark:bg-[#121F18] dark:hover:border-[#2C4739]"
                     }`}
                   >
-                    <button
-                      type="button"
-                      id={`how-faq-btn-${faq.id}`}
-                      aria-expanded={isOpen}
-                      aria-controls={`how-faq-panel-${faq.id}`}
-                      onClick={() => handleToggleFaq(faq.id)}
-                      className="flex w-full cursor-pointer items-start justify-between gap-3.5 px-4 sm:px-6 py-4 sm:py-5 text-left focus-visible:outline-none"
-                    >
-                      <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-4">
-                        <span
-                          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold transition-colors ${
-                            isOpen
-                              ? "bg-[#01A14B] text-white"
-                              : "bg-[#EEF5F0] text-[#4E5E54] dark:bg-[#1B2E24] dark:text-gray-400"
-                          }`}
-                        >
-                          {index + 1}
-                        </span>
-
-                        <div className="min-w-0 flex-1">
-                          {isSearching ? (
-                            <span className="mb-1 inline-block rounded-md bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
-                              {faq.categoryLabel}
-                            </span>
-                          ) : null}
+                    <h3 className="m-0">
+                      <button
+                        type="button"
+                        id={`how-faq-btn-${faq.id}`}
+                        aria-expanded={isOpen}
+                        aria-controls={`how-faq-panel-${faq.id}`}
+                        onClick={() => handleToggleFaq(faq.id)}
+                        className="flex w-full cursor-pointer items-start justify-between gap-3.5 px-4 sm:px-6 py-4 sm:py-5 text-left focus-visible:outline-none"
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-4">
                           <span
-                            className={`block text-[15px] sm:text-base font-bold leading-snug ${
+                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold transition-colors ${
                               isOpen
-                                ? "text-[#018B41] dark:text-[#34D399]"
-                                : "text-[#0F1F17] dark:text-white"
+                                ? "bg-[#01A14B] text-white"
+                                : "bg-[#EEF5F0] text-[#4E5E54] dark:bg-[#1B2E24] dark:text-gray-400"
                             }`}
                           >
-                            <HighlightMatch
-                              text={faq.q}
-                              query={isSearching ? deferredQuery : ""}
-                            />
+                            {badgeNumber}
                           </span>
+
+                          <div className="min-w-0 flex-1">
+                            {isSearching ? (
+                              <span className="mb-1 inline-block rounded-md bg-[#E8F6EE] dark:bg-[#01A14B]/20 px-2 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                                {faq.categoryLabel}
+                              </span>
+                            ) : null}
+                            <span
+                              className={`block text-[15px] sm:text-base font-bold leading-snug ${
+                                isOpen
+                                  ? "text-[#018B41] dark:text-[#34D399]"
+                                  : "text-[#0F1F17] dark:text-white"
+                              }`}
+                            >
+                              <HighlightMatch
+                                text={faq.q}
+                                query={isSearching ? deferredQuery : ""}
+                              />
+                            </span>
+                          </div>
                         </div>
-                      </div>
 
-                      <Icon
-                        icon="solar:alt-arrow-down-linear"
-                        className={`mt-1 h-5 w-5 shrink-0 transition-transform duration-200 ${
-                          isOpen
-                            ? "rotate-180 text-[#01A14B] dark:text-[#34D399]"
-                            : "text-[#6C7D72] dark:text-gray-400"
-                        }`}
-                      />
-                    </button>
+                        <Icon
+                          icon="solar:alt-arrow-down-linear"
+                          className={`mt-1 h-5 w-5 shrink-0 transition-transform duration-200 ${
+                            isOpen
+                              ? "rotate-180 text-[#01A14B] dark:text-[#34D399]"
+                              : "text-[#6C7D72] dark:text-gray-400"
+                          }`}
+                        />
+                      </button>
+                    </h3>
 
-                    {isOpen ? (
-                      <div
-                        id={`how-faq-panel-${faq.id}`}
-                        role="region"
-                        aria-labelledby={`how-faq-btn-${faq.id}`}
-                        className="px-4 pb-5 pt-0 sm:px-6 sm:pl-[3.75rem]"
-                      >
-                        <p className="max-w-[68ch] text-[14.5px] sm:text-[15px] leading-[1.7] text-[#46574D] dark:text-gray-300">
-                          <HighlightMatch
-                            text={faq.a}
-                            query={isSearching ? deferredQuery : ""}
-                          />
-                        </p>
-                      </div>
-                    ) : null}
+                    <div
+                      id={`how-faq-panel-${faq.id}`}
+                      role="region"
+                      aria-labelledby={`how-faq-btn-${faq.id}`}
+                      hidden={!isOpen}
+                      className={
+                        isOpen
+                          ? "px-4 pb-5 pt-0 sm:px-6 sm:pl-[3.75rem]"
+                          : "hidden"
+                      }
+                    >
+                      <p className="max-w-[68ch] text-[14.5px] sm:text-[15px] leading-[1.7] text-[#46574D] dark:text-gray-300">
+                        <HighlightMatch
+                          text={faq.a}
+                          query={isSearching ? deferredQuery : ""}
+                        />
+                      </p>
+                    </div>
                   </div>
                 );
               })
@@ -1823,20 +1979,21 @@ export default function HowItWorksPage() {
                 directly.
               </p>
             </div>
-            <div className="flex w-full sm:w-auto items-center gap-2.5">
-              <Link
-                href="/help"
-                className="inline-flex flex-1 sm:flex-initial min-h-[42px] items-center justify-center rounded-full border border-[#D5E0D8] dark:border-[#243A2E] px-4 py-2 text-xs sm:text-sm font-bold text-[#0F1F17] dark:text-white transition-colors hover:border-[#01A14B]"
-              >
-                Help Center
-              </Link>
-              <Link
-                href="/contact"
-                className="inline-flex flex-1 sm:flex-initial min-h-[42px] items-center justify-center rounded-full bg-[#032D18] dark:bg-[#01A14B] px-5 py-2 text-xs sm:text-sm font-extrabold text-white transition-colors hover:bg-[#054024] dark:hover:bg-[#018B41]"
-              >
-                Contact us
-              </Link>
-            </div>
+            <div className="flex w-full sm:w-auto flex-wrap items-center gap-2.5">
+            
+            <Link
+              href="/help"
+              className="inline-flex flex-1 sm:flex-initial min-h-[42px] items-center justify-center rounded-full border border-[#D5E0D8] dark:border-[#243A2E] px-4 py-2 text-xs sm:text-sm font-bold text-[#0F1F17] dark:text-white transition-colors hover:border-[#01A14B]"
+            >
+              Help Center
+            </Link>
+            <Link
+              href="/contact"
+              className="inline-flex flex-1 sm:flex-initial min-h-[42px] items-center justify-center rounded-full bg-[#032D18] dark:bg-[#01A14B] px-5 py-2 text-xs sm:text-sm font-extrabold text-white transition-colors hover:bg-[#054024] dark:hover:bg-[#018B41]"
+            >
+              Contact us
+            </Link>
+          </div>
           </div>
         </section>
       </main>

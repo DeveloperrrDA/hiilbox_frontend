@@ -3,6 +3,7 @@
 import React, {
   useCallback,
   useDeferredValue,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import React, {
 import Link from "next/link";
 import { Icon } from "@iconify/react";
 import ThemeShell from "@/components/theme/ThemeShell";
+import StartCampaignButton from "@/app/components/front-pages/StartCampaignButton";
 
 type TopicId =
   | "fundraisers"
@@ -42,6 +44,12 @@ interface TopicMeta {
   description: string;
   icon: string;
 }
+
+const SITE_URL = "https://hiilbox.com";
+const HELP_URL = `${SITE_URL}/help`;
+const HELP_TITLE = "Hiilbox Help Center | Fundraiser, Donor & Payout FAQs";
+const HELP_DESCRIPTION =
+  "Get answers in the Hiilbox Help Center on starting a verified fundraiser, KYC checks, ZAAD, EVC Plus, eDahab, Sahal, or card donations, receipts, and payouts.";
 
 const KNOWLEDGE_BASE_URL = "https://hiilbox.tawk.help/";
 
@@ -329,13 +337,17 @@ const RAW_FAQS: readonly RawFaqItem[] = [
   },
 ];
 
-// Hoist indexed FAQs & per-topic counts once at module load (vercel-react-best-practices)
+// Hoist indexed FAQs & per-topic lookup maps once at module load (vercel-react-best-practices)
 const INDEXED_FAQS: readonly IndexedFaqItem[] = RAW_FAQS.map((item) => ({
   ...item,
   topicTitle: TOPIC_MAP.get(item.topicId)?.title ?? "General",
   qLower: item.q.toLowerCase(),
   aLower: item.a.toLowerCase(),
 }));
+
+const FAQ_BY_ID = new Map<string, IndexedFaqItem>(
+  INDEXED_FAQS.map((item) => [item.id, item])
+);
 
 const TOP_FAQS: readonly IndexedFaqItem[] = INDEXED_FAQS.filter(
   (item) => item.isTop
@@ -348,6 +360,72 @@ for (const topic of TOPICS) {
     INDEXED_FAQS.filter((item) => item.topicId === topic.id)
   );
 }
+
+// Hoist & pre-serialize JSON-LD once at module load so search keystrokes never re-serialize schema
+const HELP_CENTER_JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": `${HELP_URL}#webpage`,
+      url: HELP_URL,
+      name: HELP_TITLE,
+      description: HELP_DESCRIPTION,
+      inLanguage: "en-US",
+      isPartOf: {
+        "@id": `${SITE_URL}/#website`,
+      },
+      about: {
+        "@id": `${SITE_URL}/#organization`,
+      },
+      breadcrumb: {
+        "@id": `${HELP_URL}#breadcrumb`,
+      },
+      mainEntity: {
+        "@id": `${HELP_URL}#faq`,
+      },
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": `${HELP_URL}#breadcrumb`,
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          name: "Home",
+          item: SITE_URL,
+        },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "Help Center",
+          item: HELP_URL,
+        },
+      ],
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${HELP_URL}#faq`,
+      url: HELP_URL,
+      isPartOf: {
+        "@id": `${HELP_URL}#webpage`,
+      },
+      mainEntity: RAW_FAQS.map((item) => ({
+        "@type": "Question",
+        name: item.q,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: item.a,
+        },
+      })),
+    },
+  ],
+};
+
+const HELP_CENTER_JSON_LD_HTML = JSON.stringify(HELP_CENTER_JSON_LD).replace(
+  /</g,
+  "\\u003c"
+);
 
 // Hoist static decorative SVGs outside component to avoid re-creation on render
 const SUPPORT_BANNER_DECOR = (
@@ -409,6 +487,30 @@ export default function HelpCenterPage() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const resultsAnchorRef = useRef<HTMLDivElement | null>(null);
 
+  // Support URL hash deep-links (e.g. /help#payments or /help#wit-1) on client mount
+  useEffect(() => {
+    const rawHash = window.location.hash.replace(/^#/, "").trim();
+    if (!rawHash) return;
+
+    if (TOPIC_MAP.has(rawHash as TopicId)) {
+      const topicId = rawHash as TopicId;
+      setSelectedTopicId(topicId);
+      setActiveView("topics");
+      const firstFaq = FAQS_BY_TOPIC.get(topicId)?.[0];
+      if (firstFaq) {
+        setOpenFaqIds((prev) => ({ ...prev, [firstFaq.id]: true }));
+      }
+      return;
+    }
+
+    const matchedFaq = FAQ_BY_ID.get(rawHash);
+    if (matchedFaq) {
+      setSelectedTopicId(matchedFaq.topicId);
+      setActiveView("topics");
+      setOpenFaqIds((prev) => ({ ...prev, [matchedFaq.id]: true }));
+    }
+  }, []);
+
   const normalizedQuery = deferredQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
   const isSearchStale = searchQuery !== deferredQuery;
@@ -424,9 +526,17 @@ export default function HelpCenterPage() {
     );
   }, [normalizedQuery]);
 
+  const searchMatchedIds = useMemo(
+    () => new Set(searchResults.map((item) => item.id)),
+    [searchResults]
+  );
+
   const selectedTopic = selectedTopicId
     ? (TOPIC_MAP.get(selectedTopicId) ?? null)
     : null;
+
+  const showTopicCardsGrid =
+    !isSearching && activeView === "topics" && selectedTopicId === null;
 
   const activeFaqList: readonly IndexedFaqItem[] = isSearching
     ? searchResults
@@ -434,9 +544,24 @@ export default function HelpCenterPage() {
       ? (FAQS_BY_TOPIC.get(selectedTopicId) ?? [])
       : activeView === "top"
         ? TOP_FAQS
-        : activeView === "all"
-          ? INDEXED_FAQS
-          : [];
+        : INDEXED_FAQS;
+
+  const isFaqVisibleInReader = useCallback(
+    (faq: IndexedFaqItem): boolean => {
+      if (isSearching) return searchMatchedIds.has(faq.id);
+      if (selectedTopicId !== null) return faq.topicId === selectedTopicId;
+      if (activeView === "top") return Boolean(faq.isTop);
+      // For "all" view AND initial SSR mount (while outer reader is hidden behind topic cards),
+      // keep all 33 Q&As mounted in structured order.
+      return true;
+    },
+    [isSearching, searchMatchedIds, selectedTopicId, activeView]
+  );
+
+  const firstVisibleFaqId = useMemo(() => {
+    const first = INDEXED_FAQS.find((faq) => isFaqVisibleInReader(faq));
+    return first?.id ?? null;
+  }, [isFaqVisibleInReader]);
 
   const toggleFaq = useCallback((id: string) => {
     setOpenFaqIds((prev) => ({
@@ -468,7 +593,6 @@ export default function HelpCenterPage() {
   }, []);
 
   const handleQuickChip = useCallback((chipText: string) => {
-    // Map multi-word friendly chip labels to crisp search terms that hit exact FAQs
     const mapped =
       chipText === "ZAAD & EVC Plus"
         ? "ZAAD"
@@ -482,12 +606,16 @@ export default function HelpCenterPage() {
     setSearchQuery(mapped);
   }, []);
 
-  const showTopicCardsGrid =
-    !isSearching && activeView === "topics" && selectedTopicId === null;
-
   return (
     <ThemeShell>
       <main className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F7F9F7] dark:bg-[#0B1410] text-[#0F1F17] dark:text-white transition-colors duration-200">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: HELP_CENTER_JSON_LD_HTML,
+          }}
+        />
+
         <div className="mx-auto w-full max-w-[1060px] px-4 sm:px-6 pt-12 sm:pt-16 pb-20 sm:pb-24">
           {/* =====================================================
               1. HERO & FAQ SEARCH
@@ -497,8 +625,18 @@ export default function HelpCenterPage() {
               id="help-hero-heading"
               className="text-[34px] sm:text-[44px] lg:text-[48px] font-extrabold tracking-[-0.03em] leading-[1.12] text-[#0F1F17] dark:text-white"
             >
+              <span className="mb-2 block text-sm font-semibold tracking-normal text-[#018B41] dark:text-[#34D399]">
+                HiilBox Help Center
+              </span>
               How can we help?
             </h1>
+
+            <p className="mx-auto mt-3.5 max-w-[60ch] text-[15px] sm:text-base leading-relaxed text-[#4E5E54] dark:text-gray-300">
+              Find answers on starting a verified fundraiser, completing KYC
+              checks, donating via ZAAD, EVC Plus, Sahal, eDahab, or bank cards,
+              downloading receipts, and withdrawing payouts across Somalia,
+              Somaliland, the Horn of Africa, and worldwide.
+            </p>
 
             {/* Centered Search Pill (16px font-size prevents iPhone Safari/Chrome auto-zoom) */}
             <div className="mx-auto mt-6 sm:mt-7 max-w-[580px]">
@@ -569,9 +707,13 @@ export default function HelpCenterPage() {
           ===================================================== */}
           <section
             ref={resultsAnchorRef}
-            aria-label="Help topics and frequently asked questions"
+            aria-labelledby="help-hub-heading"
             className="mt-8 sm:mt-10"
           >
+            <h2 id="help-hub-heading" className="sr-only">
+              Help topics and frequently asked questions
+            </h2>
+
             {/* Segmented Mode Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div
@@ -582,6 +724,7 @@ export default function HelpCenterPage() {
                 <button
                   type="button"
                   role="tab"
+                  id="help-tab-topics"
                   aria-selected={!isSearching && activeView === "topics"}
                   onClick={() => {
                     setSearchQuery("");
@@ -599,6 +742,7 @@ export default function HelpCenterPage() {
                 <button
                   type="button"
                   role="tab"
+                  id="help-tab-top"
                   aria-selected={!isSearching && activeView === "top"}
                   onClick={() => {
                     setSearchQuery("");
@@ -616,6 +760,7 @@ export default function HelpCenterPage() {
                 <button
                   type="button"
                   role="tab"
+                  id="help-tab-all"
                   aria-selected={!isSearching && activeView === "all"}
                   onClick={() => {
                     setSearchQuery("");
@@ -644,227 +789,266 @@ export default function HelpCenterPage() {
             </div>
 
             {/* VIEW A: 3x2 Topic Cards Grid */}
-            {showTopicCardsGrid ? (
-              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {TOPICS.map((topic) => {
-                  const count = FAQS_BY_TOPIC.get(topic.id)?.length ?? 0;
+            <div
+              hidden={!showTopicCardsGrid}
+              className={
+                showTopicCardsGrid
+                  ? "mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                  : "hidden"
+              }
+            >
+              {TOPICS.map((topic) => {
+                const count = FAQS_BY_TOPIC.get(topic.id)?.length ?? 0;
+                return (
+                  <button
+                    key={topic.id}
+                    type="button"
+                    onClick={() => handleSelectTopic(topic.id)}
+                    className="group flex cursor-pointer items-start gap-4 rounded-2xl border border-[#E1E8E3] dark:border-[#1E3026] bg-white dark:bg-[#121E18] p-5 sm:p-6 text-left transition-all duration-150 hover:border-[#01A14B] hover:shadow-[0_10px_28px_rgba(1,161,75,0.07)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#01A14B]"
+                  >
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EEF6F1] dark:bg-[#01A14B]/15 text-[#0F3D24] dark:text-[#34D399] transition-colors group-hover:bg-[#01A14B] group-hover:text-white">
+                      <Icon icon={topic.icon} className="h-5 w-5" />
+                    </span>
+
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-start justify-between gap-2">
+                        <span className="text-[15.5px] font-bold leading-snug text-[#0F1F17] dark:text-white group-hover:text-[#018B41] dark:group-hover:text-[#34D399]">
+                          {topic.title}
+                        </span>
+                      </span>
+
+                      <span className="mt-1.5 block text-[13.5px] leading-relaxed text-[#5F6F65] dark:text-gray-400">
+                        {topic.description}
+                      </span>
+
+                      <span className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[#018B41] dark:text-[#34D399]">
+                        <span>{count} FAQs</span>
+                        <Icon
+                          icon="solar:alt-arrow-right-linear"
+                          className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                        />
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* VIEW B: Interactive FAQ Reader (Always mounted in SSR DOM so all 33 Q&As are crawlable) */}
+            <div
+              hidden={showTopicCardsGrid}
+              style={{ opacity: isSearchStale ? 0.72 : 1 }}
+              className={
+                showTopicCardsGrid
+                  ? "hidden"
+                  : "mt-5 transition-opacity duration-150"
+              }
+            >
+              {/* Horizontal Topic Switcher Pills when browsing inside a specific topic */}
+              {selectedTopic !== null && !isSearching ? (
+                <div className="mb-4 flex items-center gap-2 overflow-x-auto pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {TOPICS.map((topic) => {
+                    const active = topic.id === selectedTopicId;
+                    return (
+                      <button
+                        key={topic.id}
+                        type="button"
+                        onClick={() => handleSelectTopic(topic.id)}
+                        className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                          active
+                            ? "bg-[#01A14B] text-white"
+                            : "border border-[#DCE4DF] dark:border-[#22352B] bg-white dark:bg-[#121E18] text-[#3B4D42] dark:text-gray-300 hover:border-[#01A14B]"
+                        }`}
+                      >
+                        <Icon icon={topic.icon} className="h-3.5 w-3.5" />
+                        <span>{topic.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {/* Reader Context Heading */}
+              <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2 px-1">
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#0F1F17] dark:text-white">
+                  {isSearching
+                    ? `Search results for “${deferredQuery.trim()}”`
+                    : selectedTopic
+                      ? selectedTopic.title
+                      : activeView === "top"
+                        ? "Most frequently asked questions"
+                        : "All frequently asked questions"}
+                </h2>
+                <span className="text-xs font-semibold text-[#66756C] dark:text-gray-400">
+                  {activeFaqList.length}{" "}
+                  {activeFaqList.length === 1 ? "article" : "articles"}
+                </span>
+              </div>
+
+              {/* FAQ Accordion List (All 33 Q&As mounted in SSR DOM) */}
+              <div
+                hidden={isSearching && activeFaqList.length === 0}
+                className={
+                  isSearching && activeFaqList.length === 0
+                    ? "hidden"
+                    : "overflow-hidden rounded-2xl border border-[#E1E8E3] dark:border-[#1E3026] bg-white dark:bg-[#121E18]"
+                }
+              >
+                {INDEXED_FAQS.map((faq) => {
+                  const isItemVisible = isFaqVisibleInReader(faq);
+                  const isOpen =
+                    isItemVisible &&
+                    (Boolean(openFaqIds[faq.id]) ||
+                      (isSearching && activeFaqList.length <= 2));
+                  const showTopicBadge =
+                    isSearching ||
+                    activeView === "top" ||
+                    activeView === "all";
+                  const needsTopDivider =
+                    isItemVisible && faq.id !== firstVisibleFaqId;
+
                   return (
-                    <button
-                      key={topic.id}
-                      type="button"
-                      onClick={() => handleSelectTopic(topic.id)}
-                      className="group flex cursor-pointer items-start gap-4 rounded-2xl border border-[#E1E8E3] dark:border-[#1E3026] bg-white dark:bg-[#121E18] p-5 sm:p-6 text-left transition-all duration-150 hover:border-[#01A14B] hover:shadow-[0_10px_28px_rgba(1,161,75,0.07)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#01A14B]"
+                    <div
+                      key={faq.id}
+                      hidden={!isItemVisible}
+                      className={
+                        isItemVisible
+                          ? `transition-colors ${
+                              needsTopDivider
+                                ? "border-t border-[#E6ECE8] dark:border-[#1E3026]"
+                                : ""
+                            }`
+                          : "hidden"
+                      }
                     >
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EEF6F1] dark:bg-[#01A14B]/15 text-[#0F3D24] dark:text-[#34D399] transition-colors group-hover:bg-[#01A14B] group-hover:text-white">
-                        <Icon icon={topic.icon} className="h-5 w-5" />
-                      </span>
+                      <h3 className="m-0">
+                        <button
+                          type="button"
+                          id={`faq-trigger-${faq.id}`}
+                          aria-expanded={isOpen}
+                          aria-controls={`faq-panel-${faq.id}`}
+                          onClick={() => toggleFaq(faq.id)}
+                          className="flex w-full cursor-pointer items-start justify-between gap-4 px-5 sm:px-6 py-4 sm:py-5 text-left transition-colors hover:bg-[#F7FAF8] dark:hover:bg-white/[0.02] focus-visible:outline-none focus-visible:bg-[#F2F8F4]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            {showTopicBadge ? (
+                              <span className="mb-1.5 inline-block rounded-md bg-[#EEF6F1] dark:bg-[#01A14B]/15 px-2 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
+                                {TOPIC_MAP.get(faq.topicId)?.shortLabel ??
+                                  "FAQ"}
+                              </span>
+                            ) : null}
+                            <span className="block text-[15.5px] sm:text-base font-bold leading-snug text-[#0F1F17] dark:text-white">
+                              <HighlightedText
+                                text={faq.q}
+                                query={isSearching ? deferredQuery : ""}
+                              />
+                            </span>
+                          </div>
 
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-start justify-between gap-2">
-                          <span className="text-[15.5px] font-bold leading-snug text-[#0F1F17] dark:text-white group-hover:text-[#018B41] dark:group-hover:text-[#34D399]">
-                            {topic.title}
+                          <span
+                            className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                              isOpen
+                                ? "border-[#01A14B] bg-[#01A14B] text-white"
+                                : "border-[#DCE4DF] dark:border-[#253A2F] text-[#5C6B62] dark:text-gray-400"
+                            }`}
+                          >
+                            <Icon
+                              icon="solar:alt-arrow-down-linear"
+                              className={`h-4 w-4 transition-transform duration-200 ${
+                                isOpen ? "rotate-180" : ""
+                              }`}
+                            />
                           </span>
-                        </span>
+                        </button>
+                      </h3>
 
-                        <span className="mt-1.5 block text-[13.5px] leading-relaxed text-[#5F6F65] dark:text-gray-400">
-                          {topic.description}
-                        </span>
-
-                        <span className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[#018B41] dark:text-[#34D399]">
-                          <span>{count} FAQs</span>
-                          <Icon
-                            icon="solar:alt-arrow-right-linear"
-                            className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                      <div
+                        id={`faq-panel-${faq.id}`}
+                        role="region"
+                        aria-labelledby={`faq-trigger-${faq.id}`}
+                        hidden={!isOpen}
+                        className={
+                          isOpen
+                            ? "bg-[#FAFDFB] dark:bg-[#0E1813] px-5 sm:px-6 pb-5 pt-1"
+                            : "hidden"
+                        }
+                      >
+                        <p className="max-w-[70ch] text-[14.5px] sm:text-[15px] leading-[1.7] text-[#415248] dark:text-gray-300">
+                          <HighlightedText
+                            text={faq.a}
+                            query={isSearching ? deferredQuery : ""}
                           />
-                        </span>
-                      </span>
-                    </button>
+                        </p>
+
+                        <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-[#E6ECE8] dark:border-[#1E3026] pt-3 text-xs font-semibold text-[#66756C] dark:text-gray-400">
+                          <span>Need more detail?</span>
+                          <a
+                            href={KNOWLEDGE_BASE_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-bold text-[#018B41] hover:underline dark:text-[#34D399]"
+                          >
+                            Browse Knowledge Base
+                            <Icon
+                              icon="solar:arrow-right-up-linear"
+                              className="h-3.5 w-3.5"
+                            />
+                          </a>
+                          <Link
+                            href="/contact"
+                            className="font-bold text-[#0F1F17] underline decoration-gray-300 underline-offset-4 hover:text-[#018B41] dark:text-gray-200 dark:hover:text-[#34D399]"
+                          >
+                            Ask support
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
                   );
                 })}
               </div>
-            ) : (
-              /* VIEW B: Interactive FAQ Reader (Topic Drilldown / Top Articles / All FAQs / Search Results) */
-              <div
-                style={{ opacity: isSearchStale ? 0.72 : 1 }}
-                className="mt-5 transition-opacity duration-150"
-              >
-                {/* Horizontal Topic Switcher Pills when browsing inside a specific topic */}
-                {selectedTopic !== null && !isSearching ? (
-                  <div className="mb-4 flex items-center gap-2 overflow-x-auto pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                    {TOPICS.map((topic) => {
-                      const active = topic.id === selectedTopicId;
-                      return (
-                        <button
-                          key={topic.id}
-                          type="button"
-                          onClick={() => handleSelectTopic(topic.id)}
-                          className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                            active
-                              ? "bg-[#01A14B] text-white"
-                              : "border border-[#DCE4DF] dark:border-[#22352B] bg-white dark:bg-[#121E18] text-[#3B4D42] dark:text-gray-300 hover:border-[#01A14B]"
-                          }`}
-                        >
-                          <Icon icon={topic.icon} className="h-3.5 w-3.5" />
-                          <span>{topic.shortLabel}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
 
-                {/* Reader Context Heading */}
-                <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2 px-1">
-                  <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#0F1F17] dark:text-white">
-                    {isSearching
-                      ? `Search results for “${deferredQuery.trim()}”`
-                      : selectedTopic
-                        ? selectedTopic.title
-                        : activeView === "top"
-                          ? "Most frequently asked questions"
-                          : "All frequently asked questions"}
-                  </h2>
-                  <span className="text-xs font-semibold text-[#66756C] dark:text-gray-400">
-                    {activeFaqList.length}{" "}
-                    {activeFaqList.length === 1 ? "article" : "articles"}
-                  </span>
+              {/* Actionable Empty State when Search Matches 0 FAQs */}
+              {isSearching && activeFaqList.length === 0 ? (
+                <div className="rounded-2xl border border-[#E1E8E3] dark:border-[#1E3026] bg-white dark:bg-[#121E18] px-6 py-12 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#EEF6F1] dark:bg-[#01A14B]/15 text-[#018B41] dark:text-[#34D399]">
+                    <Icon icon="solar:magnifer-linear" className="h-6 w-6" />
+                  </div>
+                  <h3 className="mt-4 text-base font-bold text-[#0F1F17] dark:text-white">
+                    No FAQ matched &ldquo;{deferredQuery.trim()}&rdquo;
+                  </h3>
+                  <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-[#5F6F65] dark:text-gray-400">
+                    Try searching with a simpler keyword like{" "}
+                    <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
+                      payout
+                    </strong>
+                    ,{" "}
+                    <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
+                      ZAAD
+                    </strong>
+                    , or{" "}
+                    <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
+                      receipt
+                    </strong>
+                    , or reach out to our team directly.
+                  </p>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleClearSearch}
+                      className="cursor-pointer rounded-full border border-[#DCE4DF] dark:border-[#253A2F] px-4 py-2 text-xs font-bold text-[#0F1F17] dark:text-white transition-colors hover:border-[#01A14B]"
+                    >
+                      Clear search
+                    </button>
+                    <Link
+                      href="/contact"
+                      className="rounded-full bg-[#022A15] dark:bg-[#01A14B] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#043F21]"
+                    >
+                      Contact support
+                    </Link>
+                  </div>
                 </div>
-
-                {/* FAQ Accordion List or Actionable Empty State */}
-                {activeFaqList.length > 0 ? (
-                  <div className="divide-y divide-[#E6ECE8] dark:divide-[#1E3026] overflow-hidden rounded-2xl border border-[#E1E8E3] dark:border-[#1E3026] bg-white dark:bg-[#121E18]">
-                    {activeFaqList.map((faq) => {
-                      const isOpen =
-                        Boolean(openFaqIds[faq.id]) ||
-                        (isSearching && activeFaqList.length <= 2);
-                      const showTopicBadge =
-                        isSearching ||
-                        activeView === "top" ||
-                        activeView === "all";
-
-                      return (
-                        <div key={faq.id} className="transition-colors">
-                          <button
-                            type="button"
-                            id={`faq-trigger-${faq.id}`}
-                            aria-expanded={isOpen}
-                            aria-controls={`faq-panel-${faq.id}`}
-                            onClick={() => toggleFaq(faq.id)}
-                            className="flex w-full cursor-pointer items-start justify-between gap-4 px-5 sm:px-6 py-4 sm:py-5 text-left transition-colors hover:bg-[#F7FAF8] dark:hover:bg-white/[0.02] focus-visible:outline-none focus-visible:bg-[#F2F8F4]"
-                          >
-                            <div className="min-w-0 flex-1">
-                              {showTopicBadge ? (
-                                <span className="mb-1.5 inline-block rounded-md bg-[#EEF6F1] dark:bg-[#01A14B]/15 px-2 py-0.5 text-[11px] font-bold text-[#018B41] dark:text-[#34D399]">
-                                  {TOPIC_MAP.get(faq.topicId)?.shortLabel ??
-                                    "FAQ"}
-                                </span>
-                              ) : null}
-                              <span className="block text-[15.5px] sm:text-base font-bold leading-snug text-[#0F1F17] dark:text-white">
-                                <HighlightedText
-                                  text={faq.q}
-                                  query={isSearching ? deferredQuery : ""}
-                                />
-                              </span>
-                            </div>
-
-                            <span
-                              className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                                isOpen
-                                  ? "border-[#01A14B] bg-[#01A14B] text-white"
-                                  : "border-[#DCE4DF] dark:border-[#253A2F] text-[#5C6B62] dark:text-gray-400"
-                              }`}
-                            >
-                              <Icon
-                                icon="solar:alt-arrow-down-linear"
-                                className={`h-4 w-4 transition-transform duration-200 ${
-                                  isOpen ? "rotate-180" : ""
-                                }`}
-                              />
-                            </span>
-                          </button>
-
-                          {isOpen ? (
-                            <div
-                              id={`faq-panel-${faq.id}`}
-                              role="region"
-                              aria-labelledby={`faq-trigger-${faq.id}`}
-                              className="bg-[#FAFDFB] dark:bg-[#0E1813] px-5 sm:px-6 pb-5 pt-1"
-                            >
-                              <p className="max-w-[70ch] text-[14.5px] sm:text-[15px] leading-[1.7] text-[#415248] dark:text-gray-300">
-                                <HighlightedText
-                                  text={faq.a}
-                                  query={isSearching ? deferredQuery : ""}
-                                />
-                              </p>
-
-                              <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-[#E6ECE8] dark:border-[#1E3026] pt-3 text-xs font-semibold text-[#66756C] dark:text-gray-400">
-                                <span>Need more detail?</span>
-                                <a
-                                  href={KNOWLEDGE_BASE_URL}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 font-bold text-[#018B41] hover:underline dark:text-[#34D399]"
-                                >
-                                  Browse Knowledge Base
-                                  <Icon
-                                    icon="solar:arrow-right-up-linear"
-                                    className="h-3.5 w-3.5"
-                                  />
-                                </a>
-                                <Link
-                                  href="/contact"
-                                  className="font-bold text-[#0F1F17] underline decoration-gray-300 underline-offset-4 hover:text-[#018B41] dark:text-gray-200 dark:hover:text-[#34D399]"
-                                >
-                                  Ask support
-                                </Link>
-                              </div>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="rounded-2xl border border-[#E1E8E3] dark:border-[#1E3026] bg-white dark:bg-[#121E18] px-6 py-12 text-center">
-                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#EEF6F1] dark:bg-[#01A14B]/15 text-[#018B41] dark:text-[#34D399]">
-                      <Icon icon="solar:magnifer-linear" className="h-6 w-6" />
-                    </div>
-                    <h3 className="mt-4 text-base font-bold text-[#0F1F17] dark:text-white">
-                      No FAQ matched &ldquo;{deferredQuery.trim()}&rdquo;
-                    </h3>
-                    <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-[#5F6F65] dark:text-gray-400">
-                      Try searching with a simpler keyword like{" "}
-                      <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
-                        payout
-                      </strong>
-                      ,{" "}
-                      <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
-                        ZAAD
-                      </strong>
-                      , or{" "}
-                      <strong className="font-semibold text-[#0F1F17] dark:text-gray-200">
-                        receipt
-                      </strong>
-                      , or reach out to our team directly.
-                    </p>
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                      <button
-                        type="button"
-                        onClick={handleClearSearch}
-                        className="cursor-pointer rounded-full border border-[#DCE4DF] dark:border-[#253A2F] px-4 py-2 text-xs font-bold text-[#0F1F17] dark:text-white transition-colors hover:border-[#01A14B]"
-                      >
-                        Clear search
-                      </button>
-                      <Link
-                        href="/contact"
-                        className="rounded-full bg-[#022A15] dark:bg-[#01A14B] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#043F21]"
-                      >
-                        Contact support
-                      </Link>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+              ) : null}
+            </div>
           </section>
 
           {/* =====================================================
@@ -893,7 +1077,7 @@ export default function HelpCenterPage() {
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-2 rounded-full bg-[#B9F3CE] px-5 py-2.5 text-sm font-extrabold text-[#052E16] transition-colors hover:bg-[#A2ECC0] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B9F3CE]"
                   >
-                    <span>Learn more</span>
+                    <span>Explore fundraising guides</span>
                     <Icon
                       icon="solar:arrow-right-up-linear"
                       className="h-4 w-4"
@@ -952,25 +1136,31 @@ export default function HelpCenterPage() {
               </div>
             </div>
 
-            {/* TOP-RIGHT CARD: Start a fundraiser -> /signup?type=fundraiser */}
+            {/* TOP-RIGHT CARD: Start a fundraiser + How HiilBox works internal link */}
             <div className="flex flex-col justify-between rounded-[24px] bg-[#FDE08D] p-7 sm:p-9 text-[#172B1F] lg:col-span-6">
               <div>
                 <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#14261C]">
                   Ready to start your fundraiser?
                 </h2>
                 <p className="mt-2.5 max-w-[46ch] text-[14.5px] sm:text-[15px] leading-relaxed text-[#2A3F32]">
-                  Start your fundraising journey today. Follow a few simple
-                  steps to verify your profile and begin accepting local and
-                  international donations.
+                  Start your fundraising journey today. Follow six clear steps
+                  to verify your profile and begin accepting local mobile money
+                  and international card donations.
                 </p>
               </div>
 
-              <div className="mt-6">
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <StartCampaignButton
+                  label="Start a fundraiser"
+                  leadingIcon={null}
+                  trailingIcon={null}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-full bg-[#1C2820] px-5 py-2.5 text-sm font-extrabold text-white transition-colors hover:bg-[#0F1712] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C2820] disabled:cursor-not-allowed disabled:opacity-70"
+                />
                 <Link
-                  href="/signup?type=fundraiser"
-                  className="inline-flex items-center justify-center rounded-full bg-[#1C2820] px-5 py-2.5 text-sm font-extrabold text-white transition-colors hover:bg-[#0F1712] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C2820]"
+                  href="/how-it-works"
+                  className="inline-flex items-center justify-center rounded-full border border-[#14261C]/25 px-4 py-2.5 text-sm font-bold text-[#14261C] transition-colors hover:border-[#14261C] hover:bg-[#14261C]/5"
                 >
-                  Start a fundraiser
+                  How HiilBox works
                 </Link>
               </div>
             </div>

@@ -8,7 +8,7 @@ export default function MakeADifferenceCTA() {
       <div className="flex w-full flex-col items-center justify-between gap-16 py-20 lg:flex-row">
         <div className="relative z-10 flex w-full flex-col items-start lg:w-1/2">
           <div className="flex items-center justify-center">
-            <div className="mb-4 rounded-full border border-primary/30 bg-lightprimary px-5 py-2 text-xs font-bold uppercase tracking-[0.15em] text-primary dark:border-primary/35 dark:bg-primary/15 dark:text-link">
+            <div className="mb-4 rounded-full border border-primary/30 bg-lightprimary px-5 py-2 text-xs font-bold uppercase tracking-[0.15em] text-primary dark:border-primary/35 dark:bg-primary/15 dark:text-primary">
               MAKE A DIFFERENCE TODAY
             </div>
           </div>
@@ -16,7 +16,7 @@ export default function MakeADifferenceCTA() {
           <h2 className="mb-6 text-4xl font-black leading-[1.1] tracking-tight text-heading md:text-5xl lg:text-[2.5rem]">
             Start Your Campaign
             <br />
-            <span className="text-primary dark:text-link">
+            <span className="text-primary dark:text-primary">
               and Make a Real Impact
             </span>
           </h2>
@@ -38,7 +38,7 @@ export default function MakeADifferenceCTA() {
             />
             <Link
               href="/campaigns"
-              className="group inline-flex w-full items-center justify-center space-x-2 rounded-full border-2 border-primary bg-transparent px-8 py-4 text-[15px] font-bold text-heading transition hover:bg-lightprimary hover:text-primary sm:w-auto dark:border-border dark:hover:border-primary dark:hover:bg-primary/15 dark:hover:text-link"
+              className="group inline-flex w-full items-center justify-center space-x-2 rounded-full border-2 border-primary bg-transparent px-8 py-4 text-[15px] font-bold text-heading transition hover:bg-lightprimary hover:text-primary sm:w-auto dark:border-surface dark:hover:border-primary dark:hover:bg-primary/15 dark:hover:text-primary"
             >
               <Icon icon="solar:magnifer-bold" className="text-lg" />
               <span>Explore Campaigns</span>
