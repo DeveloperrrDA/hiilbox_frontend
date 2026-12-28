@@ -194,7 +194,7 @@ const TRUST_PILLARS: readonly TrustPillar[] = [
         <div className="relative z-10 flex h-14 w-14 items-center justify-center rounded-full border border-primary/20 bg-lightprimary sm:h-16 sm:w-16 dark:bg-primary/20">
           <Icon
             icon="solar:global-bold"
-            className="text-3xl text-primary sm:text-4xl dark:text-link"
+            className="text-3xl text-primary sm:text-4xl dark:text-primary"
           />
         </div>
         <span className="absolute right-1.5 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full border-2 border-card bg-primary text-[10px] text-white shadow-sm">
@@ -248,11 +248,11 @@ const TRUST_PILLARS: readonly TrustPillar[] = [
         </div>
         <Icon
           icon="solar:stars-bold"
-          className="absolute right-1 top-2 text-base text-primary sm:text-lg dark:text-link"
+          className="absolute right-1 top-2 text-base text-primary sm:text-lg dark:text-primary"
         />
         <Icon
           icon="solar:stars-bold"
-          className="absolute bottom-2.5 left-1 text-sm text-primary sm:text-base dark:text-link"
+          className="absolute bottom-2.5 left-1 text-sm text-primary sm:text-base dark:text-primary"
         />
       </div>
     ),
@@ -279,7 +279,7 @@ const TRUST_PILLARS: readonly TrustPillar[] = [
         <div className="absolute bottom-2 right-3 z-20 flex h-9 w-9 items-center justify-center rounded-full border-[3px] border-card bg-primary text-white shadow-md sm:h-10 sm:w-10">
           <Icon icon="solar:add-circle-bold" className="text-base sm:text-lg" />
         </div>
-        <div className="absolute bottom-0 right-0 z-30 -rotate-12 text-heading dark:text-link">
+        <div className="absolute bottom-0 right-0 z-30 -rotate-12 text-heading dark:text-primary">
           <Icon
             icon="solar:cursor-bold"
             className="text-2xl drop-shadow-xs sm:text-3xl"
@@ -317,7 +317,7 @@ const TRUST_PILLARS: readonly TrustPillar[] = [
       <div className="relative flex h-full w-full items-center justify-center">
         <div className="relative z-10 flex h-16 w-16 items-center justify-center rounded-2xl rounded-br-md border border-primary/30 bg-primary text-white shadow-md sm:h-[72px] sm:w-[72px] dark:bg-primary/75">
           <Icon icon="solar:menu-dots-bold" className="text-3xl opacity-90" />
-          <div className="absolute -right-2.5 -top-2.5 flex h-9 w-9 items-center justify-center rounded-xl rounded-bl-sm border border-primary/25 bg-card text-primary shadow-md dark:border-border dark:bg-surface-subtle dark:text-link">
+          <div className="absolute -right-2.5 -top-2.5 flex h-9 w-9 items-center justify-center rounded-xl rounded-bl-sm border border-primary/25 bg-card text-primary shadow-md dark:border-border dark:bg-surface-subtle dark:text-primary">
             <Icon icon="solar:chat-round-dots-bold" className="text-lg" />
           </div>
         </div>
@@ -435,12 +435,12 @@ const SUPPORTER_BADGES: readonly {
   {
     initials: "AH",
     tintClass: "bg-lightprimary dark:bg-primary/20",
-    textClass: "text-primary dark:text-link",
+    textClass: "text-primary dark:text-primary",
   },
   {
     initials: "MK",
     tintClass: "bg-primary/20 dark:bg-primary/30",
-    textClass: "text-primary dark:text-link",
+    textClass: "text-primary dark:text-primary",
   },
   {
     initials: "SF",
@@ -555,16 +555,16 @@ export default function AboutPage() {
             <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
               {/* Left Copy Column */}
               <div className="flex min-w-0 flex-col items-start lg:col-span-5">
-                <div className="mb-4 inline-flex items-center rounded-full border border-primary/30 bg-lightprimary px-4 py-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-primary shadow-xs sm:mb-5 sm:text-xs dark:border-primary/35 dark:bg-primary/15 dark:text-link">
+                <div className="mb-4 inline-flex items-center rounded-full border border-primary/30 bg-lightprimary px-4 py-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-primary shadow-xs sm:mb-5 sm:text-xs dark:border-primary/35 dark:bg-primary/15 dark:text-primary">
                   <span>Crowdfunding Platform</span>
                 </div>
 
                 <h1
                   id="about-hero-heading"
-                  className="text-[32px] font-black leading-[1.08] tracking-tight text-heading sm:text-[42px] md:text-[48px] lg:text-[44px] xl:text-[50px]"
+                  className="text-[40px] font-black leading-[1.08] tracking-tight text-heading sm:text-[40px] md:text-[40px] lg:text-[30px] xl:text-[30px]"
                 >
                   Making Fundraising{" "}
-                  <span className="text-primary dark:text-link">
+                  <span className="text-primary dark:text-primary">
                     Accessible
                   </span>
                   , Trusted, and Global
@@ -590,7 +590,7 @@ export default function AboutPage() {
 
                   <Link
                     href="/campaigns"
-                    className="group inline-flex min-h-[50px] items-center justify-center gap-2 rounded-full border-2 border-primary bg-card px-7 py-3.5 text-[15.5px] font-bold text-primary transition hover:bg-lightprimary sm:text-base dark:bg-transparent dark:text-link dark:hover:bg-primary/15"
+                    className="group inline-flex  items-center justify-center gap-2 rounded-full border-2 border-primary bg-card px-7 py-3.5 text-base font-bold text-primary transition hover:bg-lightprimary sm:text-sm dark:bg-transparent dark:text-primary dark:hover:bg-primary/15"
                   >
                     <span>Explore Campaigns</span>
                     <Icon
@@ -638,7 +638,7 @@ export default function AboutPage() {
           <div className="relative z-10 mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8">
             {/* Centered Header */}
             <div className="mx-auto mb-10 flex max-w-3xl flex-col items-center text-center sm:mb-14">
-              <div className="mb-4 inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-primary sm:px-5 sm:text-xs dark:border-primary/35 dark:bg-primary/20 dark:text-link">
+              <div className="mb-4 inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-primary sm:px-5 sm:text-xs dark:border-primary/35 dark:bg-primary/20 dark:text-primary">
                 Why people choose HiilBox
               </div>
 
@@ -647,7 +647,7 @@ export default function AboutPage() {
                 className="text-[26px] font-black leading-[1.13] tracking-tight text-heading sm:text-[34px] md:text-[40px] lg:text-[44px]"
               >
                 Built on trust, transparency, and{" "}
-                <span className="text-primary dark:text-link">
+                <span className="text-primary dark:text-primary">
                   accountability
                 </span>
               </h2>
@@ -671,7 +671,7 @@ export default function AboutPage() {
                   {/* Left Text Column */}
                   <div className="relative z-10 min-w-0 flex-1">
                     <div className="mb-2.5 flex items-center gap-2.5 sm:gap-3">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-lightprimary text-primary sm:h-10 sm:w-10 dark:border-primary/35 dark:bg-primary/20 dark:text-link">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-lightprimary text-primary sm:h-10 sm:w-10 dark:border-primary/35 dark:bg-primary/20 dark:text-primary">
                         <Icon
                           icon={pillar.icon}
                           className="text-lg sm:text-xl"
@@ -702,14 +702,14 @@ export default function AboutPage() {
                 Want to see how campaign verification and withdrawals work?{" "}
                 <Link
                   href="/how-it-works"
-                  className="font-semibold text-primary underline-offset-4 hover:underline dark:text-link"
+                  className="font-semibold text-primary underline-offset-4 hover:underline dark:text-primary"
                 >
                   Read how Hiilbox works
                 </Link>{" "}
                 or{" "}
                 <Link
                   href="/contact"
-                  className="font-semibold text-primary underline-offset-4 hover:underline dark:text-link"
+                  className="font-semibold text-primary underline-offset-4 hover:underline dark:text-primary"
                 >
                   contact our support team
                 </Link>
@@ -735,7 +735,7 @@ export default function AboutPage() {
             <div className="mb-12 grid grid-cols-1 items-center gap-10 sm:mb-16 lg:mb-20 lg:grid-cols-12 lg:gap-14">
               {/* Left Narrative */}
               <div className="flex min-w-0 flex-col items-start lg:col-span-5">
-                <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-primary/25 bg-lightprimary px-4 py-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-primary sm:mb-5 sm:px-5 sm:text-xs dark:border-primary/35 dark:bg-primary/15 dark:text-link">
+                <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-primary/25 bg-lightprimary px-4 py-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-primary sm:mb-5 sm:px-5 sm:text-xs dark:border-primary/35 dark:bg-primary/15 dark:text-primary">
                   <Icon icon="solar:wallet-bold" className="h-4 w-4" />
                   <span>Payment &amp; Payouts</span>
                 </div>
@@ -745,7 +745,7 @@ export default function AboutPage() {
                   className="text-[26px] font-black leading-[1.12] tracking-tight text-heading sm:text-[34px] md:text-[40px] lg:text-[38px] xl:text-[42px]"
                 >
                   Multiple Payment Options,{" "}
-                  <span className="text-primary dark:text-link">
+                  <span className="text-primary dark:text-primary">
                     Directly to You
                   </span>
                 </h2>
@@ -785,7 +785,7 @@ export default function AboutPage() {
                   </div>
                   <p className="text-xs font-bold text-heading sm:text-sm">
                     Trusted by{" "}
-                    <span className="text-primary dark:text-link">
+                    <span className="text-primary dark:text-primary">
                       organizers &amp; donors
                     </span>{" "}
                     worldwide
@@ -817,7 +817,7 @@ export default function AboutPage() {
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-border bg-card shadow-xs sm:h-12 sm:w-12 dark:border-primary/25 dark:bg-primary/15">
                     <Icon
                       icon={item.icon}
-                      className="text-xl text-primary sm:text-2xl dark:text-link"
+                      className="text-xl text-primary sm:text-2xl dark:text-primary"
                     />
                   </div>
                   <div className="min-w-0">
@@ -850,7 +850,7 @@ export default function AboutPage() {
           <div className="relative z-10 mx-auto w-full max-w-[1218px] px-4 sm:px-6 lg:px-8">
             {/* Centered Header */}
             <div className="mx-auto mb-10 flex max-w-2xl flex-col items-center text-center sm:mb-14">
-              <div className="mb-4 inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-primary sm:px-5 sm:text-xs dark:border-primary/35 dark:bg-primary/20 dark:text-link">
+              <div className="mb-4 inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-primary sm:px-5 sm:text-xs dark:border-primary/35 dark:bg-primary/20 dark:text-primary">
                 OUR CATEGORIES
               </div>
 
@@ -858,7 +858,7 @@ export default function AboutPage() {
                 id="who-we-serve-heading"
                 className="text-[28px] font-black leading-[1.12] tracking-tight text-heading sm:text-[36px] md:text-[42px] lg:text-[44px]"
               >
-                Who <span className="text-primary dark:text-link">We Serve</span>
+                Who <span className="text-primary dark:text-primary">We Serve</span>
               </h2>
 
               <p className="mt-3.5 text-[15px] leading-[1.68] text-muted-foreground sm:text-[17px]">
@@ -881,13 +881,13 @@ export default function AboutPage() {
                   <div className="relative z-10 flex min-w-0 flex-1 flex-col justify-between self-stretch pr-1">
                     <div>
                       <div className="mb-2.5 flex items-center gap-2.5 sm:gap-3">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-lightprimary text-primary sm:h-10 sm:w-10 dark:border-primary/35 dark:bg-primary/20 dark:text-link">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-lightprimary text-primary sm:h-10 sm:w-10 dark:border-primary/35 dark:bg-primary/20 dark:text-primary">
                           <Icon
                             icon={cat.icon}
                             className="text-lg sm:text-xl"
                           />
                         </span>
-                        <h3 className="whitespace-pre-line text-[16.5px] font-bold leading-[1.22] text-heading transition-colors group-hover:text-primary sm:text-[18px] dark:group-hover:text-link">
+                        <h3 className="whitespace-pre-line text-[16.5px] font-bold leading-[1.22] text-heading transition-colors group-hover:text-primary sm:text-[18px] dark:group-hover:text-primary">
                           {cat.title}
                         </h3>
                       </div>
@@ -897,7 +897,7 @@ export default function AboutPage() {
                       </p>
                     </div>
 
-                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-lightprimary text-primary transition-all duration-200 group-hover:translate-x-0.5 group-hover:bg-primary group-hover:text-white sm:h-9 sm:w-9 dark:bg-primary/15 dark:text-link dark:group-hover:bg-primary dark:group-hover:text-white">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-lightprimary text-primary transition-all duration-200 group-hover:translate-x-0.5 group-hover:bg-primary group-hover:text-white sm:h-9 sm:w-9 dark:bg-primary/15 dark:text-primary dark:group-hover:bg-primary dark:group-hover:text-white">
                       <Icon
                         icon="solar:arrow-right-bold"
                         className="text-sm sm:text-base"

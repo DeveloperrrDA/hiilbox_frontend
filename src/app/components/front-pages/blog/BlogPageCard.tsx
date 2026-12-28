@@ -128,7 +128,7 @@ export function HighlightBlogMatch({
         part.toLowerCase() === trimmed.toLowerCase() ? (
           <mark
             key={idx}
-            className="rounded-xs bg-lightprimary px-0.5 text-primary dark:bg-primary/30 dark:text-link"
+            className="rounded-xs bg-lightprimary px-0.5 text-primary dark:bg-primary/30 dark:text-primary"
           >
             {part}
           </mark>
@@ -185,7 +185,7 @@ const BlogPageCard = ({ post, searchQuery = "" }: BlogPageCardProps) => {
               className="object-cover transition-transform duration-500 motion-safe:group-hover:scale-[1.03]"
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center bg-lightprimary text-primary dark:bg-primary/15 dark:text-link">
+            <div className="flex h-full w-full items-center justify-center bg-lightprimary text-primary dark:bg-primary/15 dark:text-primary">
               <Icon
                 icon="solar:document-text-line-duotone"
                 className="h-10 w-10 opacity-75"
@@ -201,7 +201,7 @@ const BlogPageCard = ({ post, searchQuery = "" }: BlogPageCardProps) => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
                 itemProp="articleSection"
-                className="inline-flex items-center rounded-full border border-primary/20 bg-lightprimary px-3 py-0.5 text-xs font-semibold text-primary dark:border-primary/30 dark:bg-primary/15 dark:text-link"
+                className="inline-flex items-center rounded-full border border-primary/20 bg-lightprimary px-3 py-0.5 text-xs font-semibold text-primary dark:border-primary/30 dark:bg-primary/15 dark:text-primary"
               >
                 {categoryLabel}
               </span>
@@ -213,7 +213,7 @@ const BlogPageCard = ({ post, searchQuery = "" }: BlogPageCardProps) => {
             {/* Article H3 Headline */}
             <h3
               itemProp="headline"
-              className="mt-3.5 text-lg font-bold leading-snug tracking-tight text-heading transition-colors group-hover:text-primary sm:text-[19px] dark:group-hover:text-link"
+              className="mt-3.5 text-lg font-bold leading-snug tracking-tight text-heading transition-colors group-hover:text-primary sm:text-[19px] dark:group-hover:text-primary"
             >
               <Link
                 href={href}
@@ -246,7 +246,7 @@ const BlogPageCard = ({ post, searchQuery = "" }: BlogPageCardProps) => {
                 {author?.avatar ? (
                   <AvatarImage src={author.avatar} alt={authorName} />
                 ) : null}
-                <AvatarFallback className="bg-lightprimary text-xs font-bold text-primary dark:bg-primary/20 dark:text-link">
+                <AvatarFallback className="bg-lightprimary text-xs font-bold text-primary dark:bg-primary/20 dark:text-primary">
                   {authorInitial}
                 </AvatarFallback>
               </Avatar>

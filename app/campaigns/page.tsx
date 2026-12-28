@@ -1,15 +1,12 @@
 import Link from "next/link";
+import type { Metadata } from "next";
 
 import CampaignCategorySlider from "./CampaignCategorySlider";
-
 import CampaignCards from "./CampaignCards";
-
+import CampaignSortSelect from "./CampaignSortSelect";
 import ThemeShell from "@/components/theme/ThemeShell";
-
 import type { CampaignsResponse } from "@/lib/campaigns";
 import { getPublicCampaigns as getCampaigns } from "@/lib/server/public-campaigns";
-import CampaignSortSelect from "./CampaignSortSelect";
-import type { Metadata } from "next";
 import { getCampaignUrl } from "@/lib/campaignUrl";
 
 const SITE_URL = "https://hiilbox.com";
@@ -127,40 +124,28 @@ export const dynamic = "force-dynamic";
 interface CampaignsPageProps {
   searchParams: Promise<{
     page?: string;
-
     search?: string;
-
     category?: string;
-
     sort?: string;
   }>;
 }
 
 function campaignHref({
   page = 1,
-
   search = "",
-
   category = "",
-
   sort = "created_desc",
 }: {
   page?: number;
-
   search?: string;
-
   category?: string;
-
   sort?: string;
 }) {
   const params = new URLSearchParams();
 
   if (page > 1) params.set("page", String(page));
-
   if (search) params.set("search", search);
-
   if (category) params.set("category", category);
-
   if (sort && sort !== "created_desc") params.set("sort", sort);
 
   const query = params.toString();
@@ -174,9 +159,7 @@ export default async function CampaignsPage({
   const params = await searchParams;
 
   const search = (params.search || "").trim();
-
-  const category = (params.category || "").trim();
-
+  const category = (params.category || "").trim().toLowerCase();
   const sort = (params.sort || "created_desc").trim();
 
   const perPage = 100;
@@ -187,37 +170,26 @@ export default async function CampaignsPage({
   > = {
     created_asc: {
       orderby: "created_at",
-
       order: "asc",
     },
-
     created_desc: {
       orderby: "created_at",
-
       order: "desc",
     },
-
     start_asc: {
       orderby: "start_date",
-
       order: "asc",
     },
-
     start_desc: {
       orderby: "start_date",
-
       order: "desc",
     },
-
     end_asc: {
       orderby: "end_date",
-
       order: "asc",
     },
-
     end_desc: {
       orderby: "end_date",
-
       order: "desc",
     },
   };
@@ -273,7 +245,7 @@ export default async function CampaignsPage({
       const totalRecords = Number(response?.pagination?.total ?? rows.length);
       totalPagesToFetch = Math.min(
         MAX_FETCH_PAGES,
-        Math.max(1, Math.ceil(totalRecords / perPage)),
+        Math.max(1, Math.ceil(totalRecords / perPage))
       );
 
       if (rows.length === 0) break;
@@ -379,7 +351,7 @@ export default async function CampaignsPage({
 
   return (
     <ThemeShell>
-      <main className="min-h-[70vh] bg-white">
+      <main className="min-h-[70vh] bg-background text-foreground transition-colors duration-200 dark:bg-dark">
         {campaignsJsonLd && (
           <script
             type="application/ld+json"
@@ -388,22 +360,20 @@ export default async function CampaignsPage({
             }}
           />
         )}
-        <section className="bg-white">
-          <div
-            className="container-1218 text-center"
-            style={{ paddingTop: "70px", paddingBottom: "48px" }}
-          >
-            <p className="text-sm font-bold uppercase tracking-[0.18em] text-[#01A14B]">
+
+        <section className="pt-[70px] pb-12 border-b border-border bg-background dark:bg-dark">
+          <div className="container-1218 pt-[70px] pb-12 text-center">
+            <p className="text-sm font-bold uppercase tracking-[0.18em] text-primary dark:text-primary">
               Make an impact
             </p>
 
-            <h1 className="mt-3 text-4xl font-bold tracking-tight text-[#111c2d] sm:text-5xl">
+            <h1 className="mt-3 text-4xl font-bold tracking-tight text-heading sm:text-5xl">
               {activeCategory
                 ? `${activeCategory.label} Crowdfunding Campaigns`
                 : "Explore Verified Crowdfunding Campaigns"}
             </h1>
 
-            <p className="mx-auto mt-4 max-w-2xl text-base leading-8 text-[#5a6a85]">
+            <p className="mx-auto mt-4 max-w-2xl text-base leading-8 text-muted-foreground">
               {activeCategory
                 ? `Discover and support verified ${activeCategory.label.toLowerCase()} fundraisers across Somali communities, the Horn of Africa, and worldwide.`
                 : "Discover verified Somali, Horn of Africa, and global fundraisers—supporting medical care, education, clean water, emergency relief, and community causes."}
@@ -424,12 +394,12 @@ export default async function CampaignsPage({
                 type="search"
                 defaultValue={search}
                 placeholder="Search campaigns..."
-                className="min-h-12 flex-1 rounded-xl border border-[#dfe5eb] bg-white px-4 text-sm text-[#111c2d] outline-none transition placeholder:text-[#8c99aa] focus:border-[#01A14B] focus:ring-2 focus:ring-[#01A14B]/10"
+                className="min-h-12 flex-1 rounded-xl border border-border bg-card px-4 text-base text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20 sm:text-sm"
               />
 
               <button
                 type="submit"
-                className="min-h-12 rounded-xl bg-[#01A14B] px-7 text-sm font-bold text-white transition hover:bg-[#018d42]"
+                className="min-h-12 cursor-pointer rounded-xl bg-primary px-7 text-sm font-bold text-white transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 Search
               </button>
@@ -437,10 +407,7 @@ export default async function CampaignsPage({
           </div>
         </section>
 
-        <section
-          className="container-1218"
-          style={{ paddingTop: "50px", paddingBottom: "56px" }}
-        >
+        <section className="container-1218 ">
           <CampaignCategorySlider
             items={campaignCategories.map((item) => ({
               label: item.label,
@@ -451,7 +418,7 @@ export default async function CampaignsPage({
 
           <div className="mb-8 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h2 className="text-2xl font-bold text-[#111c2d]">
+              <h2 className="text-2xl font-bold text-heading">
                 {search
                   ? `Results for “${search}”`
                   : activeCategory
@@ -460,7 +427,7 @@ export default async function CampaignsPage({
               </h2>
 
               {!errorMessage && (
-                <p className="mt-1 text-sm text-[#6c7a90]">
+                <p className="mt-1 text-sm text-muted-foreground">
                   {total === 1
                     ? "1 campaign"
                     : `${total.toLocaleString()} campaigns`}
@@ -478,27 +445,29 @@ export default async function CampaignsPage({
           </div>
 
           {errorMessage ? (
-            <div className="rounded-2xl border border-red-100 bg-white p-8 text-center shadow-sm">
-              <h3 className="text-lg font-bold text-[#111c2d]">
+            <div className="rounded-2xl border border-error/35 bg-card p-8 text-center shadow-[0_2px_10px_var(--color-shadow-light)]">
+              <h3 className="text-lg font-bold text-heading">
                 Campaigns could not be loaded
               </h3>
 
-              <p className="mt-2 text-sm text-[#6c7a90]">{errorMessage}</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {errorMessage}
+              </p>
 
               <Link
                 href="/campaigns"
-                className="mt-5 inline-block text-sm font-bold text-[#01A14B]"
+                className="mt-5 inline-block text-sm font-bold text-link hover:underline"
               >
                 Try again
               </Link>
             </div>
           ) : campaigns.length === 0 ? (
-            <div className="rounded-2xl border border-[#e6ebf0] bg-white p-10 text-center">
-              <h3 className="text-xl font-bold text-[#111c2d]">
+            <div className="rounded-2xl border border-border bg-card p-10 text-center shadow-[0_2px_10px_var(--color-shadow-light)]">
+              <h3 className="text-xl font-bold text-heading">
                 No campaigns found
               </h3>
 
-              <p className="mt-2 text-sm text-[#6c7a90]">
+              <p className="mt-2 text-sm text-muted-foreground">
                 {search
                   ? "Try a different search term or browse all active fundraisers."
                   : category
@@ -509,16 +478,14 @@ export default async function CampaignsPage({
               {(search || category) && (
                 <Link
                   href="/campaigns"
-                  className="mt-5 inline-block text-sm font-bold text-[#01A14B]"
+                  className="mt-5 inline-block text-sm font-bold text-link hover:underline"
                 >
                   View all campaigns
                 </Link>
               )}
             </div>
           ) : (
-            <>
-              <CampaignCards campaigns={campaigns} />
-            </>
+            <CampaignCards campaigns={campaigns} />
           )}
         </section>
       </main>

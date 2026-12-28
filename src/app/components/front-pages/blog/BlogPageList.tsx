@@ -163,7 +163,7 @@ function FeaturedLeadArticle({ post }: { post: BlogPostType }) {
               className="object-cover transition-transform duration-500 motion-safe:group-hover:scale-[1.02]"
             />
           ) : (
-            <div className="flex h-full min-h-[260px] w-full items-center justify-center bg-lightprimary text-primary dark:bg-primary/15 dark:text-link">
+            <div className="flex h-full min-h-[260px] w-full items-center justify-center bg-lightprimary text-primary dark:bg-primary/15 dark:text-primary">
               <Icon
                 icon="solar:document-text-line-duotone"
                 className="h-14 w-14 opacity-75"
@@ -182,7 +182,7 @@ function FeaturedLeadArticle({ post }: { post: BlogPostType }) {
               </span>
               <span
                 itemProp="articleSection"
-                className="inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-3 py-1 text-xs font-semibold text-primary dark:border-primary/35 dark:bg-primary/15 dark:text-link"
+                className="inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-3 py-1 text-xs font-semibold text-primary dark:border-primary/35 dark:bg-primary/15 dark:text-primary"
               >
                 {categoryLabel}
               </span>
@@ -193,7 +193,7 @@ function FeaturedLeadArticle({ post }: { post: BlogPostType }) {
 
             <h3
               itemProp="headline"
-              className="mt-4 text-2xl font-extrabold leading-[1.2] tracking-tight text-heading transition-colors group-hover:text-primary sm:text-[28px] dark:group-hover:text-link"
+              className="mt-4 text-2xl font-extrabold leading-[1.2] tracking-tight text-heading transition-colors group-hover:text-primary sm:text-[28px] dark:group-hover:text-primary"
             >
               <Link
                 href={href}
@@ -223,7 +223,7 @@ function FeaturedLeadArticle({ post }: { post: BlogPostType }) {
                   {author?.avatar ? (
                     <AvatarImage src={author.avatar} alt={authorName} />
                   ) : null}
-                  <AvatarFallback className="bg-lightprimary text-sm font-bold text-primary dark:bg-primary/20 dark:text-link">
+                  <AvatarFallback className="bg-lightprimary text-sm font-bold text-primary dark:bg-primary/20 dark:text-primary">
                     {authorInitial}
                   </AvatarFallback>
                 </Avatar>
@@ -260,7 +260,7 @@ function FeaturedLeadArticle({ post }: { post: BlogPostType }) {
 
               <Link
                 href={href}
-                className="inline-flex items-center gap-1.5 rounded-full bg-lightprimary px-4 py-2 text-xs font-bold text-primary transition-colors hover:bg-primary hover:text-white dark:bg-primary/20 dark:text-link dark:hover:bg-primary dark:hover:text-white"
+                className="inline-flex items-center gap-1.5 rounded-full bg-lightprimary px-4 py-2 text-xs font-bold text-primary transition-colors hover:bg-primary hover:text-white dark:bg-primary/20 dark:text-primary dark:hover:bg-primary dark:hover:text-white"
               >
                 <span>Read article</span>
                 <Icon
@@ -518,7 +518,7 @@ const BlogPageList = () => {
                 className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
                   selectedCategory === "all"
                     ? "bg-primary text-white"
-                    : "border border-border bg-surface-subtle text-foreground hover:border-primary/50 hover:text-primary dark:bg-dark/50 dark:hover:text-link"
+                    : "border border-border bg-surface-subtle text-foreground hover:border-primary/50 hover:text-primary dark:bg-dark/50 dark:hover:text-primary"
                 }`}
               >
                 <span>All stories</span>
@@ -548,7 +548,7 @@ const BlogPageList = () => {
                     className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
                       isSelected
                         ? "bg-primary text-white"
-                        : "border border-border bg-surface-subtle text-foreground hover:border-primary/50 hover:text-primary dark:bg-dark/50 dark:hover:text-link"
+                        : "border border-border bg-surface-subtle text-foreground hover:border-primary/50 hover:text-primary dark:bg-dark/50 dark:hover:text-primary"
                     }`}
                   >
                     <span>{cat.name}</span>
@@ -574,7 +574,7 @@ const BlogPageList = () => {
         BLOG_LOADING_SKELETON
       ) : indexedPosts.length === 0 ? (
         <div className="rounded-3xl border border-border bg-card px-6 py-16 text-center shadow-[0_2px_10px_var(--color-shadow-light)]">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-link">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-primary">
             <Icon icon="solar:document-text-linear" className="h-6 w-6" />
           </div>
           <h2 className="mt-4 text-xl font-bold text-heading">
@@ -601,7 +601,7 @@ const BlogPageList = () => {
         </div>
       ) : filteredSortedPosts.length === 0 ? (
         <div className="rounded-3xl border border-border bg-card px-6 py-14 text-center shadow-[0_2px_10px_var(--color-shadow-light)]">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-link">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-primary">
             <Icon icon="solar:magnifer-linear" className="h-6 w-6" />
           </div>
           <h2 className="mt-4 text-lg font-bold text-heading">
@@ -666,7 +666,7 @@ const BlogPageList = () => {
                   <button
                     type="button"
                     onClick={handleResetAllFilters}
-                    className="cursor-pointer text-xs font-bold text-primary underline-offset-4 hover:underline dark:text-link"
+                    className="cursor-pointer text-xs font-bold text-primary underline-offset-4 hover:underline dark:text-primary"
                   >
                     Reset filters
                   </button>
@@ -691,7 +691,7 @@ const BlogPageList = () => {
                     onClick={() =>
                       setVisibleGridCount((prev) => prev + LOAD_MORE_STEP)
                     }
-                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-7 py-2.5 text-sm font-bold text-heading shadow-[0_2px_8px_var(--color-shadow-light)] transition-colors hover:border-primary hover:text-primary dark:hover:text-link"
+                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-7 py-2.5 text-sm font-bold text-heading shadow-[0_2px_8px_var(--color-shadow-light)] transition-colors hover:border-primary hover:text-primary dark:hover:text-primary"
                   >
                     <span>Show more articles</span>
                     <Icon

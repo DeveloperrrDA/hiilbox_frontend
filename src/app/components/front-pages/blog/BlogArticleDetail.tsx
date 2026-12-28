@@ -275,7 +275,7 @@ function ArticleCommentCard({
             {commenterAvatar ? (
               <AvatarImage src={commenterAvatar} alt={commenterName} />
             ) : null}
-            <AvatarFallback className="bg-lightprimary text-xs font-bold text-primary dark:bg-primary/20 dark:text-link">
+            <AvatarFallback className="bg-lightprimary text-xs font-bold text-primary dark:bg-primary/20 dark:text-primary">
               {commenterName.charAt(0).toUpperCase()}
             </AvatarFallback>
           </Avatar>
@@ -655,7 +655,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
     return (
       <div className="container-1218 mx-auto px-4 py-14 sm:px-6 sm:py-20">
         <div className="mx-auto max-w-xl rounded-3xl border border-border bg-card px-6 py-12 text-center shadow-[0_2px_10px_var(--color-shadow-light)] sm:px-10">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-link">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-primary">
             <Icon
               icon="solar:document-text-line-duotone"
               className="h-6 w-6"
@@ -762,7 +762,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                 <li>
                   <Link
                     href="/"
-                    className="transition-colors hover:text-primary dark:hover:text-link"
+                    className="transition-colors hover:text-primary dark:hover:text-primary"
                   >
                     Home
                   </Link>
@@ -773,7 +773,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                 <li>
                   <Link
                     href="/blog"
-                    className="transition-colors hover:text-primary dark:hover:text-link"
+                    className="transition-colors hover:text-primary dark:hover:text-primary"
                   >
                     Blog
                   </Link>
@@ -781,7 +781,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                 <li aria-hidden="true" className="text-border">
                   /
                 </li>
-                <li className="font-semibold text-primary dark:text-link">
+                <li className="font-semibold text-primary dark:text-primary">
                   {categoryLabel}
                 </li>
               </ol>
@@ -791,7 +791,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
             <div className="flex flex-wrap items-center gap-3">
               <span
                 itemProp="articleSection"
-                className="inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-3.5 py-1 text-xs font-bold text-primary dark:border-primary/35 dark:bg-primary/15 dark:text-link"
+                className="inline-flex items-center rounded-full border border-primary/25 bg-lightprimary px-3.5 py-1 text-xs font-bold text-primary dark:border-primary/35 dark:bg-primary/15 dark:text-primary"
               >
                 {categoryLabel}
               </span>
@@ -824,7 +824,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                         alt={authorName}
                       />
                     ) : null}
-                    <AvatarFallback className="bg-lightprimary text-sm font-bold text-primary dark:bg-primary/20 dark:text-link">
+                    <AvatarFallback className="bg-lightprimary text-sm font-bold text-primary dark:bg-primary/20 dark:text-primary">
                       {authorInitial}
                     </AvatarFallback>
                   </Avatar>
@@ -851,7 +851,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       ) : null}
                       <a
                         href="#article-discussion"
-                        className="border-l border-border pl-2.5 font-medium transition-colors hover:text-primary dark:hover:text-link tabular-nums"
+                        className="border-l border-border pl-2.5 font-medium transition-colors hover:text-primary dark:hover:text-primary tabular-nums"
                       >
                         {commentCount}{" "}
                         {commentCount === 1 ? "comment" : "comments"}
@@ -868,11 +868,11 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Share article on WhatsApp"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3.5 text-xs font-semibold text-heading transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:bg-dark dark:hover:bg-primary/15 dark:hover:text-link"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3.5 text-xs font-semibold text-heading transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:bg-dark dark:hover:bg-primary/15 dark:hover:text-primary"
                 >
                   <Icon
                     icon="fa-brands:whatsapp"
-                    className="h-3.5 w-3.5 text-primary dark:text-link"
+                    className="h-3.5 w-3.5 text-primary dark:text-primary"
                   />
                   <span>WhatsApp</span>
                 </a>
@@ -880,7 +880,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                 <button
                   type="button"
                   onClick={() => void handleCopyLink()}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-primary hover:text-primary dark:hover:text-link"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-primary hover:text-primary dark:hover:text-primary"
                 >
                   <Icon
                     icon={
@@ -888,7 +888,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                         ? "solar:check-circle-bold"
                         : "solar:link-minimalistic-2-linear"
                     }
-                    className="h-4 w-4 text-primary dark:text-link"
+                    className="h-4 w-4 text-primary dark:text-primary"
                   />
                   <span>{copiedLink ? "Link copied" : "Copy link"}</span>
                 </button>
@@ -927,7 +927,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                     <span className="inline-flex items-center gap-2">
                       <Icon
                         icon="solar:list-check-minimalistic-linear"
-                        className="h-4 w-4 text-primary dark:text-link"
+                        className="h-4 w-4 text-primary dark:text-primary"
                       />
                       <span>In this article ({headings.length})</span>
                     </span>
@@ -948,7 +948,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                         >
                           <a
                             href={`#${h.id}`}
-                            className="block text-muted-foreground transition-colors hover:text-primary dark:hover:text-link"
+                            className="block text-muted-foreground transition-colors hover:text-primary dark:hover:text-primary"
                           >
                             {h.text}
                           </a>
@@ -973,7 +973,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       [&_ul]:my-5 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-6
                       [&_ol]:my-5 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-6
                       [&_li]:leading-relaxed [&_li]:text-foreground
-                      [&_a]:font-semibold [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 hover:[&_a]:opacity-85 dark:[&_a]:text-link
+                      [&_a]:font-semibold [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 hover:[&_a]:opacity-85 dark:[&_a]:text-primary
                       [&_blockquote]:my-7 [&_blockquote]:rounded-r-2xl [&_blockquote]:border-l-4 [&_blockquote]:border-primary [&_blockquote]:bg-surface-subtle [&_blockquote]:px-5 [&_blockquote]:py-4 [&_blockquote]:italic [&_blockquote]:text-heading dark:[&_blockquote]:bg-dark
                       [&_img]:my-7 [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-2xl [&_img]:border [&_img]:border-border
                       [&_figure]:my-7
@@ -996,7 +996,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                 <div className="mt-10 flex flex-wrap items-center justify-between gap-4 border-y border-border py-5">
                   <Link
                     href="/blog"
-                    className="inline-flex items-center gap-2 text-sm font-bold text-heading transition-colors hover:text-primary dark:hover:text-link"
+                    className="inline-flex items-center gap-2 text-sm font-bold text-heading transition-colors hover:text-primary dark:hover:text-primary"
                   >
                     <Icon icon="solar:arrow-left-linear" className="h-4 w-4" />
                     <span>All blog articles</span>
@@ -1011,7 +1011,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label="Share on WhatsApp"
-                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-link"
+                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-primary"
                     >
                       <Icon icon="tabler:brand-whatsapp-filled" className="h-4 w-4" />
                     </a>
@@ -1020,7 +1020,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label="Share on Facebook"
-                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-link"
+                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-primary"
                     >
                       <Icon
                         icon="tabler:brand-facebook-filled"
@@ -1032,7 +1032,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label="Share on X"
-                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-link"
+                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-primary"
                     >
                       <Icon
                         icon="tabler:brand-x-filled"
@@ -1044,7 +1044,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label="Share on LinkedIn"
-                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-link"
+                      className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-primary"
                     >
                       <Icon
                         icon="tabler:brand-linkedin-filled"
@@ -1055,7 +1055,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       type="button"
                       onClick={() => void handleCopyLink()}
                       aria-label="Copy article link"
-                      className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-link"
+                      className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:hover:bg-primary/20 dark:hover:text-primary"
                     >
                       <Icon
                         icon={
@@ -1085,7 +1085,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                       >
                         Community discussion
                       </h2>
-                      <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-full bg-lightprimary px-2 text-xs font-bold text-primary tabular-nums dark:bg-primary/20 dark:text-link">
+                      <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-full bg-lightprimary px-2 text-xs font-bold text-primary tabular-nums dark:bg-primary/20 dark:text-primary">
                         {commentCount}
                       </span>
                     </div>
@@ -1156,7 +1156,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                     {commentSuccess ? (
                       <p
                         role="status"
-                        className="mt-2.5 text-xs font-semibold text-primary dark:text-link"
+                        className="mt-2.5 text-xs font-semibold text-primary dark:text-primary"
                       >
                         Your comment has been added to the discussion.
                       </p>
@@ -1214,7 +1214,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                           >
                             <a
                               href={`#${h.id}`}
-                              className="block leading-snug text-muted-foreground transition-colors hover:text-primary dark:hover:text-link"
+                              className="block leading-snug text-muted-foreground transition-colors hover:text-primary dark:hover:text-primary"
                             >
                               {h.text}
                             </a>
@@ -1227,7 +1227,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
 
                 {/* Verified Causes Action Box */}
                 <div className="rounded-2xl border border-border bg-surface-subtle p-6 dark:bg-dark">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-link">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-lightprimary text-primary dark:bg-primary/20 dark:text-primary">
                     <Icon
                       icon="solar:shield-check-bold"
                       className="h-5 w-5"
@@ -1238,8 +1238,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                   </h2>
                   <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
                     Every Hiilbox organizer completes identity verification
-                    before receiving donations via ZAAD, EVC Plus, Sahal,
-                    eDahab, or bank cards.
+                    before creating campaigns and receiving donations withdrawals.
                   </p>
 
                   <div className="mt-5 flex flex-col gap-2.5">
@@ -1251,7 +1250,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
                     />
                     <Link
                       href="/campaigns"
-                      className="inline-flex min-h-[42px] w-full items-center justify-center rounded-full border border-border bg-card px-5 py-2.5 text-sm font-semibold text-heading transition-colors hover:border-primary hover:text-primary dark:hover:text-link"
+                      className="inline-flex min-h-[42px] w-full items-center justify-center rounded-full border border-border bg-card px-5 py-2.5 text-sm font-semibold text-heading transition-colors hover:border-primary hover:text-primary dark:hover:text-primary"
                     >
                       Explore verified campaigns
                     </Link>
@@ -1288,7 +1287,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
 
               <Link
                 href="/blog"
-                className="inline-flex items-center gap-1.5 text-sm font-bold text-primary transition-colors hover:underline dark:text-link"
+                className="inline-flex items-center gap-1.5 text-sm font-bold text-primary transition-colors hover:underline dark:text-primary"
               >
                 <span>View all articles</span>
                 <Icon

@@ -19,7 +19,10 @@ export default function CampaignCarousel({ children }: Props) {
       {/* Mobile: compact vertical list, using the unchanged homepage CampaignCard. */}
       <div className="flex flex-col gap-5 sm:hidden">
         {cards.map((card, i) => (
-          <div key={i} className="min-w-0 border-b border-gray-100 pb-4 last:border-0">
+          <div
+            key={i}
+            className="min-w-0 border-b border-border pb-4 last:border-0"
+          >
             {card}
           </div>
         ))}
@@ -33,9 +36,12 @@ export default function CampaignCarousel({ children }: Props) {
             aria-label="Previous campaigns"
             onClick={() => setIndex(Math.max(0, active - 1))}
             disabled={active === 0}
-            className="absolute -left-4 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white text-2xl shadow-md disabled:cursor-not-allowed disabled:opacity-40 lg:-left-6"
-          >‹</button>
+            className="absolute -left-4 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-2xl text-heading shadow-[0_4px_14px_var(--color-shadow-md)] transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-40 lg:-left-6 dark:hover:bg-primary/20 dark:hover:text-primary"
+          >
+            ‹
+          </button>
         )}
+
         <div className="min-w-0 overflow-hidden">
           <div
             className="flex items-start transition-transform duration-500 ease-in-out"
@@ -55,14 +61,17 @@ export default function CampaignCarousel({ children }: Props) {
             ))}
           </div>
         </div>
+
         {groups.length > 1 && (
           <button
             type="button"
             aria-label="Next campaigns"
             onClick={() => setIndex(Math.min(groups.length - 1, active + 1))}
             disabled={active === groups.length - 1}
-            className="absolute -right-4 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white text-2xl shadow-md disabled:cursor-not-allowed disabled:opacity-40 lg:-right-6"
-          >›</button>
+            className="absolute -right-4 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-2xl text-heading shadow-[0_4px_14px_var(--color-shadow-md)] transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-40 lg:-right-6 dark:hover:bg-primary/20 dark:hover:text-primary"
+          >
+            ›
+          </button>
         )}
       </div>
     </section>

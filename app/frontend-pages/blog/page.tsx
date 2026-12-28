@@ -164,7 +164,7 @@ export default function BlogPage() {
               <li>
                 <Link
                   href="/"
-                  className="transition-colors hover:text-primary dark:hover:text-link"
+                  className="transition-colors hover:text-primary dark:hover:text-primary"
                 >
                   Home
                 </Link>
@@ -194,17 +194,17 @@ export default function BlogPage() {
             <div className="flex flex-wrap items-center gap-2.5 lg:col-span-5 lg:justify-end">
               <Link
                 href="/campaigns"
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-border bg-surface-subtle px-4 py-2 text-xs sm:text-sm font-semibold text-heading transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:bg-dark dark:hover:bg-primary/15 dark:hover:text-link"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-border bg-surface-subtle px-4 py-2 text-xs sm:text-sm font-semibold text-heading transition-colors hover:border-primary hover:bg-lightprimary hover:text-primary dark:bg-dark dark:hover:bg-primary/15 dark:hover:text-primary"
               >
                 <Icon
                   icon="solar:compass-big-linear"
-                  className="h-4 w-4 shrink-0 text-primary dark:text-link"
+                  className="h-4 w-4 shrink-0 text-primary dark:text-primary"
                 />
                 <span>Browse live campaigns</span>
               </Link>
               <Link
                 href="/how-it-works"
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-xs sm:text-sm font-semibold text-foreground transition-colors hover:border-primary hover:text-primary dark:hover:text-link"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-xs sm:text-sm font-semibold text-foreground transition-colors hover:border-primary hover:text-primary dark:hover:text-primary"
               >
                 <span>How verification works</span>
               </Link>

@@ -36,7 +36,7 @@ export default function CampaignSortSelect({
     <div className="flex flex-wrap items-center gap-3">
       <label
         htmlFor="campaign-sort"
-        className="text-sm font-semibold text-[#5a6a85]"
+        className="text-sm font-semibold text-muted-foreground"
       >
         Sort By
       </label>
@@ -47,14 +47,44 @@ export default function CampaignSortSelect({
         value={sort}
         disabled={isPending}
         onChange={(e) => handleChange(e.target.value)}
-        className="min-h-11 rounded-xl border border-[#dfe5eb] bg-white px-3 text-sm font-semibold text-[#111c2d] outline-none transition focus:border-[#01A14B] disabled:opacity-60"
+        className="min-h-11 cursor-pointer rounded-xl border border-border bg-card px-3 text-base font-semibold text-heading outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
       >
-        <option value="created_desc">Created At — Newest First</option>
-        <option value="created_asc">Created At — Oldest First</option>
-        <option value="start_desc">Start Date — DESC</option>
-        <option value="start_asc">Start Date — ASC</option>
-        <option value="end_desc">End Date — DESC</option>
-        <option value="end_asc">End Date — ASC</option>
+        <option
+          value="created_desc"
+          className="bg-popover text-popover-foreground"
+        >
+          Created At — Newest First
+        </option>
+        <option
+          value="created_asc"
+          className="bg-popover text-popover-foreground"
+        >
+          Created At — Oldest First
+        </option>
+        <option
+          value="start_desc"
+          className="bg-popover text-popover-foreground"
+        >
+          Start Date — DESC
+        </option>
+        <option
+          value="start_asc"
+          className="bg-popover text-popover-foreground"
+        >
+          Start Date — ASC
+        </option>
+        <option
+          value="end_desc"
+          className="bg-popover text-popover-foreground"
+        >
+          End Date — DESC
+        </option>
+        <option
+          value="end_asc"
+          className="bg-popover text-popover-foreground"
+        >
+          End Date — ASC
+        </option>
       </select>
     </div>
   );
