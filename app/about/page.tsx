@@ -6,10 +6,107 @@ import ThemeShell from "@/components/theme/ThemeShell";
 import MakeADifferenceCTA from "@/app/components/front-pages/MakeADifferenceCTA";
 import StartCampaignButton from "@/app/components/front-pages/StartCampaignButton";
 
+const SITE_URL = "https://hiilbox.com";
+const ABOUT_PATH = "/about"; // Change to "/about-us" if your route folder is app/about-us
+const ABOUT_URL = `${SITE_URL}${ABOUT_PATH}`;
+
+const SHARE_IMAGE =
+  "https://hiilbox.com/images/front-pages/Crowdfunding%203d%20box%20-%20Hiilbox.webp";
+const LOGO_URL = "https://cdn.hiilbox.com/2026/05/Hiilbox-logo-1.webp";
+const HERO_IMAGE_URL =
+  "https://cms.hiilbox.com/about/Fundraising_Campaigns_in_Action_Hiilbox.webp";
+const PAYMENT_FLOW_IMAGE_URL =
+  "https://cms.hiilbox.com/about/secure_donation_payment_flow.png";
+
+// 52 chars (target: <= 60 chars; absolute avoids double suffixing from layout templates)
+const ABOUT_TITLE = "About Hiilbox | Trusted Somali & Global Crowdfunding";
+
+// 152 chars (target: 140–160 chars)
+const ABOUT_DESCRIPTION =
+  "Learn how Hiilbox empowers Somali, Horn of Africa, and global communities to raise funds online with verified campaigns, mobile money, and card payouts.";
+
 export const metadata: Metadata = {
-  title: "About Us | HiilBox",
-  description:
-    "Learn about HiilBox's mission to make fundraising accessible, trusted, and global.",
+  metadataBase: new URL(SITE_URL),
+
+  title: {
+    absolute: ABOUT_TITLE,
+  },
+  description: ABOUT_DESCRIPTION,
+
+  keywords: [
+    "about Hiilbox",
+    "Hiilbox crowdfunding",
+    "Hiilbox mission",
+    "trusted Somali crowdfunding platform",
+    "Horn of Africa fundraising platform",
+    "East Africa community crowdfunding",
+    "Somalia mobile money fundraising",
+    "Somaliland crowdfunding",
+    "diaspora charity donations",
+    "transparent online fundraising",
+    "verified medical and education fundraisers",
+    "humanitarian crowdfunding Africa",
+  ],
+
+  applicationName: "Hiilbox",
+  authors: [{ name: "Hiilbox", url: SITE_URL }],
+  creator: "Hiilbox",
+  publisher: "Hiilbox",
+  category: "Crowdfunding & Fundraising",
+
+  alternates: {
+    canonical: ABOUT_URL,
+  },
+
+  icons: {
+    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
+    shortcut: ["/icon.svg"],
+    apple: [{ url: LOGO_URL }],
+  },
+
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-video-preview": -1,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+
+  openGraph: {
+    title: ABOUT_TITLE,
+    description: ABOUT_DESCRIPTION,
+    url: ABOUT_URL,
+    siteName: "Hiilbox",
+    images: [
+      {
+        url: SHARE_IMAGE,
+        width: 1200,
+        height: 630,
+        alt: "About Hiilbox — Trusted Somali & Global Crowdfunding Platform",
+        type: "image/webp",
+      },
+      {
+        url: HERO_IMAGE_URL,
+        width: 1200,
+        height: 900,
+        alt: "Fundraising campaigns in action on the Hiilbox platform",
+        type: "image/webp",
+      },
+    ],
+    locale: "en_US",
+    type: "website",
+  },
+
+  twitter: {
+    card: "summary_large_image",
+    title: ABOUT_TITLE,
+    description: ABOUT_DESCRIPTION,
+    images: [SHARE_IMAGE],
+  },
 };
 
 interface TrustPillar {
@@ -34,11 +131,6 @@ interface CauseCategory {
   description: string;
   image: string;
 }
-
-const HERO_IMAGE_URL =
-  "https://cms.hiilbox.com/about/Fundraising_Campaigns_in_Action_Hiilbox.webp";
-const PAYMENT_FLOW_IMAGE_URL =
-  "https://cms.hiilbox.com/about/secure_donation_payment_flow.png";
 
 // Hoisted decorative hero dot patterns (vercel-react-best-practices: rendering-hoist-jsx)
 const HERO_DOTS_TOP = (
@@ -357,10 +449,93 @@ const SUPPORTER_BADGES: readonly {
   },
 ];
 
+const ABOUT_JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: "Hiilbox",
+      alternateName: "HiilBox",
+      url: SITE_URL,
+      logo: {
+        "@type": "ImageObject",
+        url: LOGO_URL,
+      },
+      image: SHARE_IMAGE,
+      description: ABOUT_DESCRIPTION,
+      areaServed: [
+        { "@type": "Country", name: "Somalia" },
+        { "@type": "Place", name: "Horn of Africa" },
+        { "@type": "Place", name: "East Africa" },
+        { "@type": "Place", name: "Worldwide" },
+      ],
+      knowsAbout: [
+        "Crowdfunding",
+        "Online Fundraising",
+        "Mobile Money Donations",
+        "Medical and Healthcare Fundraising",
+        "Education and Scholarship Crowdfunding",
+        "Emergency Relief and Humanitarian Aid",
+        "Community Development Projects",
+      ],
+      // sameAs: ["https://x.com/hiilbox", "https://www.facebook.com/hiilbox"], // Uncomment with official URLs
+    },
+    {
+      "@type": "AboutPage",
+      "@id": `${ABOUT_URL}#webpage`,
+      url: ABOUT_URL,
+      name: ABOUT_TITLE,
+      description: ABOUT_DESCRIPTION,
+      inLanguage: "en-US",
+      isPartOf: {
+        "@type": "WebSite",
+        "@id": `${SITE_URL}/#website`,
+        name: "Hiilbox",
+        url: SITE_URL,
+      },
+      about: {
+        "@id": `${SITE_URL}/#organization`,
+      },
+      primaryImageOfPage: {
+        "@type": "ImageObject",
+        url: HERO_IMAGE_URL,
+      },
+      breadcrumb: {
+        "@id": `${ABOUT_URL}#breadcrumb`,
+      },
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": `${ABOUT_URL}#breadcrumb`,
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          name: "Home",
+          item: SITE_URL,
+        },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "About Us",
+          item: ABOUT_URL,
+        },
+      ],
+    },
+  ],
+};
+
 export default function AboutPage() {
   return (
     <ThemeShell>
       <main className="min-h-screen w-full max-w-full overflow-x-clip bg-background text-foreground transition-colors duration-200">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(ABOUT_JSON_LD).replace(/</g, "\\u003c"),
+          }}
+        />
         {/* =====================================================
             1. HERO SECTION — MAIN SURFACE + RIGHT LIGHT-GREEN SHAPE
         ===================================================== */}
@@ -396,10 +571,11 @@ export default function AboutPage() {
                 </h1>
 
                 <p className="mt-4 max-w-[58ch] text-[15.5px] leading-[1.68] text-muted-foreground sm:mt-5 sm:text-[17px]">
-                  Our mission is to help people turn challenges into
-                  opportunities by providing a trusted crowdfunding platform
-                  where anyone can raise funds, receive donations securely, and
-                  inspire support from around the world.
+                  Hiilbox helps individuals, families, and organizations across
+                  Somali communities, the Horn of Africa, and the global
+                  diaspora turn challenges into opportunities—combining verified
+                  campaigns, local mobile money, and international card
+                  donations on one transparent platform.
                 </p>
 
                 {/* Responsive Action Buttons */}
@@ -429,7 +605,9 @@ export default function AboutPage() {
               <div className="relative z-10 flex w-full min-w-0 justify-center lg:col-span-7 lg:justify-end">
                 <img
                   src={HERO_IMAGE_URL}
-                  alt="Fundraising Campaigns in Action on HiilBox"
+                  alt="Verified Somali and global fundraising campaigns receiving community donations on Hiilbox"
+                  width={680}
+                  height={510}
                   fetchPriority="high"
                   decoding="async"
                   className="h-auto w-full max-w-[680px] object-contain drop-shadow-2xl transition-transform duration-500 lg:hover:-translate-y-1.5"
@@ -519,6 +697,25 @@ export default function AboutPage() {
                 </article>
               ))}
             </div>
+            <div className="mx-auto mb-10 flex max-w-3xl flex-col items-center text-center sm:mb-14">
+              <p className="mt-10 text-center text-sm text-muted-foreground">
+                Want to see how campaign verification and withdrawals work?{" "}
+                <Link
+                  href="/how-it-works"
+                  className="font-semibold text-primary underline-offset-4 hover:underline dark:text-link"
+                >
+                  Read how Hiilbox works
+                </Link>{" "}
+                or{" "}
+                <Link
+                  href="/contact"
+                  className="font-semibold text-primary underline-offset-4 hover:underline dark:text-link"
+                >
+                  contact our support team
+                </Link>
+                .
+              </p>
+            </div>
           </div>
         </section>
 
@@ -600,7 +797,9 @@ export default function AboutPage() {
               <div className="flex w-full min-w-0 justify-center lg:col-span-7 lg:justify-end">
                 <img
                   src={PAYMENT_FLOW_IMAGE_URL}
-                  alt="Secure Donation Payment Flow"
+                  alt="Hiilbox secure donation and payout flow connecting mobile money wallets and bank cards to verified fundraisers"
+                  width={660}
+                  height={440}
                   loading="lazy"
                   decoding="async"
                   className="h-auto w-full max-w-[660px] object-contain"
@@ -718,7 +917,9 @@ export default function AboutPage() {
                     <div className="relative h-full w-full overflow-hidden rounded-full border-[3px] border-card bg-lightprimary shadow-md dark:border-border">
                       <img
                         src={cat.image}
-                        alt={cat.title.replace("\n", " ")}
+                        alt={`${cat.title.replace("\n", " ")} crowdfunding campaigns on Hiilbox`}
+                        width={156}
+                        height={156}
                         loading="lazy"
                         decoding="async"
                         className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
