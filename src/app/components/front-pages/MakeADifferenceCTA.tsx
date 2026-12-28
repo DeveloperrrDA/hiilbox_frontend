@@ -54,7 +54,7 @@ export default function MakeADifferenceCTA() {
           <div className="absolute inset-0 z-0 scale-105 rotate-3 transform rounded-[4rem] bg-lightprimary blur-sm dark:bg-primary/15" />
           <div className="absolute inset-0 z-0 scale-95 -rotate-2 transform rounded-[3rem] bg-primary/20" />
 
-          <div className="absolute -left-4 -top-8 z-20 text-primary dark:text-link">
+          <div className="absolute -left-4 -top-8 z-20 text-primary dark:text-primary">
             <svg
               width="40"
               height="40"
@@ -68,7 +68,7 @@ export default function MakeADifferenceCTA() {
               <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
             </svg>
           </div>
-          <div className="absolute -bottom-4 right-10 z-20 text-primary dark:text-link">
+          <div className="absolute -bottom-4 right-10 z-20 text-primary dark:text-primary">
             <svg
               width="60"
               height="60"
