@@ -2,11 +2,16 @@ import type { MetadataRoute } from "next";
 import { getPublicCampaigns } from "@/lib/server/public-campaigns";
 import { getCampaignUrl } from "@/lib/campaignUrl";
 
-// Revalidate every hour so bots get fast cached XML without hammering WordPress
-export const revalidate = 3600;
+// Keep force-dynamic on OpenNext/Cloudflare Workers so /sitemap.xml renders
+// live XML at runtime without depending on R2 ISR bindings or build-time API access.
+export const dynamic = "force-dynamic";
 
 const BASE_URL = "https://hiilbox.com";
-const MAX_SITEMAP_PAGES = 100; // Up to 10,000 campaigns (Google limit: 50,000 URLs)
+const MAX_SITEMAP_PAGES = 50; // Up to 5,000 campaigns
+const MEMORY_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes per Worker isolate
+
+let cachedSitemap: { expiresAt: number; entries: MetadataRoute.Sitemap } | null =
+  null;
 
 const INDEXABLE_CAMPAIGN_STATUSES = new Set([
   "published",
@@ -39,6 +44,11 @@ function parseValidDate(raw: unknown): Date | undefined {
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const now = Date.now();
+  if (cachedSitemap && cachedSitemap.expiresAt > now) {
+    return cachedSitemap.entries;
+  }
+
   const staticPages: MetadataRoute.Sitemap = [
     { url: BASE_URL },
     { url: `${BASE_URL}/campaigns` },
@@ -125,5 +135,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     console.error("[sitemap] Failed to load dynamic campaigns:", error);
   }
 
-  return [...staticPages, ...campaignPages];
+  const entries = [...staticPages, ...campaignPages];
+  if (campaignPages.length > 0) {
+    cachedSitemap = {
+      expiresAt: now + MEMORY_CACHE_TTL_MS,
+      entries,
+    };
+  }
+
+  return entries;
 }
