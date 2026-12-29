@@ -37,7 +37,7 @@ export function buildBlogPostHref(post: BlogPostType): string {
           .replace(/ /g, "-")
           .replace(/[^\w-]+/g, "");
 
-  return `/blog/detail/${slug}`;
+  return `/blog/${slug}`;
 }
 
 export function stripBlogHtml(raw: unknown): string {
