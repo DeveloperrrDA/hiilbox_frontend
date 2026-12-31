@@ -34,8 +34,8 @@
 		"SMTP_USER": "no-reply@hiilbox.com",
 		"SMTP_FROM": "no-reply@hiilbox.com",
 		"SMTP_FROM_NAME": "Hiilbox",
-		"CONTACT_TO_EMAILS": "support@hiilbox.com,info@hiilbox.com"
-		
+		"CONTACT_TO_EMAILS": "support@hiilbox.com,info@hiilbox.com",
+		"NEXT_PUBLIC_GTM_ID": "GTM-P9R6DFFN"
 	},
 	"observability": {
 		"logs": {

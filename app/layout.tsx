@@ -5,6 +5,7 @@ import Providers from "./providers";
 import IosZoomFix from "@/components/IosZoomFix";
 import type { Viewport } from "next";
 import TawkToWidget from "@/components/TawkToWidget";
+import GoogleTagManager from "@/components/GoogleTagManager";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://hiilbox.com"),
@@ -48,6 +49,7 @@ export default function RootLayout({
       className="h-full antialiased"
     >
       <body className="min-h-full flex flex-col font-sans" suppressHydrationWarning>
+        <GoogleTagManager />
         <IosZoomFix />
         <Providers>{children}</Providers>
         <TawkToWidget />

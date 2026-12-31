@@ -456,7 +456,7 @@ export default function BlogArticleDetail({ slug }: BlogArticleDetailProps) {
     String((post as any)?.slug ?? "").trim() ||
     toTitleSlug(post?.title) ||
     activeSlug;
-  const canonicalUrl = `${SITE_URL}/frontend-pages/blog/detail/${encodeURIComponent(canonicalSlug)}`;
+  const canonicalUrl = `${SITE_URL}/frontend-pages/blog/${encodeURIComponent(canonicalSlug)}`;
 
   // Sync exact article title into document.title once post hydrates
   useEffect(() => {
