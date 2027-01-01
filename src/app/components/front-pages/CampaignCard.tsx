@@ -3,6 +3,10 @@
 import Image from "next/image";
 import Link from "next/link";
 import type { Campaign } from "@/lib/campaigns";
+import {
+  createCampaignSlug,
+  getCampaignUrl,
+} from "@/lib/campaignUrl";
 
 interface CampaignCardProps {
   campaign: Campaign;
@@ -21,9 +25,11 @@ export default function CampaignCard({
         )
       : 0;
 
+  const slug = createCampaignSlug(campaign.title);
+
   return (
     <Link
-      href={`/campaign/${campaign.id}`}
+      href={`/campaign/${campaign.id}/${slug}`}
       // Mobile: Row layout (List View) | sm+: Column layout (Card View)
       className="group flex flex-row sm:flex-col items-center sm:items-stretch h-full w-full gap-4 sm:gap-0"
     >
